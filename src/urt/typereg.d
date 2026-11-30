@@ -7,7 +7,7 @@ import urt.attribute : fast_data;
 import urt.conv;
 import urt.endian : can_reverse_endian, reverse_endian;
 import urt.hash : fnv1a;
-import urt.internal.traits : hasIndirections;
+import urt.internal.traits : hasIndirections, hasElaborateAssign, hasElaborateMove;
 import urt.lifetime;
 import urt.string.format : FormatArg, formatValue, has_custom_stringifier;
 import urt.traits : is_trivial, Unqual;
@@ -292,15 +292,25 @@ template TypeRecordFor(T, uint type_id, uint super_type_id, bool embedded, strin
     {
         static bool variant_default(void* val, ref Variant var, bool to_variant) nothrow @nogc
         {
-            if (to_variant)
+            import urt.time : DateTime, MonoTime;
+            static if (pod && EmbedUserType!T && !hasElaborateAssign!T && !hasElaborateMove!T &&
+                       !is(T == DateTime) && !is(T == MonoTime))
             {
-                var = Variant(*cast(T*)val);
+                alias registered = MakeTypeDetails!T;
+                return convert_embedded_pod(val, var, UserTypeId!T, T.sizeof, to_variant);
+            }
+            else
+            {
+                if (to_variant)
+                {
+                    var = Variant(*cast(T*)val);
+                    return true;
+                }
+                if (!var.isUser!T)
+                    return false;
+                *cast(T*)val = var.asUser!T;
                 return true;
             }
-            if (!var.isUser!T)
-                return false;
-            *cast(T*)val = var.asUser!T;
-            return true;
         }
         enum var_fun = &variant_default;
     }
@@ -321,6 +331,34 @@ template TypeRecordFor(T, uint type_id, uint super_type_id, bool embedded, strin
     enum TypeRecordFor = TypeDetails(type_name, type_id, super_type_id, T.sizeof, T.alignof,
                                      embedded, pod, text_round_trip, move_emplace, destroy_fun,
                                      &stringify, &compare, ser_fun, var_fun, swap_fun);
+}
+
+
+private:
+
+bool convert_embedded_pod(void* value, ref Variant variant, ushort id, size_t size, bool to_variant)
+{
+    import urt.mem : memcpy;
+    if (to_variant)
+    {
+        Variant boxed;
+        boxed.alloc = id;
+        boxed.flags = Variant.Flags.User;
+        boxed.flags |= Variant.Flags.Embedded;
+        memcpy(boxed.embed.ptr, value, size);
+        move(boxed, variant);
+        return true;
+    }
+    if (!variant.isUserType || variant.alloc != id)
+        return false;
+    debug
+    {
+        size_t dst = cast(size_t)value;
+        size_t src = cast(size_t)variant.embed.ptr;
+        assert((dst < src ? src - dst : dst - src) >= size, "Embedded POD unboxing requires separate storage");
+    }
+    memcpy(value, variant.embed.ptr, size);
+    return true;
 }
 
 
@@ -415,8 +453,12 @@ unittest
     Variant vb;
     assert(r.variant(&vv, vb, true));
     assert(vb.isUser!Vec2);
+    assert(find_type_details(vb.userType).size == Vec2.sizeof);
+    assert(r.variant(vb.user_ptr, vb, true));
     Vec2 vback;
     assert(r.variant(&vback, vb, false) && vback == vv);
+    vb = Variant(42);
+    assert(!r.variant(&vback, vb, false) && vback == vv);
 
     Ident src = Ident(42);
     Variant boxed;

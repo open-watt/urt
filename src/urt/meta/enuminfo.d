@@ -101,6 +101,13 @@ nothrow @nogc:
         return get_key(i);
     }
 
+    // destination must have room for stride bytes.
+    void copy_value_by_sorted_index(size_t i, void* destination) const pure
+    {
+        assert(i < count, "Sorted index out of range");
+        memcpy(destination, _values + _lookup_tables[i] * stride, stride);
+    }
+
     bool has_display_names() const pure
         => _display !is null;
 
@@ -720,6 +727,9 @@ unittest
     assert(order.key_by_sorted_index(2) == "alphabet");
     assert(order.key_by_decl_index(0) == "alphabet");
     assert(*order.value_for("alphabet") == TestLengthOrder.alphabet);
+    TestLengthOrder copied;
+    order.make_void().copy_value_by_sorted_index(0, &copied);
+    assert(copied == TestLengthOrder.z);
     assert(order.make_void().value_for("z").asLong == 2);
     assert(*order.value_for_display("Shared") == TestLengthOrder.alphabet);
     assert(order.make_void().value_for_display("Shared").asLong == 7);

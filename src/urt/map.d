@@ -392,11 +392,7 @@ nothrow:
     Node* delete_node(_K)(Node* _pRoot, ref const _K key)
     {
         pragma(inline, true);
-        return cast(Node*).delete_node(_pRoot.base, &key, _num_modes, &compare_keys!(K, _K, Pred), &compare_keys!(K, K, Pred), (void* from, void* to) {
-            // Copy the in-order successor's data to this Node
-            (cast(Node*)to).kvp.key = (cast(Node*)from).kvp.key; // we can't move the key, because delete_node still needs to be able to find it
-            (cast(Node*)to).kvp.value = (cast(Node*)from).kvp.value.move;
-        }, &free_node);
+        return cast(Node*).delete_node(_pRoot.base, &key, _num_modes, &compare_keys!(K, _K, Pred), &free_node);
     }
 
 //    static Node* clone(Node* pOld)
@@ -632,11 +628,12 @@ unittest
         map.insert(17, 170);
         assert(map.length == 7);
 
+        const int* seven = map.get(7);
         map.remove(5); // Remove node with two children
         assert(map.length == 6);
         assert(map.get(5) is null);
         assert(map.exists(3));
-        assert(map.exists(7));
+        assert(map.get(7) is seven && *seven == 70);
 
         map.remove(3); // Remove leaf node
         assert(map.length == 5);
@@ -670,6 +667,15 @@ unittest
         map.remove(100);
         assert(map.length == 0);
         assert(map.empty());
+    }
+
+    {
+        TestAVLTree map;
+        map.insert(1, 10);
+        const int* child = map.insert(2, 20);
+        map.remove(1);
+        assert(map.length == 1);
+        assert(map.get(2) is child && *child == 20);
     }
 
     // Clear
@@ -812,7 +818,6 @@ unittest
 private:
 
 alias CompFn = ptrdiff_t function(const void* a, const void* b) pure nothrow @nogc;
-alias MoveFn = void function(void* from, void* to) nothrow @nogc;
 alias DestroyFn = void function(void* a) nothrow @nogc;
 
 ptrdiff_t compare_keys(K, U, alias pred)(const void* a, const void* b) pure
@@ -1017,51 +1022,10 @@ BaseNode* insert_node(BaseNode* n, BaseNode* newnode, ref size_t num_nodes, Comp
         return newnode;
     }
 
-    // 2. Update height of this ancestor Node
-    n.height = cast(ushort)(max_height(n) + 1);
-
-    // 3. get the balance factor of this ancestor Node to check whether
-    //    this Node became unbalanced
-    int balance = get_balance(n);
-
-    // If this Node becomes unbalanced, then there are 4 cases
-
-    if (balance > 1)
-    {
-        ptrdiff_t lc = pred(node_key(newnode), node_key(n.left));
-        // Left Left Case
-        if (lc < 0)
-            return right_rotate(n);
-
-        // Left Right Case
-        if (lc > 0)
-        {
-            n.left = left_rotate(n.left);
-            return right_rotate(n);
-        }
-    }
-
-    if (balance < -1)
-    {
-        ptrdiff_t rc = pred(node_key(newnode), node_key(n.right));
-
-        // Right Right Case
-        if (rc > 0)
-            return left_rotate(n);
-
-        // Right Left Case
-        if (rc < 0)
-        {
-            n.right = right_rotate(n.right);
-            return left_rotate(n);
-        }
-    }
-
-    // return the (unchanged) Node pointer
-    return n;
+    return rebalance(n);
 }
 
-BaseNode* delete_node(BaseNode* root, const void* key, ref size_t num_nodes, CompFn search_pred, CompFn pred, MoveFn move_fun, DestroyFn free_fun)
+BaseNode* delete_node(BaseNode* root, const void* key, ref size_t num_nodes, CompFn search_pred, DestroyFn free_fun)
 {
     // STEP 1: PERFORM STANDARD BST DELETE
 
@@ -1073,61 +1037,47 @@ BaseNode* delete_node(BaseNode* root, const void* key, ref size_t num_nodes, Com
     // If the key to be deleted is smaller than the root's key,
     // then it lies in left subtree
     if (c > 0)
-        root.left = delete_node(root.left, key, num_nodes, search_pred, pred, move_fun, free_fun);
+        root.left = delete_node(root.left, key, num_nodes, search_pred, free_fun);
 
     // If the key to be deleted is greater than the root's key,
     // then it lies in right subtree
     else if (c < 0)
-        root.right = delete_node(root.right, key, num_nodes, search_pred, pred, move_fun, free_fun);
+        root.right = delete_node(root.right, key, num_nodes, search_pred, free_fun);
 
     // if key is same as root's key, then this is the Node
     // to be deleted
     else
-        root = do_delete(root, num_nodes, pred, move_fun, free_fun);
+        root = do_delete(root, num_nodes, free_fun);
 
     return rebalance(root);
 }
 
-BaseNode* do_delete(BaseNode* root, ref size_t num_nodes, CompFn pred, MoveFn move_fun, DestroyFn free_fun)
+BaseNode* do_delete(BaseNode* root, ref size_t num_nodes, DestroyFn free_fun)
 {
-    // Node with only one child or no child
-    if ((root.left is null) || (root.right is null))
-    {
-        BaseNode* temp = root.left ? root.left : root.right;
-
-        // No child case
-        if (temp is null)
-        {
-            temp = root;
-            root = null;
-        }
-        else // One child case
-        {
-            // TODO: FIX THIS!!
-            // this is copying the child node into the parent node because there is no parent pointer
-            // DO: add parent pointer, then fix up the parent's child pointer to the child, and do away with this pointless copy!
-            *root = (*temp).move; // Copy the tree structure (BaseNode fields)
-            move_fun(temp, root); // Copy the key/value data
-        }
-
-        free_fun(temp);
-
-        --num_nodes;
-    }
+    BaseNode* next;
+    if (!root.left)
+        next = root.right;
+    else if (!root.right)
+        next = root.left;
     else
     {
-        // Node with two children: we replace 'this' node with the next one in sequence...
-
-        // get the in-order successor: the 'next' item is the far left node on the right hand side)
-        BaseNode* next = root.right;
-        while (next.left !is null) // find the leftmost leaf
-            next = next.left;
-
-        move_fun(next, root);
-
-        // Delete the node we just shifted
-        root.right = delete_node(root.right, node_key(next), num_nodes, pred, pred, move_fun, free_fun);
+        BaseNode* right = detach_first(root.right, next);
+        next.left = root.left;
+        next.right = right;
     }
 
-    return root;
+    free_fun(root);
+    --num_nodes;
+    return next;
+}
+
+BaseNode* detach_first(BaseNode* root, out BaseNode* first)
+{
+    if (!root.left)
+    {
+        first = root;
+        return root.right;
+    }
+    root.left = detach_first(root.left, first);
+    return rebalance(root);
 }

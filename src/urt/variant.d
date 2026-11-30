@@ -185,7 +185,12 @@ nothrow @nogc:
         if (is(E == enum))
     {
         static if (is(E T == enum))
-            this(T(e), enum_info!E.make_void());
+        {
+            // The linker can relocate the complete dictionary in a static Variant.
+            static assert(typeof(enum_info!E)._base.offsetof == 0);
+            this(T(e));
+            set_enum_dictionary(&enum_info!E);
+        }
     }
 
     this(T)(T value, const(VoidEnumInfo)* e)
@@ -193,16 +198,7 @@ nothrow @nogc:
         static assert(!is(T == enum), "T should be a numeric type");
 
         this(value);
-        static if (size_t.sizeof == 8)
-        {
-            size_t ptr = cast(size_t)e;
-            assert((ptr >> 48) == 0, "Uh on! High ptr bits set... we must be in the distant future!");
-            count = cast(uint)ptr;
-            alloc = cast(ushort)(ptr >> 32);
-        }
-        else
-            count = cast(size_t)e;
-        flags |= Flags.Enum;
+        set_enum_dictionary(e);
     }
 
     this(U, ScaledUnit _U)(Quantity!(U, _U) q)
@@ -236,6 +232,38 @@ nothrow @nogc:
     {
         this(String(s.move));
     }
+
+    // The embedded payload is already zero. CTFE cannot write it through a reinterpreted pointer.
+    template embedded_init(T)
+        if (ValidUserType!T && EmbedUserType!T && is_trivial!T && __traits(isZeroInit, T) &&
+            !is(T == MonoTime) && !is(T == DateTime))
+    {
+        static immutable Variant embedded_init = () {
+            alias registered = MakeTypeDetails!T;
+            Variant v;
+            v.set_embedded_type!T();
+            return v;
+        }();
+    }
+
+    static immutable Variant string_literal(string text) = () {
+        Variant v;
+        static if (text.length && text.length < v.embed.length)
+        {
+            char[EmbedSize] bytes = 0;
+            bytes[0 .. text.length] = text;
+            bytes[$-1] = cast(char)text.length;
+            v.embed = bytes;
+            v.embed_flags = Flags.ShortString;
+        }
+        else static if (text.length)
+        {
+            v.value.s = (StringLit!text).ptr;
+            v.count = text.length;
+            v.flags = Flags.String;
+        }
+        return v;
+    }();
 
     this(const(char)[] s)
     {
@@ -284,7 +312,8 @@ nothrow @nogc:
     this(Variant[] a)
     {
         flags = Flags.Array;
-        nodeArray = a[];
+        if (a.length)
+            nodeArray = a[];
     }
 
     this(T)(T[] a)
@@ -346,12 +375,7 @@ nothrow @nogc:
             }
             else static if (EmbedUserType!T)
             {
-                alloc = UserTypeId!T;
-                flags |= Flags.Embedded;
-
-                if (TypeDetailsFor!T.destroy) // TODO: we should check the same condition that determined if there is a destruct function...
-                    flags |= Flags.NeedDestruction;
-
+                set_embedded_type!T();
                 emplace(cast(T*)embed.ptr, forward!thing);
             }
             else
@@ -1367,13 +1391,21 @@ package:
                 Value value;
                 void* ptr;
             }
-            uint count;
+            union {
+                uint count;
+                static if (size_t.sizeof == uint.sizeof)
+                    const(void)* enum_dictionary;
+            }
             ushort alloc;
             Flags flags;
         }
 
         enum EmbedSize = 14;
-        char[EmbedSize] embed; // a buffer for locally embedded data
+        struct
+        {
+            char[EmbedSize] embed;
+            Flags embed_flags;
+        }
     }
 
     Type type() const pure
@@ -1460,6 +1492,28 @@ package:
     }
 
 private:
+    void set_embedded_type(T)()
+    {
+        alloc = UserTypeId!T;
+        flags = cast(Flags)(Flags.User | Flags.Embedded);
+        if (TypeDetailsFor!T.destroy)
+            flags |= Flags.NeedDestruction;
+    }
+
+    void set_enum_dictionary(const(void)* e)
+    {
+        static if (size_t.sizeof == 8)
+        {
+            size_t ptr = cast(size_t)e;
+            assert((ptr >> 48) == 0, "Uh on! High ptr bits set... we must be in the distant future!");
+            count = cast(uint)ptr;
+            alloc = cast(ushort)(ptr >> 32);
+        }
+        else
+            enum_dictionary = e;
+        flags |= Flags.Enum;
+    }
+
     void copy_non_array(ref const Variant rh)
     {
         if ((rh.flags & Flags.NeedDestruction) == 0)
@@ -1525,10 +1579,25 @@ private:
 
 unittest
 {
+    static if (size_t.sizeof == 4)
+    {
+        enum Mode : byte { unknown, active }
+        static immutable Variant mode = ((Mode v) => Variant(v))(Mode.active);
+        assert(mode.is_enum && mode.get_enum_info == enum_info!Mode.make_void());
+    }
+    static immutable Variant empty_array = Variant((Variant[]).init);
+    assert(empty_array.isArray && empty_array.length == 0);
+    assert((Variant.string_literal!"").isNull);
+    assert((Variant.string_literal!"1234567890123").asString == "1234567890123");
+    assert((Variant.string_literal!"12345678901234").asString.ptr == (StringLit!"12345678901234").ptr);
+
     import urt.inet;
     import urt.meta : AliasSeq;
     import urt.si.quantity : Metres;
     import urt.si.unit : Metre;
+
+    static immutable zero_ip = &Variant.embedded_init!IPAddr;
+    assert(zero_ip.isUser!IPAddr && zero_ip.asUser!IPAddr == IPAddr.init);
 
     // fabricate some variants
     Variant v;

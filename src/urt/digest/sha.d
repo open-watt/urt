@@ -23,7 +23,7 @@ struct SHA1Context
     {
         enum DigestElements = DigestBits / 32;
 
-        ubyte[64] data;
+        align(uint.alignof) ubyte[64] data;
         ulong bitlen;
         uint datalen;
         uint[DigestElements] state;
@@ -51,7 +51,7 @@ struct SHA224Context
         enum DigestElements = DigestBits / 32;
         enum StateElements = 256 / 32;
 
-        ubyte[64] data;
+        align(uint.alignof) ubyte[64] data;
         ulong bitlen;
         uint datalen;
         uint[StateElements] state;
@@ -76,7 +76,7 @@ struct SHA256Context
         enum DigestElements = DigestBits / 32;
         enum StateElements = DigestBits / 32;
 
-        ubyte[64] data;
+        align(uint.alignof) ubyte[64] data;
         ulong bitlen;
         uint datalen;
         uint[StateElements] state;
@@ -161,7 +161,7 @@ void sha_update(Context)(ref Context ctx, const void[] input)
             data = data[64 - ctx.datalen .. $];
             ctx.bitlen += 512;
             ctx.datalen = 0;
-            Context.transform(ctx, ctx.data);
+            Context.transform(ctx);
         }
     }
 }
@@ -197,14 +197,14 @@ ubyte[Context.DigestLen] sha_finalise(Context)(ref Context ctx)
         if (ctx.datalen >= 56)
         {
             ctx.data[i .. 64] = 0x00;
-            Context.transform(ctx, ctx.data);
+            Context.transform(ctx);
             i = 0;
         }
         ctx.data[i .. 56] = 0x00;
 
         ctx.bitlen += ctx.datalen * 8;
         ctx.data[56..64] = ctx.bitlen.nativeToBigEndian;
-        Context.transform(ctx, ctx.data);
+        Context.transform(ctx);
 
         uint[Context.DigestElements] digest = void;
         foreach (uint j; 0 .. Context.DigestElements)
@@ -250,6 +250,17 @@ unittest
     sha_update(ctx, "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq");
     digest = sha_finalise(ctx);
     assert(digest == HexDecode!"84983e441c3bd26ebaae4aa1f95129e5e54670f1");
+
+    version (Espressif) {} else
+    {
+        // Feed a full block from an address one byte past a word boundary.
+        enum message = "12345678901234567890123456789012345678901234567890123456789012345678901234567890";
+        align(uint.alignof) char[message.length + 1] input = void;
+        input[1 .. $] = message;
+        sha_init(ctx);
+        sha_update(ctx, input[1 .. $]);
+        assert(sha_finalise(ctx) == HexDecode!"50abf5706a150990a08b2c5ea40fa0e585554732");
+    }
 
     // SHA-224
     SHA224Context ctx3;
@@ -330,17 +341,38 @@ template esp_hardware(Context)
         enum esp_hardware = false;
 }
 
+pragma(inline, false) void load_sha_block(scope uint[] words, ref const(ubyte)[64] block) pure @trusted
+{
+    import urt.util : assume_aligned;
+
+    debug assert(words.length == block.length / uint.sizeof);
+    const(uint)* aligned_words;
+    if (!__ctfe)
+        aligned_words = cast(const(uint)*)assume_aligned!(uint.alignof)(block.ptr);
+
+    foreach (i, ref word; words)
+    {
+        if (__ctfe)
+        {
+            size_t offset = i * uint.sizeof;
+            word = bigEndianToNative!uint(block[offset .. offset + uint.sizeof][0 .. uint.sizeof]);
+        }
+        else
+            word = loadBigEndian(aligned_words + i);
+    }
+}
+
 version (Espressif) {} else
-void sha1_transform(Context)(ref Context ctx, const ubyte[] data)
+void sha1_transform(Context)(ref Context ctx)
+    if (is(Context == SHA1Context))
 {
     static uint ROTLEFT(uint a, uint b) => (a << b) | (a >> (32 - b));
 
-    uint a, b, c, d, e, i, j, t;
+    uint a, b, c, d, e, i, t;
     uint[80] m = void;
 
-    for (i = 0, j = 0; i < 16; ++i, j += 4)
-        m[i] = (data[j] << 24) + (data[j + 1] << 16) + (data[j + 2] << 8) + (data[j + 3]);
-    for (; i < 80; ++i)
+    load_sha_block(m[0 .. 16], ctx.data);
+    for (i = 16; i < 80; ++i)
     {
         m[i] = (m[i - 3] ^ m[i - 8] ^ m[i - 14] ^ m[i - 16]);
         m[i] = (m[i] << 1) | (m[i] >> 31);
@@ -397,7 +429,8 @@ void sha1_transform(Context)(ref Context ctx, const ubyte[] data)
 }
 
 version (Espressif_Modern) {} else
-void sha256_transform(Context)(ref Context ctx, const ubyte[] data)
+void sha256_transform(Context)(ref Context ctx)
+    if (is(Context == SHA224Context) || is(Context == SHA256Context))
 {
     static uint ROTRIGHT(uint a, uint b) => (a >> b) | (a << (32 - b));
 
@@ -408,12 +441,11 @@ void sha256_transform(Context)(ref Context ctx, const ubyte[] data)
     static uint SIG0(uint x) => ROTRIGHT(x, 7) ^ ROTRIGHT(x, 18) ^ ((x) >> 3);
     static uint SIG1(uint x) => ROTRIGHT(x, 17) ^ ROTRIGHT(x, 19) ^ ((x) >> 10);
 
-    uint a, b, c, d, e, f, g, h, i, j, t1, t2;
+    uint a, b, c, d, e, f, g, h, i, t1, t2;
     uint[64] m = void;
 
-    for (i = 0, j = 0; i < 16; ++i, j += 4)
-        m[i] = (data[j] << 24) | (data[j + 1] << 16) | (data[j + 2] << 8) | (data[j + 3]);
-    for (; i < 64; ++i)
+    load_sha_block(m[0 .. 16], ctx.data);
+    for (i = 16; i < 64; ++i)
         m[i] = SIG1(m[i - 2]) + m[i - 7] + SIG0(m[i - 15]) + m[i - 16];
 
     a = ctx.state[0];

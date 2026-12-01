@@ -156,13 +156,13 @@ void qsort(alias _pred = void, T)(T[] arr) pure
     {
         static if (is(pred == void))
             static if (__traits(compiles, lvalue_of!T.opCmp(lvalue_of!T)))
-                static int compare(const void* a, const void* b) pure nothrow @nogc
+                int compare(const void* a, const void* b) pure nothrow @nogc
                     => (*cast(const T*)a).opCmp(*cast(const T*)b);
             else
-                static int compare(const void* a, const void* b) pure nothrow @nogc
+                int compare(const void* a, const void* b) pure nothrow @nogc
                     => *cast(const T*)a < *cast(const T*)b ? -1 : *cast(const T*)a > *cast(const T*)b ? 1 : 0;
         else
-            static int compare(const void* a, const void* b) pure nothrow @nogc
+            int compare(const void* a, const void* b) pure nothrow @nogc
                 => pred(*cast(T*)a, *cast(T*)b);
 
         qsort(arr[], T.sizeof, &compare, (void* a, void* b) pure nothrow @nogc {
@@ -253,14 +253,14 @@ unittest
 }
 
 
-private:
+package(urt):
 
 version (SmallSize)
 {
     // just one generic implementation to minimise the code...
     // kinda slow though... look at all those multiplies!
     // maybe there's some way to make this faster :/
-    void qsort(void[] arr, size_t element_size, int function(const void* a, const void* b) pure nothrow @nogc compare, void function(void* a, void* b) pure nothrow @nogc swap) pure
+    void qsort(void[] arr, size_t element_size, scope int delegate(const void* a, const void* b) pure nothrow @nogc compare, void function(void* a, void* b) pure nothrow @nogc swap) pure
     {
         void* p = arr.ptr;
         size_t length = arr.length / element_size;

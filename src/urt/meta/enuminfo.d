@@ -2,9 +2,9 @@ module urt.meta.enuminfo;
 
 import urt.algorithm : binary_search, qsort;
 import urt.string.string : compare_string_keys, find_slab_key, pack_strings, string_slab_entry_size;
-import urt.traits :EnumType, is_enum, Unqual;
+import urt.traits : EnumType, is_enum, is_integral, is_some_float, Unqual;
 import urt.mem;
-import urt.meta : Iota, STATIC_MAP;
+import urt.meta : AliasSeq, Iota, STATIC_MAP;
 import urt.variant;
 
 nothrow @nogc:
@@ -457,124 +457,11 @@ private:
 
 VoidEnumInfo* make_enum_info(T)(const(char)[] name, const(char)[][] keys, T[] values, const(char)[][] display_names = null)
 {
-    import urt.algorithm;
-    import urt.hash : fnv1a;
-    import urt.mem.temp;
-    import urt.string;
-    import urt.util;
-
-    assert(keys.length == values.length, "keys and values must have the same length");
-    assert(display_names is null || display_names.length == keys.length, "keys and display_names must have the same length");
-    assert(keys.length <= ubyte.max, "Too many enum items!");
-
-    bool any_display = false;
-    foreach (d; display_names)
-    {
-        if (d.length != 0)
-        {
-            any_display = true;
-            break;
-        }
-    }
-
-    size_t count = keys.length;
-
-    struct VI(T)
-    {
-        T v;
-        ubyte i;
-    }
-
-    // first we'll sort the keys and values for binary searching
-    // we need to associate their original indices for the lookup tables
-    auto ksort = talloc_array!(VI!(const(char)[]))(count);
-    auto vsort = talloc_array!(VI!T)(count);
-    foreach (i; 0 .. count)
-    {
-        ksort[i] = VI!(const(char)[])(keys[i], cast(ubyte)i);
-        vsort[i] = VI!T(values[i], cast(ubyte)i);
-    }
-    ksort.qsort!((ref a, ref b) => compare_string_keys(a.v, b.v));
-    vsort.qsort!((ref a, ref b) => compare(a.v, b.v));
-
-    // build the reverse lookup tables
-    ubyte[] inv_k = talloc_array!ubyte(count);
-    ubyte[] inv_v = talloc_array!ubyte(count);
-    foreach (i, ref ki; ksort)
-        inv_k[ki.i] = cast(ubyte)i;
-    foreach (i, ref vi; vsort)
-        inv_v[vi.i] = cast(ubyte)i;
-
-    // count the string memory
-    size_t total_string;
-    foreach (i; 0 .. count)
-        total_string += string_slab_entry_size(keys[i].length);
-    if (any_display)
-    {
-        foreach (d; display_names)
-        {
-            if (d.length != 0)
-                total_string += string_slab_entry_size(d.length);
-        }
-    }
-    // keys and display names are reached by ushort offsets carrying ushort length prefixes
-    assert(total_string <= ushort.max, "Enum key and display name data too large");
-
-    // calculate the total size
-    size_t total_size = VoidEnumInfo.sizeof + T.sizeof*count;
-    total_size += (total_size & 1) + ushort.sizeof*count*(any_display ? 2 : 1) + count*3;
-    total_size += (total_size & 1) + total_string;
-
-    // allocate a buffer and assign all the sub-buffers
-    void[] info = alloc(total_size);
-    VoidEnumInfo* result = cast(VoidEnumInfo*)info.ptr;
-    T* value_ptr = cast(T*)&result[1];
-    char* str_data = cast(char*)&value_ptr[count];
-    if (cast(size_t)str_data & 1)
-        *str_data++ = 0; // align to 2 bytes
-    ushort* key_ptr = cast(ushort*)str_data;
-    ushort* disp_ptr = any_display ? &key_ptr[count] : null;
-    ubyte* lookup = any_display ? cast(ubyte*)&disp_ptr[count] : cast(ubyte*)&key_ptr[count];
-    str_data = cast(char*)&lookup[count*3];
-    if (cast(size_t)str_data & 1)
-        *str_data++ = 0; // align to 2 bytes
-    char* str_ptr = str_data + 2;
-
-    // populate the enum info data
-    foreach (i; 0 .. count)
-    {
-        value_ptr[i] = vsort[i].v;
-
-        // write the string data and store the key offset
-        const(char)[] key = ksort[i].v;
-        key_ptr[i] = cast(ushort)(str_ptr - str_data);
-        write_string(str_ptr, key);
-        if (key.length & 1)
-            (str_ptr++)[key.length] = 0; // align to 2 bytes
-        str_ptr += 2 + key.length;
-
-        if (disp_ptr !is null)
-        {
-            const(char)[] d = display_names[ksort[i].i];
-            if (d.length == 0)
-                disp_ptr[i] = 0;
-            else
-            {
-                disp_ptr[i] = cast(ushort)(str_ptr - str_data);
-                write_string(str_ptr, d);
-                if (d.length & 1)
-                    (str_ptr++)[d.length] = 0; // align to 2 bytes
-                str_ptr += 2 + d.length;
-            }
-        }
-
-        lookup[i] = inv_v[ksort[i].i];
-        lookup[count + i] = inv_k[vsort[i].i];
-        lookup[count*2 + i] = inv_k[i];
-    }
-
-    VoidEnumInfo value = VoidEnumInfo(cast(ubyte)keys.length, cast(ushort)T.sizeof, fnv1a(cast(ubyte[])name), cast(void*)value_ptr, key_ptr, disp_ptr, str_data, lookup, cast(GetFun)&get_value!T);
-    return result.emplace(value);
+    // User-defined comparisons may mutate their operands even for POD types.
+    static if (is_integral!T || is_some_float!T)
+        return make_numeric_enum_info(name, keys, values.ptr, values.length, display_names, &EnumValueLayout!T);
+    else
+        return make_typed_enum_info(name, keys, values, display_names);
 }
 
 size_t enum_info_size(ref const VoidEnumInfo info) pure nothrow @nogc
@@ -614,6 +501,186 @@ bool enum_info_equal(ref const VoidEnumInfo a, ref const VoidEnumInfo b) pure no
 private:
 
 alias GetFun = Variant function(const(void)*, const(VoidEnumInfo)*) pure;
+alias EnumCompare = int function(const(void)*, const(void)*) pure nothrow @nogc;
+
+struct ValueIndex(T)
+{
+    T value;
+    ubyte index;
+}
+
+struct EnumValueOps
+{
+    size_t stride;
+    EnumCompare compare;
+    GetFun get;
+}
+
+immutable EnumValueOps EnumValueLayout(T) = EnumValueOps(T.sizeof, &compare_enum_values!T, cast(GetFun)&get_value!T);
+
+int compare_enum_values(T)(const void* a, const void* b) pure
+{
+    import urt.algorithm : compare;
+    return compare(*cast(const(T)*)a, *cast(const(T)*)b);
+}
+
+int compare_enum_keys(const void* a, const void* b) pure
+    => compare_string_keys(*cast(const(const(char)[])*)a, *cast(const(const(char)[])*)b);
+
+ubyte[] sort_enum_indices(const(void)* input, size_t count, size_t stride, EnumCompare compare) pure
+{
+    import urt.mem.temp : talloc_array;
+
+    ubyte[] indices = talloc_array!ubyte(count);
+    foreach (i; 0 .. count)
+        indices[i] = cast(ubyte)i;
+
+    int compare_entries(const void* a, const void* b) pure
+        => compare(input + *cast(const(ubyte)*)a*stride, input + *cast(const(ubyte)*)b*stride);
+    qsort(indices, ubyte.sizeof, &compare_entries, (void* a, void* b) pure nothrow @nogc {
+        import urt.util : swap;
+        swap(*cast(ubyte*)a, *cast(ubyte*)b);
+    });
+    return indices;
+}
+
+void check_enum_inputs(size_t key_count, size_t value_count, const(char)[][] display_names) pure
+{
+    assert(key_count == value_count, "keys and values must have the same length");
+    assert(display_names is null || display_names.length == key_count, "keys and display_names must have the same length");
+    assert(key_count <= ubyte.max, "Too many enum items!");
+}
+
+VoidEnumInfo* make_numeric_enum_info(const(char)[] name, const(char)[][] keys, const(void)* values, size_t value_count, const(char)[][] display_names, const(EnumValueOps)* ops) pure
+{
+    check_enum_inputs(keys.length, value_count, display_names);
+    size_t stride = ops.stride;
+    auto order = sort_enum_indices(values, value_count, stride, ops.compare);
+    auto info = build_enum_info(name, keys, display_names, stride, ops.get, order.ptr, 1);
+    void* stored = cast(void*)info._values;
+    foreach (index; order)
+    {
+        memcpy(stored, values + index*stride, stride);
+        stored += stride;
+    }
+    return info;
+}
+
+VoidEnumInfo* make_typed_enum_info(T)(const(char)[] name, const(char)[][] keys, T[] values, const(char)[][] display_names)
+{
+    import urt.algorithm : compare;
+    import urt.mem.temp;
+
+    check_enum_inputs(keys.length, values.length, display_names);
+    auto sorted = talloc_array!(ValueIndex!T)(values.length);
+    foreach (i, ref value; values)
+        sorted[i] = ValueIndex!T(value, cast(ubyte)i);
+    sorted.qsort!((ref a, ref b) => compare(a.value, b.value));
+
+    const(ubyte)* order = sorted.length ? &sorted[0].index : null;
+    auto info = build_enum_info(name, keys, display_names, T.sizeof, cast(GetFun)&get_value!T, order, ValueIndex!T.sizeof);
+    T* stored = cast(T*)info._values;
+    foreach (i, ref entry; sorted)
+        stored[i] = entry.value;
+    return info;
+}
+
+VoidEnumInfo* build_enum_info(const(char)[] name, const(char)[][] keys, const(char)[][] display_names,
+                              size_t value_stride, GetFun get, const(ubyte)* value_order, size_t order_stride) pure
+{
+    import urt.hash : fnv1a;
+    import urt.string : write_string;
+
+    bool any_display = false;
+    foreach (d; display_names)
+    {
+        if (d.length != 0)
+        {
+            any_display = true;
+            break;
+        }
+    }
+
+    size_t count = keys.length;
+
+    auto ksort = sort_enum_indices(keys.ptr, count, (const(char)[]).sizeof, &compare_enum_keys);
+
+    // count the string memory
+    size_t total_string;
+    foreach (i; 0 .. count)
+        total_string += string_slab_entry_size(keys[i].length);
+    if (any_display)
+    {
+        foreach (d; display_names)
+        {
+            if (d.length != 0)
+                total_string += string_slab_entry_size(d.length);
+        }
+    }
+    // keys and display names are reached by ushort offsets carrying ushort length prefixes
+    assert(total_string <= ushort.max, "Enum key and display name data too large");
+
+    // calculate the total size
+    size_t total_size = VoidEnumInfo.sizeof + value_stride*count;
+    total_size += (total_size & 1) + ushort.sizeof*count*(any_display ? 2 : 1) + count*3;
+    total_size += (total_size & 1) + total_string;
+
+    // allocate a buffer and assign all the sub-buffers
+    void[] info = alloc(total_size);
+    VoidEnumInfo* result = cast(VoidEnumInfo*)info.ptr;
+    void* value_ptr = &result[1];
+    char* str_data = cast(char*)value_ptr + value_stride*count;
+    if (cast(size_t)str_data & 1)
+        *str_data++ = 0; // align to 2 bytes
+    ushort* key_ptr = cast(ushort*)str_data;
+    ushort* disp_ptr = any_display ? &key_ptr[count] : null;
+    ubyte* lookup = any_display ? cast(ubyte*)&disp_ptr[count] : cast(ubyte*)&key_ptr[count];
+    str_data = cast(char*)&lookup[count*3];
+    if (cast(size_t)str_data & 1)
+        *str_data++ = 0; // align to 2 bytes
+    char* str_ptr = str_data + 2;
+
+    ubyte* declaration_to_key = lookup + count*2;
+    foreach (i, index; ksort)
+        declaration_to_key[index] = cast(ubyte)i;
+    foreach (i; 0 .. count)
+    {
+        ubyte key_index = declaration_to_key[value_order[i * order_stride]];
+        lookup[key_index] = cast(ubyte)i;
+        lookup[count + i] = key_index;
+    }
+
+    // populate the enum info data
+    foreach (i; 0 .. count)
+    {
+        // write the string data and store the key offset
+        ubyte decl_index = ksort[i];
+        const(char)[] key = keys[decl_index];
+        key_ptr[i] = cast(ushort)(str_ptr - str_data);
+        write_string(str_ptr, key);
+        if (key.length & 1)
+            (str_ptr++)[key.length] = 0; // align to 2 bytes
+        str_ptr += 2 + key.length;
+
+        if (disp_ptr !is null)
+        {
+            const(char)[] d = display_names[decl_index];
+            if (d.length == 0)
+                disp_ptr[i] = 0;
+            else
+            {
+                disp_ptr[i] = cast(ushort)(str_ptr - str_data);
+                write_string(str_ptr, d);
+                if (d.length & 1)
+                    (str_ptr++)[d.length] = 0; // align to 2 bytes
+                str_ptr += 2 + d.length;
+            }
+        }
+    }
+
+    VoidEnumInfo value = VoidEnumInfo(cast(ubyte)keys.length, cast(ushort)value_stride, fnv1a(cast(ubyte[])name), value_ptr, key_ptr, disp_ptr, str_data, lookup, get);
+    return result.emplace(value);
+}
 
 Variant get_value(T)(const(void)* ptr, const(VoidEnumInfo)* info)
     => Variant(*cast(T*)ptr, info);
@@ -709,6 +776,38 @@ unittest
     assert(named.value_for_display("").isNull);
     assert(plain.value_for_display("Alpha!").isNull);        // no display names at all
 
+    static foreach (T; AliasSeq!(byte, short, long))
+    {{
+        T[3] values = [5, 5, -7];
+        auto info_t = make_enum_info("Widths", keys[], values[], disp[]);
+        T gamma;
+        assert(info_t.key_by_sorted_index(2) == "gamma");
+        info_t.copy_value_by_sorted_index(2, &gamma);
+        assert(gamma == -7);
+        assert(info_t.value_for("alpha").asLong == 5);
+        assert(info_t.value_for("beta").asLong == 5);
+        assert(info_t.value_for_display("Gamma!").asLong == -7);
+        assert(info_t.key_for_raw(5) == "beta");
+        assert(values == [5, 5, -7]);
+    }}
+
+    static struct MutableOrder
+    {
+        int value;
+
+        int opCmp(ref MutableOrder other) pure nothrow @nogc
+        {
+            int result = value - other.value;
+            ++value;
+            return result;
+        }
+    }
+    static assert(__traits(isPOD, MutableOrder));
+    MutableOrder[3] mutable_values = [MutableOrder(8), MutableOrder(1), MutableOrder(3)];
+    auto custom = make_enum_info("MutableOrder", keys[], mutable_values[]);
+    scope(exit) free((cast(void*)custom)[0 .. enum_info_size(*custom)]);
+    assert(mutable_values == [MutableOrder(8), MutableOrder(1), MutableOrder(3)]);
+
     enum TestEmptyKey { _, a }
     auto empty_key = &enum_info!TestEmptyKey;
     assert(empty_key.key_by_decl_index(0).ptr !is null);
@@ -741,6 +840,17 @@ unittest
     assert(runtime_order.key_by_sorted_index(0) == "z");
     assert(runtime_order.key_by_decl_index(0) == "alphabet");
     assert(runtime_order.value_for("alphabet").asLong == 7);
+    static foreach (T; AliasSeq!(byte, short, int, long))
+    {{
+        T[3] signed_values = [T.max, -1, T.min];
+        auto widths = make_enum_info("Widths", length_keys[], signed_values[], disp[]);
+        scope(exit) free((cast(void*)widths)[0 .. enum_info_size(*widths)]);
+        assert(widths.stride == T.sizeof);
+        assert(widths.value_for("bee").asLong == T.min);
+        assert(widths.value_for("z").asLong == -1);
+        assert(widths.value_for_display("Alpha!").asLong == T.max);
+        assert(widths.key_by_decl_index(0) == "alphabet");
+    }}
     assert(enum_info_equal(*named, *named) && !enum_info_equal(*plain, *named));
     assert(enum_info_size(*named) > enum_info_size(*plain));
     free((cast(void*)plain)[0 .. enum_info_size(*plain)]);

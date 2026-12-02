@@ -11,6 +11,7 @@ public import urt.result;
 // Backend selection is additive: each enabled backend is consulted in turn.
 version (UseSpiffs)   version = HasFileBackend;
 version (UseLittleFS) version = HasFileBackend;
+version (UseTuyaUF)   version = HasFileBackend;
 
 version (HasFileBackend)
 {
@@ -32,8 +33,16 @@ version (HasFileBackend)
     else
         private alias SpiffsBackends = AliasSeq!();
 
-    // littlefs first: where both are built it is the one to create new files in.
-    private alias FileBackends = AliasSeq!(LittleFsBackends, SpiffsBackends);
+    version (UseTuyaUF)
+    {
+        import urt.fs.tuya_uf : TuyaUfBackend;
+        private alias TuyaUfBackends = AliasSeq!(TuyaUfBackend);
+    }
+    else
+        private alias TuyaUfBackends = AliasSeq!();
+
+    // The first backend is the default for new files.
+    private alias FileBackends = AliasSeq!(LittleFsBackends, SpiffsBackends, TuyaUfBackends);
 
     private enum has_flat_backend = {
         bool flat;
@@ -48,6 +57,11 @@ version (HasFileBackend)
 }
 
 alias SystemTime = void;
+
+version (Windows)             enum bool file_supports_rename = true;
+else version (Posix)          enum bool file_supports_rename = true;
+else version (HasFileBackend) enum bool file_supports_rename = FileBackends[0].supports_rename;
+else                          enum bool file_supports_rename = false;
 
 version(Windows)
 {
@@ -690,6 +704,25 @@ Result open(ref Directory dir, const(char)[] path)
         return InternalResult.unsupported; // no filesystem on this platform
 
     return Result.success;
+}
+
+// A flat backend can scan a directory prefix before its first file exists.
+Result open_for_create(ref Directory dir, const(char)[] path)
+{
+    version (Windows)             enum flat = false;
+    else version (Posix)          enum flat = false;
+    else version (HasFileBackend) enum flat = FileBackends[0].flat;
+    else                          enum flat = false;
+    static if (flat)
+    {
+        dir.fd = dir.flat_directory.open!(FileBackends[0], true)(path);
+        if (dir.fd < 0)
+            return InternalResult.failed;
+        dir.backend = 0;
+        return Result.success;
+    }
+    else
+        return dir.open(path);
 }
 
 // Returns false at the end of the directory, so a failure to open and an

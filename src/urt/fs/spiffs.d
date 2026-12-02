@@ -30,6 +30,7 @@ static nothrow @nogc:
 
     // One object per whole path; hierarchy is urt.file's to synthesise.
     enum flat = true;
+    enum supports_rename = true;
 
     // False when the partition is absent or unformatted, which lets urt.file
     // separate "no filesystem" from "the operation failed".

@@ -741,7 +741,7 @@ ifeq ($(COMPILER),ldc)
           ifeq ($(MABI),soft)
             # ARMv5TE has no atomic instructions -- single-thread model
             # makes LLVM lower atomics to plain loads/stores
-            DFLAGS := $(DFLAGS) -mtriple=armv5te-none-eabi -float-abi=soft --thread-model=single
+            DFLAGS := $(DFLAGS) -mtriple=$(if $(filter bk7231n,$(PLATFORM)),thumb,arm)v5te-none-eabi -float-abi=soft --thread-model=single
           else
             DFLAGS := $(DFLAGS) -mtriple=arm-none-eabihf
           endif

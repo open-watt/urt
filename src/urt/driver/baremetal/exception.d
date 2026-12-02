@@ -88,7 +88,7 @@ private size_t read_fp() @trusted
     else version (AArch64)
         asm nothrow @nogc @trusted { "mov %0, x29" : "=r"(fp); }
     else version (ARM_Thumb)
-        asm nothrow @nogc @trusted { "mov %0, r7" : "=r"(fp); }
+        asm nothrow @nogc @trusted { "adds %0, r7, #0" : "=l"(fp) :: "cc"; }
     else version (ARM)
         asm nothrow @nogc @trusted { "mov %0, r11" : "=r"(fp); }
     else version (Xtensa)

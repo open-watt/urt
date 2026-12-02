@@ -694,7 +694,7 @@ else
             // using the Thumb path on full ARM cores that can use stmia with sp.
             static if (ProcFeatures.thumb && !ProcFeatures.thumb2)
             {
-                static assert(false, "TODO: Thumb-1 context switch needs testing");
+                // Thumb-1 load/store multiple only accepts low registers.
                 asm nothrow @nogc
                 {
                     `
@@ -706,7 +706,8 @@ else
                     mov r6, sp
                     mov r7, lr
                     stmia r1!, {r2-r7}
-                    add r1, r0, #16
+                    adds r1, r0, #0
+                    adds r1, #16
                     ldmia r1!, {r2-r6}
                     mov r8, r2
                     mov r9, r3
@@ -714,9 +715,9 @@ else
                     mov r11, r5
                     mov sp, r6
                     ldmia r0!, {r4-r7}
-                    ldmia r1!, {pc}
+                    ldr r2, [r1]
+                    bx r2
                     `
-//                    bx lr ; TODO: why is this even here? the prior instruction loads `pc`... maybe it's a hint to the branch predictor?
                     : // no outputs
                     : // "r"(new_ctx), "r"(old_ctx) // function is @naked, so the ABI takes care of this
                     : "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "sp", "lr", "memory";

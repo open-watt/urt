@@ -389,6 +389,43 @@ nothrow @nogc:
 }
 
 
+void socket_init()
+{
+    version (WinSock)
+    {
+        WSADATA wsaData;
+        int result = WSAStartup(0x0202, &wsaData);
+        // what if this fails???
+
+        // this is truly the worst thing I ever wrote!!
+        enum SIO_GET_EXTENSION_FUNCTION_POINTER = 0xC8000006;
+        struct GUID { uint Data1; ushort Data2, Data3; ubyte[8] Data4; }
+        __gshared immutable GUID WSAID_WSASENDMSG = GUID(0xA441E712, 0x754F, 0x43CA, [0x84,0xA7,0x0D,0xEE,0x44,0xCF,0x60,0x6D]);
+        __gshared immutable GUID WSAID_WSARECVMSG = GUID(0xF689D7C8, 0x6F1F, 0x436B, [0x8A,0x53,0xE5,0x4F,0xE3,0x51,0xC3,0x22]);
+
+        Socket dummy;
+        uint bytes = 0;
+        if (!create_socket(AddressFamily.ipv4, SocketType.datagram, Protocol.udp, dummy))
+            goto FAIL;
+        if (WSAIoctl(dummy.handle, SIO_GET_EXTENSION_FUNCTION_POINTER, cast(void*)&WSAID_WSASENDMSG, cast(uint)GUID.sizeof,
+                     &WSASendMsg, cast(uint)WSASendMsgFn.sizeof, &bytes, null, null) != 0)
+            goto FAIL;
+        assert(bytes == WSASendMsgFn.sizeof);
+        if (WSAIoctl(dummy.handle, SIO_GET_EXTENSION_FUNCTION_POINTER, cast(void*)&WSAID_WSARECVMSG, cast(uint)GUID.sizeof,
+                     &WSARecvMsg, cast(uint)WSARecvMsgFn.sizeof, &bytes, null, null) != 0)
+            goto FAIL;
+        assert(bytes == WSARecvMsgFn.sizeof);
+        dummy.close();
+        if (!WSASendMsg || !WSARecvMsg)
+            goto FAIL;
+        return;
+
+    FAIL:
+        import urt.log;
+        writeWarning("Failed to get WSASendMsg/WSARecvMsg function pointers - sendmsg() won't work, recvfrom() won't be able to report the dst address");
+    }
+}
+
 Result create_socket(AddressFamily af, SocketType type, Protocol proto, out Socket socket)
 {
     version (SocketCallbacks)
@@ -2202,49 +2239,6 @@ OptLevel get_optlevel(SocketOption opt)
 }
 
 
-version (WinSock)
-{
-    pragma(crt_constructor)
-    void crt_bootup()
-    {
-        WSADATA wsaData;
-        int result = WSAStartup(0x0202, &wsaData);
-        // what if this fails???
-
-        // this is truly the worst thing I ever wrote!!
-        enum SIO_GET_EXTENSION_FUNCTION_POINTER = 0xC8000006;
-        struct GUID { uint Data1; ushort Data2, Data3; ubyte[8] Data4; }
-        __gshared immutable GUID WSAID_WSASENDMSG = GUID(0xA441E712, 0x754F, 0x43CA, [0x84,0xA7,0x0D,0xEE,0x44,0xCF,0x60,0x6D]);
-        __gshared immutable GUID WSAID_WSARECVMSG = GUID(0xF689D7C8, 0x6F1F, 0x436B, [0x8A,0x53,0xE5,0x4F,0xE3,0x51,0xC3,0x22]);
-
-        Socket dummy;
-        uint bytes = 0;
-        if (!create_socket(AddressFamily.ipv4, SocketType.datagram, Protocol.udp, dummy))
-            goto FAIL;
-        if (WSAIoctl(dummy.handle, SIO_GET_EXTENSION_FUNCTION_POINTER, cast(void*)&WSAID_WSASENDMSG, cast(uint)GUID.sizeof,
-                     &WSASendMsg, cast(uint)WSASendMsgFn.sizeof, &bytes, null, null) != 0)
-            goto FAIL;
-        assert(bytes == WSASendMsgFn.sizeof);
-        if (WSAIoctl(dummy.handle, SIO_GET_EXTENSION_FUNCTION_POINTER, cast(void*)&WSAID_WSARECVMSG, cast(uint)GUID.sizeof,
-                     &WSARecvMsg, cast(uint)WSARecvMsgFn.sizeof, &bytes, null, null) != 0)
-            goto FAIL;
-        assert(bytes == WSARecvMsgFn.sizeof);
-        dummy.close();
-        if (!WSASendMsg || !WSARecvMsg)
-            goto FAIL;
-        return;
-
-    FAIL:
-        import urt.log;
-        writeWarning("Failed to get WSASendMsg/WSARecvMsg function pointers - sendmsg() won't work, recvfrom() won't be able to report the dst address");
-    }
-
-    pragma(crt_destructor)
-    void crt_shutdown()
-    {
-        WSACleanup();
-    }
-}
 
 
 

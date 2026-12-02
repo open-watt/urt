@@ -57,8 +57,13 @@ extern(C) int main(int argc, char** argv) nothrow @nogc @trusted
         debug assert(pool_ready, "page pool initialisation failed");
     }
 
-    import urt.driver.uart : uart_init, uart_deinit;
-    uart_init();
+    version (unittest)
+    {
+        import urt.driver : urt_standard_init;
+        urt_standard_init();
+    }
+    else
+        app_init_drivers();
 
     import urt.rand;
     init_rand();
@@ -121,8 +126,6 @@ extern(C) int main(int argc, char** argv) nothrow @nogc @trusted
     import urt.async : deinit_async;
     deinit_async();
 
-    uart_deinit();
-
     return result;
 }
 
@@ -167,6 +170,8 @@ version (unittest)
 }
 else
 {
+    extern(C) void app_init_drivers() nothrow @nogc;
+
     version (NoTryCatch)
         extern(C) int _Dmain(scope string[] args) nothrow @nogc;
     else

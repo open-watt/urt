@@ -84,6 +84,15 @@ runtime and fails at its `Throwable`-to-`Error` cast.
 
 Class-to-interface dynamic casts remain unsupported by this class-cast contract.
 
+## Start-up
+
+urt supplies the C `main`. Before module constructors and the D `main` run, it calls
+`extern(C) void app_init_drivers()`, which the application defines. `urt_standard_init()`
+in `urt.driver` brings up the platform's usual drivers: an application that wants
+them all calls it from the hook, and one that wants fewer calls only the drivers it uses, so
+the rest are never linked. Drivers never start themselves. Unittest builds call
+`urt_standard_init()` in place of the hook.
+
 ## License
 
 This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.

@@ -22,6 +22,8 @@
 #                and the button that enters the ROM bootloader.
 #   CPU_HZ     - the CPU clock, for a part that can only measure it and a board
 #                that fixes it (MT7621). Optional; without it the driver measures.
+#   URT_NOBUILD_GOALS - the caller's goals that compile nothing (explain, clean, ...).
+#                Invoked alone, they skip the toolchain probes and build facts.
 #
 # Outputs (resolved variables for caller to consume):
 #   ARCH, OS, MARCH, MATTR, MABI, PROCESSOR, BUILDNAME, COMPILER, DC
@@ -54,6 +56,10 @@ URT_ROOT := $(dir $(URT_SRCDIR))
 RAM_IMAGE_PACKER := $(URT_ROOT)tools/pack_ram_image.py
 CONFIG     ?= debug
 COMPILER   ?= dmd
+
+# Toolchain probes and build facts are spawned only for a goal that compiles.
+URT_NOBUILD_GOALS += clean clean-all
+URT_BUILDING := $(if $(MAKECMDGOALS),$(filter-out $(URT_NOBUILD_GOALS),$(MAKECMDGOALS)),build)
 
 # Windows always sets env OS=Windows_NT -- normalize so OS-conditional blocks
 # (driver/windows source selection, host triple) recognize it. Plain `:=` (not
@@ -204,30 +210,16 @@ else ifeq ($(PLATFORM),routeros)
     OS := linux
 else
   ifeq ($(origin PLATFORM),undefined)
-    # No platform specified -- auto-detect host
-    UNAME_S := $(shell uname -s 2>/dev/null || echo Unknown)
-    UNAME_M := $(shell uname -m 2>/dev/null || echo unknown)
-
-    ifneq ($(findstring MINGW,$(UNAME_S)),)
-        PLATFORM := windows
+    # No platform specified -- auto-detect host. Windows names its machine in the environment of
+    # every process, MSYS and Cygwin included; a 32-bit make reads the native one from W6432.
+    ifdef PROCESSOR_ARCHITECTURE
         OS := windows
-    else ifneq ($(findstring MSYS,$(UNAME_S)),)
-        PLATFORM := windows
-        OS := windows
-    else ifneq ($(findstring CYGWIN,$(UNAME_S)),)
-        PLATFORM := windows
-        OS := windows
-    else ifeq ($(UNAME_S),Unknown)
-        # no uname, probably native Windows - assume x86_64
-        PLATFORM := windows
-        OS := windows
-        UNAME_M := x86_64
-    else ifeq ($(UNAME_S),)
-        # cmd.exe / PowerShell: shell couldn't honour `|| echo Unknown` either
-        OS := windows
-        UNAME_M := x86_64
+        UNAME_M := $(or $(PROCESSOR_ARCHITEW6432),$(PROCESSOR_ARCHITECTURE))
     else
         OS ?= linux
+        ifndef ARCH
+            UNAME_M := $(shell uname -m)
+        endif
     endif
 
     PLATFORM := $(OS)
@@ -237,10 +229,16 @@ else
             ARCH := x86_64
         else ifeq ($(UNAME_M),amd64)
             ARCH := x86_64
+        else ifeq ($(UNAME_M),AMD64)
+            ARCH := x86_64
         else ifeq ($(UNAME_M),i686)
             ARCH := x86
         else ifeq ($(UNAME_M),i386)
             ARCH := x86
+        else ifeq ($(UNAME_M),x86)
+            ARCH := x86
+        else ifeq ($(UNAME_M),ARM64)
+            ARCH := arm64
         else ifeq ($(UNAME_M),aarch64)
             ARCH := arm64
         else ifeq ($(UNAME_M),arm64)
@@ -411,9 +409,21 @@ MIPSEL_SYSROOT ?= $(HOME)/toolchains/picolibc-mipsel
 # Caller appends app sources separately. C glue (mbedtls) is host-only.
 # =======================================================================
 
-URT_SOURCES := $(shell find "$(URT_SRCDIR)" -type f -name '*.d' -not -path '$(URT_SRCDIR)/urt/driver/*')
-URT_SOURCES := $(URT_SOURCES) $(shell find "$(URT_SRCDIR)/urt/driver" -maxdepth 1 -type f -name '*.d')
-URT_SOURCES := $(URT_SOURCES) $(shell find "$(URT_SRCDIR)/urt/driver/baremetal" -type f -name '*.d')
+# The D files below each directory. Windows spawns slowly and globs fast; WSL's 9p mounts are the reverse.
+ifdef PROCESSOR_ARCHITECTURE
+    urt_find_d = $(wildcard $(addsuffix /*.d,$(1))) $(foreach d,$(patsubst %/,%,$(wildcard $(addsuffix /*/,$(1)))),$(call urt_find_d,$(d)))
+else
+    urt_find_d = $(shell find $(foreach d,$(1),"$(d)") -type f -name '*.d')
+endif
+
+ifneq ($(URT_BUILDING),)
+    URT_D_FILES := $(call urt_find_d,$(URT_SRCDIR))
+endif
+urt_d_files = $(foreach d,$(1),$(filter $(d)/%,$(URT_D_FILES)))
+
+URT_SOURCES := $(filter-out $(URT_SRCDIR)/urt/driver/%,$(URT_D_FILES))
+URT_SOURCES := $(URT_SOURCES) $(strip $(foreach f,$(call urt_d_files,$(URT_SRCDIR)/urt/driver),$(if $(findstring /,$(f:$(URT_SRCDIR)/urt/driver/%=%)),,$(f))))
+URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/baremetal)
 
 URT_CONFIG_DIR ?= $(URT_ROOT)config
 URT_SOURCES := $(URT_SOURCES) $(URT_CONFIG_DIR)/urt_config.d
@@ -443,57 +453,57 @@ endif
 endif
 
 ifneq ($(filter bl808 bl808_d0,$(PLATFORM)),)
-  URT_SOURCES := $(URT_SOURCES) $(shell find "$(URT_SRCDIR)/urt/driver/bl_common" "$(URT_SRCDIR)/urt/driver/bl808" -type f -name '*.d')
+  URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/bl_common $(URT_SRCDIR)/urt/driver/bl808)
 endif
 ifeq ($(PLATFORM),bl808)
     # M0 is an E907 with the BL618's peripheral drivers.
-    URT_SOURCES := $(URT_SOURCES) $(shell find "$(URT_SRCDIR)/urt/driver/bl618" -type f -name '*.d')
-    URT_SOURCES := $(URT_SOURCES) $(shell find "$(URT_SRCDIR)/urt/driver/wpa" -type f -name '*.d')
-    URT_SOURCES := $(URT_SOURCES) $(shell find "$(URT_SRCDIR)/urt/driver/bl808_m0" -type f -name '*.d')
+    URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/bl618)
+    URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/wpa)
+    URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/bl808_m0)
 endif
 ifeq ($(PLATFORM),bl808_d0)
-    URT_SOURCES := $(URT_SOURCES) $(shell find "$(URT_SRCDIR)/urt/driver/bl808_d0" -type f -name '*.d')
+    URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/bl808_d0)
 endif
 ifeq ($(PLATFORM),bl618)
-    URT_SOURCES := $(URT_SOURCES) $(shell find "$(URT_SRCDIR)/urt/driver/bl618" -type f -name '*.d')
-    URT_SOURCES := $(URT_SOURCES) $(shell find "$(URT_SRCDIR)/urt/driver/bl_common" -type f -name '*.d')
+    URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/bl618)
+    URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/bl_common)
 endif
 ifneq ($(filter cortex-m%,$(PROCESSOR)),)
-    URT_SOURCES := $(URT_SOURCES) $(shell find "$(URT_SRCDIR)/urt/driver/cortex_m" -type f -name '*.d')
+    URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/cortex_m)
 endif
 ifneq ($(filter riscv riscv64,$(ARCH)),)
   ifeq ($(OS),baremetal)
-    URT_SOURCES := $(URT_SOURCES) $(shell find "$(URT_SRCDIR)/urt/driver/riscv" -type f -name '*.d')
+    URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/riscv)
   endif
 endif
 ifeq ($(PLATFORM),rp2350)
-    URT_SOURCES := $(URT_SOURCES) $(shell find "$(URT_SRCDIR)/urt/driver/rp2350" -type f -name '*.d')
+    URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/rp2350)
 endif
 ifneq ($(filter bk7231n bk7231t,$(PLATFORM)),)
-    URT_SOURCES := $(URT_SOURCES) $(shell find "$(URT_SRCDIR)/urt/driver/bk7231" -type f -name '*.d' 2>/dev/null)
-    URT_SOURCES := $(URT_SOURCES) $(shell find "$(URT_SRCDIR)/urt/driver/wpa" -type f -name '*.d')
+    URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/bk7231)
+    URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/wpa)
 endif
 ifneq ($(filter esp%,$(PLATFORM)),)
-    URT_SOURCES := $(URT_SOURCES) $(shell find "$(URT_SRCDIR)/urt/driver/esp32" -type f -name '*.d')
+    URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/esp32)
 endif
 ifdef STM32_VARIANT
-    URT_SOURCES := $(URT_SOURCES) $(shell find "$(URT_SRCDIR)/urt/driver/stm32" -type f -name '*.d')
+    URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/stm32)
 endif
 ifeq ($(PLATFORM),mt7621)
-    URT_SOURCES := $(URT_SOURCES) $(shell find "$(URT_SRCDIR)/urt/driver/mt7621" -type f -name '*.d')
+    URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/mt7621)
 endif
 ifeq ($(OS),windows)
-    URT_SOURCES := $(URT_SOURCES) $(shell find "$(URT_SRCDIR)/urt/driver/windows" -type f -name '*.d')
+    URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/windows)
 endif
 ifneq ($(filter linux ubuntu freebsd,$(OS)),)
-    URT_SOURCES := $(URT_SOURCES) $(shell find "$(URT_SRCDIR)/urt/driver/posix" -type f -name '*.d')
+    URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/posix)
     # Native WPA STA supplicant + 4-way handshake (and its EAPOL/802.1X codec),
     # driven by the nl80211 backend in src/driver/linux instead of wpa_supplicant.
-    URT_SOURCES := $(URT_SOURCES) $(shell find "$(URT_SRCDIR)/urt/driver/wpa" -type f -name '*.d')
-    URT_SOURCES := $(URT_SOURCES) $(shell find "$(URT_SRCDIR)/urt/driver/dot1x" -type f -name '*.d')
+    URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/wpa)
+    URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/dot1x)
 endif
 ifeq ($(OS),freertos)
-    URT_SOURCES := $(URT_SOURCES) $(shell find "$(URT_SRCDIR)/urt/driver/freertos" -type f -name '*.d')
+    URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/freertos)
 endif
 
 # =======================================================================
@@ -874,12 +884,14 @@ ifeq ($(COMPILER),ldc)
           BAREMETAL_NM     := riscv64-unknown-elf-nm
           BAREMETAL_CFLAGS := -march=$(MARCH) -mabi=$(MABI)
         endif
+        ifneq ($(URT_BUILDING),)
         BAREMETAL_LIBGCC ?= $(shell $(BAREMETAL_GCC) $(BAREMETAL_CFLAGS) --print-libgcc-file-name)
+        PICOLIBC_SPECS_FILE := $(filter /%,$(shell $(BAREMETAL_GCC) --print-file-name=picolibc.specs 2>/dev/null))
         # picolibc and nothing else: urt's C bindings follow its ABI (CRuntime_Picolibc). Debian makes it
         # the sysroot; Ubuntu keeps it outside, where --print-file-name finds newlib instead.
         PICOLIBC_MULTIDIR := $(shell $(BAREMETAL_GCC) $(BAREMETAL_CFLAGS) --print-multi-directory 2>/dev/null)
         ifndef BAREMETAL_LIBC
-        PICOLIBC_ROOT    := $(patsubst %/include/picolibc.h,%,$(firstword $(wildcard $(addsuffix /include/picolibc.h,/usr/lib/picolibc/$(BAREMETAL_GCC:-gcc=) $(abspath $(dir $(filter /%,$(shell $(BAREMETAL_GCC) --print-file-name=picolibc.specs 2>/dev/null)))..)))))
+        PICOLIBC_ROOT    := $(patsubst %/include/picolibc.h,%,$(firstword $(wildcard $(addsuffix /include/picolibc.h,/usr/lib/picolibc/$(BAREMETAL_GCC:-gcc=) $(abspath $(dir $(PICOLIBC_SPECS_FILE))..)))))
         BAREMETAL_LIBC   := $(if $(PICOLIBC_ROOT),$(wildcard $(PICOLIBC_ROOT)/lib/$(PICOLIBC_MULTIDIR)/libc.a))
         BAREMETAL_LIBM   := $(if $(PICOLIBC_ROOT),$(wildcard $(PICOLIBC_ROOT)/lib/$(PICOLIBC_MULTIDIR)/libm.a))
         ifeq ($(BAREMETAL_LIBC),)
@@ -894,7 +906,8 @@ ifeq ($(COMPILER),ldc)
         # the specs (the very problem this solves), so a libc.a probe fails
         # exactly where it must succeed; --print-file-name=picolibc.specs
         # returns an absolute path iff the file is installed.
-        BAREMETAL_SPECS  := $(if $(filter /%,$(shell $(BAREMETAL_GCC) --print-file-name=picolibc.specs 2>/dev/null)),--specs=picolibc.specs)
+        BAREMETAL_SPECS  := $(if $(PICOLIBC_SPECS_FILE),--specs=picolibc.specs)
+        endif
         # Caller adds: -L-T<linker_script> + any vendor blob archives.
         # TODO: drop -L--allow-multiple-definition once we migrate intentional
         # blob-symbol overrides (currently bl_sleep_check) to -L--wrap=<sym>.
@@ -989,15 +1002,31 @@ ifeq ($(NOEXCEPTIONS),1)
     endif
 endif
 
+# Derived build dirs (BUILDNAME/CONFIG resolved above). Consumers inherit these
+# and own only TARGETNAME/TARGET. Defined before the vendor.mk import, whose
+# compile-rule targets need OBJDIR.
+OBJDIR    ?= obj/$(BUILDNAME)_$(CONFIG)
+TARGETDIR ?= bin/$(BUILDNAME)_$(CONFIG)
+BUILD_CONFIG_DIR := $(OBJDIR)/config
+
+# Build facts reach D as string imports from BUILD_CONFIG_DIR, each rewritten only when it changes:
+# "build_id", the consuming project's revision, and "cpu_hz" where a board fixes its clock.
+ifneq ($(URT_BUILDING),)
+    URT_BUILD_FACTS := $(shell sh $(URT_ROOT)tools/build_facts.sh $(BUILD_CONFIG_DIR) '$(BUILD_ID)' '$(CPU_HZ)' '$(if $(CLASSINFO_VTBL),,$(DC))')
+    BUILD_ID := $(wordlist 2,$(words $(URT_BUILD_FACTS)),$(URT_BUILD_FACTS))
+    ifndef CLASSINFO_VTBL
+        CLASSINFO_VTBL := $(filter true false,$(firstword $(URT_BUILD_FACTS)))
+    endif
+endif
+
 # TRANSITIONAL, delete ASAP with object.d's ClassInfoNoVtbl: dmd#24027 dropped ClassInfo/Interface.vtbl, and __VERSION__ cannot
 # tell old from new layouts, so ask the compiler's own druntime. Remove once DMD 2.115 and an LDC on its frontend are the minimum.
-ifndef CLASSINFO_VTBL
-    CLASSINFO_VTBL := $(patsubst CLASSINFO_VTBL=%,%,$(filter CLASSINFO_VTBL=%,$(shell printf 'pragma(msg, "CLASSINFO_VTBL=", __traits(hasMember, TypeInfo_Class, "vtbl"));' | "$(DC)" -o- - 2>&1)))
-endif
 ifeq ($(CLASSINFO_VTBL),false)
     DFLAGS := $(DFLAGS) $(VERSION_FLAG)ClassInfoNoVtbl
-else ifneq ($(CLASSINFO_VTBL),true)
-    $(warning could not probe the ClassInfo layout of $(DC); assuming it has vtbl, pass CLASSINFO_VTBL=false if it does not)
+else ifneq ($(URT_BUILDING),)
+    ifneq ($(CLASSINFO_VTBL),true)
+        $(warning could not probe the ClassInfo layout of $(DC); assuming it has vtbl, pass CLASSINFO_VTBL=false if it does not)
+    endif
 endif
 
 # User-specified D version idents, comma-separated (e.g. VERSIONS=Foo,Bar)
@@ -1008,20 +1037,6 @@ ifdef VERSIONS
     DFLAGS := $(DFLAGS) $(addprefix $(VERSION_FLAG),$(subst $(comma),$(space),$(VERSIONS)))
 endif
 
-# Derived build dirs (BUILDNAME/CONFIG resolved above). Consumers inherit these
-# and own only TARGETNAME/TARGET. Defined before the vendor.mk import, whose
-# compile-rule targets need OBJDIR.
-OBJDIR    ?= obj/$(BUILDNAME)_$(CONFIG)
-TARGETDIR ?= bin/$(BUILDNAME)_$(CONFIG)
-
-# Build facts reach D as string imports from BUILD_CONFIG_DIR, each rewritten only when it changes:
-# "build_id", the consuming project's revision, and "cpu_hz" where a board fixes its clock.
-BUILD_ID ?= $(shell git describe --always --dirty --abbrev=12 2>/dev/null || echo unknown)
-BUILD_CONFIG_DIR := $(OBJDIR)/config
-$(shell mkdir -p $(BUILD_CONFIG_DIR) && [ "$$(cat $(BUILD_CONFIG_DIR)/build_id 2>/dev/null)" = "$(BUILD_ID)" ] || printf '%s' '$(BUILD_ID)' > $(BUILD_CONFIG_DIR)/build_id)
-ifdef CPU_HZ
-    $(shell [ "$$(cat $(BUILD_CONFIG_DIR)/cpu_hz 2>/dev/null)" = "$(CPU_HZ)" ] || printf '%s' '$(CPU_HZ)' > $(BUILD_CONFIG_DIR)/cpu_hz)
-endif
 DFLAGS := $(DFLAGS) -J=$(BUILD_CONFIG_DIR)
 
 # Bouffalo vendor C deps: paths, $(VENDOR_OBJS), compile rules and -L/-I.

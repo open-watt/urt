@@ -32,6 +32,7 @@ else                     enum uint num_wifi = 0; // H2 (BT/802.15.4 only), P4 (n
 version (ESP32_C5) version = DualBandRadio;
 
 enum ubyte wifi_max_ap_clients = 10;
+enum ubyte wifi_default_ap_clients = 4;
 
 
 static if (num_wifi > 0):

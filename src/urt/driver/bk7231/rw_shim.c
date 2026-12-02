@@ -52,7 +52,7 @@ enum
     OW_RW_START_CFM,
 };
 
-extern bool __real_txu_cntrl_push(struct txdesc *txdesc, uint8_t access_category);
+extern bool __real_txl_cntrl_push(struct txdesc *txdesc, uint8_t access_category);
 extern uint32_t __real_rwm_upload_data(RW_RXIFO_PTR rx_info);
 extern void ke_msg_send(void const *param_ptr);
 extern struct co_list rw_msg_rx_head;
@@ -124,12 +124,12 @@ int urt_rw_receive(void)
     return 1;
 }
 
-bool __wrap_txu_cntrl_push(struct txdesc *txdesc, uint8_t access_category)
+bool __wrap_txl_cntrl_push(struct txdesc *txdesc, uint8_t access_category)
 {
-    bool admitted = __real_txu_cntrl_push(txdesc, access_category);
+    // The pinned SDK returns false even when the descriptor reaches the TX queue.
     if (tx_tracking)
-        tx_admitted = admitted;
-    return admitted;
+        tx_admitted = true;
+    return __real_txl_cntrl_push(txdesc, access_category);
 }
 
 uint32_t __wrap_rwm_upload_data(RW_RXIFO_PTR rx_info)

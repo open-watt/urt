@@ -15,8 +15,21 @@ else
 nothrow @nogc:
 
 
+static if (!__traits(compiles, wifi_min_ap_clients))
+    enum ubyte wifi_min_ap_clients = 0;
+static if (!__traits(compiles, wifi_default_ap_clients))
+    enum ubyte wifi_default_ap_clients = 0;
 static if (!__traits(compiles, wifi_max_ap_clients))
     enum ubyte wifi_max_ap_clients = ubyte.max;
+static assert(wifi_min_ap_clients <= wifi_default_ap_clients && wifi_default_ap_clients <= wifi_max_ap_clients);
+
+static if (!__traits(compiles, wifi_supports_apsta))
+{
+    version (Espressif) enum bool wifi_supports_apsta = true;
+    else enum bool wifi_supports_apsta = false;
+}
+static if (!__traits(compiles, wifi_ap_follows_sta_channel))
+    enum bool wifi_ap_follows_sta_channel = false;
 
 // May be called from task or interrupt context after deferred work becomes
 // ready, and synchronously during registration. The callback must be IRQ-safe,
@@ -152,7 +165,7 @@ struct WifiApConfig
     const(char)[] password;
     WifiAuth auth = WifiAuth.wpa2_wpa3_psk;
     ubyte channel;        // 0 = auto
-    ubyte max_clients = 4;
+    ubyte max_clients = wifi_default_ap_clients;
     bool hidden;          // suppress SSID broadcast
     WifiBandwidth bandwidth;
 }

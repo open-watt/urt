@@ -28,6 +28,8 @@ enum ResetCause : ubyte
 
 enum bool has_reset_record = has_persist;
 enum bool tracks_allocation_failure = has_reset_record;
+version (BK7231N) enum ubyte reset_record_scratch_max = 3;
+else              enum ubyte reset_record_scratch_max = ubyte.max;
 
 void reset_note_allocation(bool failed)
 {
@@ -86,12 +88,23 @@ ResetMark reset_record_take()
         {
             _taken = true;
             reset_record_begin();
-            ResetRecord* r = record();
-            _mark = r.valid ? r.mark : ResetMark.none;
-            if (_mark == ResetMark.none)
-                r.set(ResetMark.running, [0, 0]);
+            version (BK7231N)
+            {
+                const word = beken_retention_read();
+                const mark = cast(ResetMark)(word & 7);
+                if ((word & beken_signature_mask) == beken_signature && mark >= ResetMark.running && mark <= ResetMark.max)
+                    _mark = (word & beken_tag_mask) == beken_tag ? mark : ResetMark.updated;
+                beken_retention_write(ResetMark.running, _mark == ResetMark.none || _mark == ResetMark.updated ? 0 : beken_retention_scratch(word));
+            }
             else
-                r.set(ResetMark.running);
+            {
+                ResetRecord* r = record();
+                _mark = r.valid ? r.mark : ResetMark.none;
+                if (_mark == ResetMark.none)
+                    r.set(ResetMark.running, [0, 0]);
+                else
+                    r.set(ResetMark.running);
+            }
         }
         return _mark;
     }
@@ -99,10 +112,12 @@ ResetMark reset_record_take()
         return ResetMark.none;
 }
 
-// Safe from a fault handler: a store and no calls.
+// Safe from a fault handler: only volatile memory or register access.
 void reset_record_mark(ResetMark m)
 {
-    static if (has_reset_record)
+    version (BK7231N)
+        beken_retention_write(m, beken_retention_scratch(beken_retention_read()));
+    else static if (has_reset_record)
         record().set(m);
 }
 
@@ -281,10 +296,15 @@ ResetCause reset_cause()
         return ResetCause.unknown;
 }
 
-// Two bytes that ride with the record, zeroed when retained memory was lost or another build took over.
+// Two values up to reset_record_scratch_max. Zeroed when the retained record is lost or invalidated.
 ubyte[2] reset_record_scratch()
 {
-    static if (has_reset_record)
+    version (BK7231N)
+    {
+        const scratch = beken_retention_scratch(beken_retention_read());
+        return [cast(ubyte)(scratch & 3), cast(ubyte)(scratch >> 2)];
+    }
+    else static if (has_reset_record)
         return RecordWord(record()).scratch;
     else
         return [0, 0];
@@ -292,7 +312,12 @@ ubyte[2] reset_record_scratch()
 
 void reset_record_scratch(ubyte[2] value)
 {
-    static if (has_reset_record)
+    version (BK7231N)
+    {
+        assert(value[0] <= reset_record_scratch_max && value[1] <= reset_record_scratch_max);
+        beken_retention_write(cast(ResetMark)(beken_retention_read() & 7), cast(uint)(value[0] | (value[1] << 2)));
+    }
+    else static if (has_reset_record)
     {
         ResetRecord* r = record();
         RecordWord w = RecordWord(r);
@@ -312,6 +337,38 @@ static if (tracks_allocation_failure)
 
 version (Espressif)
     extern (C) void esp_restart();
+
+version (BK7231N)
+{
+    import core.volatile : volatileLoad, volatileStore;
+    import urt.build : build_id;
+    import urt.hash : fnv1a;
+
+    // The stock loader overwrites SRAM even on watchdog reset. SCTRL_SW_RETENTION's low
+    // halfword survives that reset, and CEN clears it. The SDK reserves bit 16 for its WDT flag.
+    // Keep bit 15 clear. The stock loader uses values such as 0xad12 for its own fault paths.
+    // Low halfword: signature (2), build fingerprint (7), scratch (4), reset mark (3).
+    static assert(ResetMark.max <= 7);
+    enum uint beken_signature = 0x4000;
+    enum uint beken_signature_mask = 0xc000;
+    enum uint beken_tag_mask = 0x3f80;
+    enum uint beken_tag = (fnv1a(cast(const(ubyte)[])build_id) << 7) & beken_tag_mask;
+
+    uint* beken_retention_register()
+        => cast(uint*)0x00800150;
+
+    uint beken_retention_read()
+        => volatileLoad(beken_retention_register());
+
+    uint beken_retention_scratch(uint word)
+        => (word & (beken_signature_mask | beken_tag_mask)) == (beken_signature | beken_tag) ? (word >> 3) & 15 : 0;
+
+    void beken_retention_write(ResetMark mark, uint scratch)
+    {
+        auto reg = beken_retention_register();
+        volatileStore(reg, (volatileLoad(reg) & 0xffff0000) | beken_signature | beken_tag | ((scratch & 15) << 3) | mark);
+    }
+}
 
 static if (has_reset_record)
 {

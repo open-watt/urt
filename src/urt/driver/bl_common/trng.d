@@ -66,7 +66,7 @@ bool trng_init()
 
 // Read one 32-byte block. Returns false on timeout. Caller must have run
 // trng_init() first -- sys_init does this for every Bouffalo build.
-bool trng_read_block(ubyte[32] dst)
+bool trng_read_block(ref ubyte[32] dst)
 {
     uint v = mmio_load(TRNG_CTRL_0) | BIT_TRIG;
     mmio_store(TRNG_CTRL_0, v);

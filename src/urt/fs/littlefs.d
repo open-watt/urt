@@ -29,6 +29,7 @@ static nothrow @nogc:
     enum name = "littlefs";
 
     enum flat = false;
+    enum supports_rename = true;
 
     bool available()
         => urt_littlefs_available() != 0;

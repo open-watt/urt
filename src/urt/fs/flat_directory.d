@@ -8,7 +8,7 @@ struct FlatDirectory
 {
 nothrow @nogc:
 
-    int open(alias Backend)(const(char)[] path)
+    int open(alias Backend, bool virtual_prefix = false)(const(char)[] path)
     {
         size_t begin = 0, end = path.length;
         while (begin < end && path[begin] == '/')
@@ -21,8 +21,9 @@ nothrow @nogc:
         if (relative.length >= _prefix.length)
             return -1;
 
-        if (relative.length && !exists!Backend(relative))
-            return -1;
+        static if (!virtual_prefix)
+            if (relative.length && !exists!Backend(relative))
+                return -1;
 
         int fd = Backend.scan_open();
         if (fd < 0)

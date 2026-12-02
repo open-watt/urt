@@ -39,8 +39,6 @@ extern(C) void sys_init()
     import urt.exception : assert_handler;
     assert_handler = &assert_reset;
     irq_global_enable();
-    import urt.driver.mt7621.ethernet : fe_init;
-    fe_init();
     static if (fixed_clock)
     {
         if (cpu_hz != mtime_freq_hz)

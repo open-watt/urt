@@ -68,11 +68,8 @@ static void urt_heap_alloc_failed(size_t size, uint32_t caps, const char *functi
     urt_alloc_failed_reclaim(size);
 }
 
-void app_main(void)
+void urt_esp_standard_init(void)
 {
-    main_task = xTaskGetCurrentTaskHandle();
-    heap_caps_register_failed_alloc_callback(&urt_heap_alloc_failed);
-
     // Initialize NVS -- required by WiFi for calibration data storage.
     esp_err_t ret = nvs_flash_init();
 #ifndef OW_PRESERVE_NVS
@@ -93,6 +90,12 @@ void app_main(void)
     // any WiFi/Ethernet interface is created.
     esp_netif_init();
 #endif
+}
+
+void app_main(void)
+{
+    main_task = xTaskGetCurrentTaskHandle();
+    heap_caps_register_failed_alloc_callback(&urt_heap_alloc_failed);
 
     // Delay so early boot logs are visible on USB Serial/JTAG.
     vTaskDelay(pdMS_TO_TICKS(500));

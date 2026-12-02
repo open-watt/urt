@@ -16,6 +16,10 @@ import urt.driver.posix.alloc : fail_after, live;
 
 nothrow @nogc:
 
+extern(C) void app_init_drivers()
+{
+}
+
 int main()
 {
     uart_contract();

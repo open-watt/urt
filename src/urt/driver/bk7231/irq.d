@@ -5,6 +5,7 @@
 module urt.driver.bk7231.irq;
 
 import core.volatile;
+import ldc.attributes : target;
 
 @nogc nothrow:
 
@@ -19,6 +20,9 @@ package(urt.driver):
 
 // ARMv5 CPSR: I=bit7 masks IRQ, F=bit6 masks FIQ. The WLAN MAC interrupts are FIQs, so
 // the global enable covers both; the reported state is the I bit.
+// Thumb-1 cannot access CPSR. Keep these operations in ARM mode across the call.
+@target("no-thumb-mode")
+pragma(inline, false)
 bool irq_disable()
 {
     uint cpsr;
@@ -28,6 +32,8 @@ bool irq_disable()
     return was_enabled;
 }
 
+@target("no-thumb-mode")
+pragma(inline, false)
 bool irq_enable()
 {
     uint cpsr;

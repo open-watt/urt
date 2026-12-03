@@ -13,6 +13,7 @@ enum ResetMark : ubyte
     deliberate,
     crashed,
     updated,        // the record was left by another build: a firmware update
+    suspected_oom,  // a fatal handler ran after an allocation failed
 }
 
 enum ResetCause : ubyte
@@ -22,9 +23,34 @@ enum ResetCause : ubyte
     pin,            // the reset line alone
     software,
     watchdog,
+    crash,
 }
 
 enum bool has_reset_record = has_persist;
+enum bool tracks_allocation_failure = has_reset_record;
+
+void reset_note_allocation(bool failed)
+{
+    static if (tracks_allocation_failure)
+    {
+        import core.volatile : volatileStore;
+        volatileStore(&allocation_failed, cast(ubyte)failed);
+    }
+}
+
+void reset_record_crash()
+{
+    static if (tracks_allocation_failure)
+    {
+        import core.volatile : volatileLoad;
+        if (crash_recorded)
+            return;
+        crash_recorded = true;
+        reset_record_mark(volatileLoad(&allocation_failed) != 0 ? ResetMark.suspected_oom : ResetMark.crashed);
+    }
+    else
+        reset_record_mark(ResetMark.crashed);
+}
 
 // Runs before anything reads @persist: another build's record reads `updated`, its floating @persist is zeroed.
 void reset_record_begin()
@@ -87,6 +113,8 @@ else version (STM32)    enum bool has_system_reset = true;
 else version (Beken)    enum bool has_system_reset = true;
 else version (MT7621)   enum bool has_system_reset = true;
 else version (BL808)    enum bool has_system_reset = true;
+else version (BL618)    enum bool has_system_reset = true;
+else version (Espressif) enum bool has_system_reset = true;
 else                    enum bool has_system_reset = false;
 
 version (STM32) version = CortexM;
@@ -129,20 +157,91 @@ noreturn system_reset()
         import urt.driver.mt7621 : mmio_write, sysctl_base, sysc_rstctrl;
         mmio_write(sysctl_base + sysc_rstctrl, 1);
     }
+    else version (Espressif)
+        esp_restart();
     else version (BL808)
     {
         import urt.driver.bl808.reset : por_reset;
         por_reset(false);
+    }
+    else version (BL618)
+    {
+        import urt.driver.bl618.reset : chip_reset;
+        chip_reset(false);
     }
 
     for (;;)
     {}
 }
 
+version (ESP32)         enum bool has_download_mode = true;
+else version (RP2350)   enum bool has_download_mode = true;
+else version (STM32)    enum bool has_download_mode = true;
+else version (BL808)    enum bool has_download_mode = true;
+else version (BL618)    enum bool has_download_mode = true;
+else version (BK7231N)  enum bool has_download_mode = true;
+else version (RouterBoot) enum bool has_download_mode = true;
+else                    enum bool has_download_mode = false;
+
+bool system_reset_to_bootloader()
+{
+    version (ESP32)
+    {
+        import urt.driver.esp32.reset : select_download_mode;
+        select_download_mode();
+        reset_record_mark(ResetMark.deliberate);
+        system_reset();
+    }
+    else version (RP2350)
+    {
+        import urt.driver.rp2350.bootrom : rom_reboot, RebootType;
+        if (!rom_reboot(RebootType.bootsel))
+            return false;
+        reset_record_mark(ResetMark.deliberate);
+        return true;
+    }
+    else version (STM32)
+    {
+        import urt.driver.stm32 : reboot_to_bootloader;
+        reset_record_mark(ResetMark.deliberate);
+        return reboot_to_bootloader();
+    }
+    else version (BL808)
+    {
+        import urt.driver.bl808.reset : por_reset;
+        reset_record_mark(ResetMark.deliberate);
+        por_reset(true);
+    }
+    else version (BL618)
+    {
+        import urt.driver.bl618.reset : chip_reset;
+        reset_record_mark(ResetMark.deliberate);
+        chip_reset(true);
+    }
+    else version (BK7231N)
+    {
+        // The UART flasher must already be listening for the bootloader handshake.
+        reset_record_mark(ResetMark.deliberate);
+        system_reset();
+    }
+    else version (RouterBoot)
+    {
+        import urt.driver.routerboot : netboot_once;
+        if (!netboot_once())
+            return false;
+        reset_record_mark(ResetMark.deliberate);
+        system_reset();
+    }
+    else
+        return false;
+}
+
 // Where the hardware cannot name a watchdog reset, a reset the record never saw coming is most likely one.
 version (STM32)       enum bool has_watchdog_cause = true;
 else version (RP2350) enum bool has_watchdog_cause = true;
 else version (MT7621) enum bool has_watchdog_cause = true;
+else version (Espressif) enum bool has_watchdog_cause = true;
+else version (BL618)     enum bool has_watchdog_cause = true;
 else                  enum bool has_watchdog_cause = false;
 
 // Read once: the hardware latches its cause across later resets until it is cleared.
@@ -162,6 +261,21 @@ ResetCause reset_cause()
     {
         import urt.driver.rp2350.watchdog : watchdog_reset_cause;
         return watchdog_reset_cause();
+    }
+    else version (Espressif)
+    {
+        import urt.driver.esp32.reset : chip_reset_cause;
+        return chip_reset_cause();
+    }
+    else version (Beken)
+    {
+        import urt.driver.bk7231.reset : chip_reset_cause;
+        return chip_reset_cause();
+    }
+    else version (BL618)
+    {
+        import urt.driver.bl618.reset : chip_reset_cause;
+        return chip_reset_cause();
     }
     else // BL808: HBN and PDS RESET_EVENT read alike for every reset, and the watchdog's WTS dies with its own reset
         return ResetCause.unknown;
@@ -190,6 +304,15 @@ void reset_record_scratch(ubyte[2] value)
 
 private:
 
+static if (tracks_allocation_failure)
+{
+    __gshared ubyte allocation_failed;
+    __gshared bool crash_recorded;
+}
+
+version (Espressif)
+    extern (C) void esp_restart();
+
 static if (has_reset_record)
 {
     __gshared bool _taken;
@@ -211,7 +334,7 @@ static if (has_reset_record)
         {
             import core.volatile : volatileLoad;
             RecordWord w = RecordWord(&this);
-            return volatileLoad(cast(uint*)&magic) == magic_value && w.check == cast(ubyte)~w.mark && w.mark <= ResetMark.updated;
+            return volatileLoad(cast(uint*)&magic) == magic_value && w.check == cast(ubyte)~w.mark && w.mark <= ResetMark.max;
         }
 
         ResetMark mark() const => cast(ResetMark)RecordWord(&this).mark;

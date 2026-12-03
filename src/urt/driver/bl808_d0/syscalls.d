@@ -48,8 +48,8 @@ extern(C) void* _sbrk(int incr) @nogc nothrow
 
 extern(C) void _exit(int code) @nogc nothrow
 {
-    import urt.driver.reset : ResetMark, reset_record_mark, system_reset;
-    reset_record_mark(ResetMark.crashed);
+    import urt.driver.reset : reset_record_crash, system_reset;
+    reset_record_crash();
     system_reset();
 }
 extern(C) int _kill(int pid, int sig) @nogc nothrow { return -1; }

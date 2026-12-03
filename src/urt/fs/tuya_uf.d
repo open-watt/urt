@@ -282,11 +282,11 @@ extern(C) int read_flash(uint address, void* buffer, uint length)
     => in_volume(address, length) ? cast(int)flash_read(buffer, length, address) : -1;
 
 extern(C) int write_flash(uint address, const(void)* buffer, uint length)
-    => in_volume(address, length) ? urt_beken_uf_flash_change(address, buffer, length) : -1;
+    => in_volume(address, length) ? urt_beken_flash_change(address, buffer, length) : -1;
 
 extern(C) int erase_flash(uint address, uint length)
     => in_volume(address, length) && length == sector_size && address % sector_size == 0
-        ? urt_beken_uf_flash_change(address, null, length) : -1;
+        ? urt_beken_flash_change(address, null, length) : -1;
 
 extern(C)
 {
@@ -299,7 +299,7 @@ extern(C)
     int uf_delete(void* volume, const(char)* name);
 
     uint flash_read(void* buffer, uint length, uint address);
-    int urt_beken_uf_flash_change(uint address, const(void)* buffer, uint length);
+    int urt_beken_flash_change(uint address, const(void)* buffer, uint length);
 
     void* Malloc(uint bytes) => malloc(bytes);
     void Free(void* p) => free(p);

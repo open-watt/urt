@@ -12,6 +12,7 @@ void wdt_start(uint timeout_ms)
 {
     unlock();
     write(wmer, 0);
+    clear_reset_status();
     write(tccr, (read(tccr) & ~(0xFu << 8)) | clk_32k << 8);
     write(tcdr, (read(tcdr) & ~(0xFFu << 24)) | (32_768 / tick_hz - 1) << 24);
     immutable uint ms = timeout_ms < wdt_max_ms ? timeout_ms : wdt_max_ms;
@@ -34,6 +35,15 @@ void wdt_stop()
     write(wmer, 0);
 }
 
+bool watchdog_caused_reset()
+    => (read(wsr) & 1) != 0;
+
+void clear_reset_status()
+{
+    unlock();
+    write(wsr, 0);
+}
+
 private:
 
 enum uint tick_hz = 1024;
@@ -42,6 +52,7 @@ enum uint timer_base = 0x2000_A500;
 enum uint tccr = timer_base + 0x00;
 enum uint wmer = timer_base + 0x64;
 enum uint wmr  = timer_base + 0x68;
+enum uint wsr  = timer_base + 0x70;
 enum uint wcr  = timer_base + 0x98;
 enum uint wfar = timer_base + 0x9C;
 enum uint wsar = timer_base + 0xA0;

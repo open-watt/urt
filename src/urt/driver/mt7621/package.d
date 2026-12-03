@@ -26,6 +26,8 @@ __gshared uint cpu_hz;
 
 extern(C) void sys_init()
 {
+    import urt.driver.mt7621.reset : latch_reset_cause;
+    latch_reset_cause();
     import urt.driver.mt7621.heap : dma_window_init;
     dma_window_init();
     cpu_hz = cpu_rate();

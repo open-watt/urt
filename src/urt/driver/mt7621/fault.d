@@ -1,6 +1,6 @@
 module urt.driver.mt7621.fault;
 
-import urt.driver.reset : ResetMark, reset_record_mark, system_reset;
+import urt.driver.reset : reset_record_crash, system_reset;
 import urt.driver.mt7621.uart : uart0_hw_puts;
 
 nothrow @nogc:
@@ -11,7 +11,7 @@ extern(C) void fault_report(uint cause, uint epc, uint badvaddr, uint sp, uint r
     if (_faulting)
         system_reset();
     _faulting = true;
-    reset_record_mark(ResetMark.crashed);
+    reset_record_crash();
     uart0_hw_puts("\r\n*** exception");
     put_reg(" cause=", cause);
     put_reg(" epc=", epc);

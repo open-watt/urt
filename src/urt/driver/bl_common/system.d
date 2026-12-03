@@ -24,6 +24,16 @@ else static assert(false, "bl_common/system.d included on a non-Bouffalo target"
 
 extern(C) void sys_init()
 {
+    version (BL808)
+    {
+        import urt.driver.bl808.reset : latch_reset_cause;
+        latch_reset_cause();
+    }
+    else version (BL618)
+    {
+        import urt.driver.bl618.reset : latch_reset_cause;
+        latch_reset_cause();
+    }
     exception_init();
 
     version (BL808_M0) {}

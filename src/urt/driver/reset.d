@@ -13,18 +13,58 @@ enum ResetMark : ubyte
     deliberate,
     crashed,
     updated,        // the record was left by another build: a firmware update
+    suspected_oom,  // a fatal handler ran after an allocation failed
 }
 
 enum ResetCause : ubyte
 {
     unknown,        // the hardware keeps no cause, or none it reports
-    power,          // power-on or brownout
+    power,          // power-on
     pin,            // the reset line alone
     software,
     watchdog,
+    crash,
+    brownout,
+    power_glitch,
+    debugger,
+    independent_watchdog,
+    window_watchdog,
+    low_power_fault,
+    cpu_reset,
+    gpio_wake,
+    rtc_wake,
+    invalid_instruction,
+    instruction_fault,
+    data_fault,
 }
 
 enum bool has_reset_record = has_persist;
+enum bool tracks_allocation_failure = has_reset_record;
+version (BK7231N) enum ubyte reset_record_scratch_max = 3;
+else              enum ubyte reset_record_scratch_max = ubyte.max;
+
+void reset_note_allocation(bool failed)
+{
+    static if (tracks_allocation_failure)
+    {
+        import core.volatile : volatileStore;
+        volatileStore(&allocation_failed, cast(ubyte)failed);
+    }
+}
+
+void reset_record_crash()
+{
+    static if (tracks_allocation_failure)
+    {
+        import core.volatile : volatileLoad;
+        if (crash_recorded)
+            return;
+        crash_recorded = true;
+        reset_record_mark(volatileLoad(&allocation_failed) != 0 ? ResetMark.suspected_oom : ResetMark.crashed);
+    }
+    else
+        reset_record_mark(ResetMark.crashed);
+}
 
 // Runs before anything reads @persist: another build's record reads `updated`, its floating @persist is zeroed.
 void reset_record_begin()
@@ -60,12 +100,23 @@ ResetMark reset_record_take()
         {
             _taken = true;
             reset_record_begin();
-            ResetRecord* r = record();
-            _mark = r.valid ? r.mark : ResetMark.none;
-            if (_mark == ResetMark.none)
-                r.set(ResetMark.running, [0, 0]);
+            version (BK7231N)
+            {
+                const word = beken_retention_read();
+                const mark = cast(ResetMark)(word & 7);
+                if ((word & beken_signature_mask) == beken_signature && mark >= ResetMark.running && mark <= ResetMark.max)
+                    _mark = (word & beken_tag_mask) == beken_tag ? mark : ResetMark.updated;
+                beken_retention_write(ResetMark.running, _mark == ResetMark.none || _mark == ResetMark.updated ? 0 : beken_retention_scratch(word));
+            }
             else
-                r.set(ResetMark.running);
+            {
+                ResetRecord* r = record();
+                _mark = r.valid ? r.mark : ResetMark.none;
+                if (_mark == ResetMark.none)
+                    r.set(ResetMark.running, [0, 0]);
+                else
+                    r.set(ResetMark.running);
+            }
         }
         return _mark;
     }
@@ -73,104 +124,67 @@ ResetMark reset_record_take()
         return ResetMark.none;
 }
 
-// Safe from a fault handler: a store and no calls.
+// Safe from a fault handler: only volatile memory or register access.
 void reset_record_mark(ResetMark m)
 {
-    static if (has_reset_record)
+    version (BK7231N)
+        beken_retention_write(m, beken_retention_scratch(beken_retention_read()));
+    else static if (has_reset_record)
         record().set(m);
 }
 
-// Reset the part. For fault paths with nowhere to return to; hanging there leaves a dead board
-// that no watchdog is arming and no boot guard can count.
-version (RP2350)        enum bool has_system_reset = true;
-else version (STM32)    enum bool has_system_reset = true;
-else version (Beken)    enum bool has_system_reset = true;
-else version (MT7621)   enum bool has_system_reset = true;
-else version (BL808)    enum bool has_system_reset = true;
-else                    enum bool has_system_reset = false;
-
-version (STM32) version = CortexM;
-
-noreturn system_reset()
+version (Embedded)
 {
-    import core.volatile : volatileLoad, volatileStore;
-
-    version (RP2350)
-    {
-        // A core reset leaves the peripherals configured, so the watchdog resets the chip as the ROM's reboot()
-        // does, without the parameters it leaves in SCRATCH2-3.
-        import urt.driver.rp2350 : mmio_write, watchdog_base, watchdog_reset_all;
-        watchdog_reset_all();
-        mmio_write(watchdog_base, 1u << 31);
-    }
-    else version (CortexM)
-    {
-        asm @nogc nothrow { "dsb sy" ::: "memory"; }
-        volatileStore(cast(uint*)0xE000ED0C, 0x05FA_0004);    // AIRCR SYSRESETREQ
-        asm @nogc nothrow { "dsb sy" ::: "memory"; }
-    }
-    else version (Beken)
-    {
-        import urt.driver.irq : irq_global_disable;
-
-        irq_global_disable();
-        enum uint icu_peri_clk_pwd = 0x0080_2008;
-        enum uint wdt_clk_pwd = 1 << 8;
-        volatileStore(cast(uint*)icu_peri_clk_pwd, volatileLoad(cast(uint*)icu_peri_clk_pwd) | wdt_clk_pwd);
-        // Watchdog control, key-sequenced: 0x5A then 0xA5 in [23:16], period in [15:0].
-        enum uint wdt_ctrl = 0x0080_2900;
-        volatileStore(cast(uint*)wdt_ctrl, 0x005A_0010);
-        volatileStore(cast(uint*)wdt_ctrl, 0x00A5_0010);
-        volatileStore(cast(uint*)icu_peri_clk_pwd, volatileLoad(cast(uint*)icu_peri_clk_pwd) & ~wdt_clk_pwd);
-    }
-
-    else version (MT7621)
-    {
-        import urt.driver.mt7621 : mmio_write, sysctl_base, sysc_rstctrl;
-        mmio_write(sysctl_base + sysc_rstctrl, 1);
-    }
-    else version (BL808)
-    {
-        import urt.driver.bl808.reset : por_reset;
-        por_reset(false);
-    }
-
-    for (;;)
-    {}
+    version (RP2350)        import backend = urt.driver.rp2350.reset;
+    else version (STM32)    import backend = urt.driver.stm32.reset;
+    else version (Beken)    import backend = urt.driver.bk7231.reset;
+    else version (MT7621)   import backend = urt.driver.mt7621.reset;
+    else version (BL808)    import backend = urt.driver.bl808.reset;
+    else version (BL618)    import backend = urt.driver.bl618.reset;
+    else version (Espressif) import backend = urt.driver.esp32.reset;
 }
 
-// Where the hardware cannot name a watchdog reset, a reset the record never saw coming is most likely one.
-version (STM32)       enum bool has_watchdog_cause = true;
-else version (RP2350) enum bool has_watchdog_cause = true;
-else version (MT7621) enum bool has_watchdog_cause = true;
-else                  enum bool has_watchdog_cause = false;
+enum bool has_system_reset = __traits(compiles, backend.chip_reset());
+enum bool has_download_mode = __traits(compiles, backend.bootloader_reset());
 
-// Read once: the hardware latches its cause across later resets until it is cleared.
-ResetCause reset_cause()
+static if (has_system_reset)
+    alias system_reset = backend.chip_reset;
+else
 {
-    version (STM32)
+    noreturn system_reset()
     {
-        import urt.driver.stm32 : rcc_reset_cause;
-        return rcc_reset_cause();
+        for (;;)
+        {}
     }
-    else version (MT7621)
-    {
-        import urt.driver.mt7621.watchdog : reset_by_watchdog;
-        return reset_by_watchdog() ? ResetCause.watchdog : ResetCause.unknown;
-    }
-    else version (RP2350)
-    {
-        import urt.driver.rp2350.watchdog : watchdog_reset_cause;
-        return watchdog_reset_cause();
-    }
-    else // BL808: HBN and PDS RESET_EVENT read alike for every reset, and the watchdog's WTS dies with its own reset
-        return ResetCause.unknown;
 }
 
-// Two bytes that ride with the record, zeroed when retained memory was lost or another build took over.
+static if (has_download_mode)
+    alias system_reset_to_bootloader = backend.bootloader_reset;
+else
+    bool system_reset_to_bootloader()
+        => false;
+
+// A reset the record never saw coming can still be a watchdog on ports without a cause latch.
+static if (__traits(compiles, backend.reports_watchdog_cause))
+    enum bool has_watchdog_cause = backend.reports_watchdog_cause;
+else
+    enum bool has_watchdog_cause = false;
+
+static if (__traits(compiles, backend.chip_reset_cause()))
+    alias reset_cause = backend.chip_reset_cause;
+else
+    ResetCause reset_cause()
+        => ResetCause.unknown;
+
+// Two values up to reset_record_scratch_max. Zeroed when the retained record is lost or invalidated.
 ubyte[2] reset_record_scratch()
 {
-    static if (has_reset_record)
+    version (BK7231N)
+    {
+        const scratch = beken_retention_scratch(beken_retention_read());
+        return [cast(ubyte)(scratch & 3), cast(ubyte)(scratch >> 2)];
+    }
+    else static if (has_reset_record)
         return RecordWord(record()).scratch;
     else
         return [0, 0];
@@ -178,7 +192,12 @@ ubyte[2] reset_record_scratch()
 
 void reset_record_scratch(ubyte[2] value)
 {
-    static if (has_reset_record)
+    version (BK7231N)
+    {
+        assert(value[0] <= reset_record_scratch_max && value[1] <= reset_record_scratch_max);
+        beken_retention_write(cast(ResetMark)(beken_retention_read() & 7), cast(uint)(value[0] | (value[1] << 2)));
+    }
+    else static if (has_reset_record)
     {
         ResetRecord* r = record();
         RecordWord w = RecordWord(r);
@@ -189,6 +208,44 @@ void reset_record_scratch(ubyte[2] value)
 
 
 private:
+
+static if (tracks_allocation_failure)
+{
+    __gshared ubyte allocation_failed;
+    __gshared bool crash_recorded;
+}
+
+version (BK7231N)
+{
+    import core.volatile : volatileLoad, volatileStore;
+    import urt.build : build_id;
+    import urt.hash : fnv1a;
+
+    // The stock loader overwrites SRAM even on watchdog reset. SCTRL_SW_RETENTION's low
+    // halfword survives that reset, and CEN clears it. The SDK reserves bit 16 for its WDT flag.
+    // Keep bit 15 clear. The stock loader uses values such as 0xad12 for its own fault paths.
+    // Low halfword: signature (2), build fingerprint (7), scratch (4), reset mark (3).
+    static assert(ResetMark.max <= 7);
+    enum uint beken_signature = 0x4000;
+    enum uint beken_signature_mask = 0xc000;
+    enum uint beken_tag_mask = 0x3f80;
+    enum uint beken_tag = (fnv1a(cast(const(ubyte)[])build_id) << 7) & beken_tag_mask;
+
+    uint* beken_retention_register()
+        => cast(uint*)0x00800150;
+
+    uint beken_retention_read()
+        => volatileLoad(beken_retention_register());
+
+    uint beken_retention_scratch(uint word)
+        => (word & (beken_signature_mask | beken_tag_mask)) == (beken_signature | beken_tag) ? (word >> 3) & 15 : 0;
+
+    void beken_retention_write(ResetMark mark, uint scratch)
+    {
+        auto reg = beken_retention_register();
+        volatileStore(reg, (volatileLoad(reg) & 0xffff0000) | beken_signature | beken_tag | ((scratch & 15) << 3) | mark);
+    }
+}
 
 static if (has_reset_record)
 {
@@ -211,7 +268,7 @@ static if (has_reset_record)
         {
             import core.volatile : volatileLoad;
             RecordWord w = RecordWord(&this);
-            return volatileLoad(cast(uint*)&magic) == magic_value && w.check == cast(ubyte)~w.mark && w.mark <= ResetMark.updated;
+            return volatileLoad(cast(uint*)&magic) == magic_value && w.check == cast(ubyte)~w.mark && w.mark <= ResetMark.max;
         }
 
         ResetMark mark() const => cast(ResetMark)RecordWord(&this).mark;

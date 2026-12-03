@@ -91,21 +91,46 @@ ResetCause latch_reset_cause()
 {
     version (STM32H7)
     {
-        enum uint rsr = 0xD0, rmvf = 1 << 16, bor = 1 << 21, pin = 1 << 22, por = 1 << 23, sft = 1 << 24, iwdg = 1 << 26, wwdg = 1 << 28;
+        enum uint rsr = 0xD0, rmvf = 1 << 16, bor = 1 << 21, pin = 1 << 22, por = 1 << 23, sft = 1 << 24, iwdg = 1 << 26, wwdg = 1 << 28, lpwr = 1 << 30;
     }
     else
     {
-        enum uint rsr = 0x74, rmvf = 1 << 24, bor = 1 << 25, pin = 1 << 26, por = 1 << 27, sft = 1 << 28, iwdg = 1 << 29, wwdg = 1 << 30;
+        enum uint rsr = 0x74, rmvf = 1 << 24, bor = 1 << 25, pin = 1 << 26, por = 1 << 27, sft = 1 << 28, iwdg = 1 << 29, wwdg = 1 << 30, lpwr = 1u << 31;
     }
     immutable uint flags = reg_read(rcc_base + rsr);
-    reg_set(rcc_base + rsr, rmvf);
-    if (flags & (iwdg | wwdg))
+    reg_write(rcc_base + rsr, flags | rmvf);
+    if ((flags & (iwdg | wwdg)) == (iwdg | wwdg))
         return ResetCause.watchdog;
-    if (flags & (por | bor))
-        return ResetCause.power;
+    if (flags & iwdg)
+        return ResetCause.independent_watchdog;
+    if (flags & wwdg)
+        return ResetCause.window_watchdog;
+    if (flags & lpwr)
+        return ResetCause.low_power_fault;
+    version (STM32H7)
+    {
+        // RCC_RSR sets PORRSTF on brownout as well. RM0433 identifies cold POR by the additional BORRSTF.
+        if (flags & por)
+            return flags & bor ? ResetCause.power : ResetCause.brownout;
+    }
+    else
+    {
+        if (flags & por)
+            return ResetCause.power;
+        if (flags & bor)
+            return ResetCause.brownout;
+    }
     if (flags & sft)
         return ResetCause.software;
-    return flags & pin ? ResetCause.pin : ResetCause.unknown;
+    if (flags & pin)
+        return ResetCause.pin;
+    version (STM32H7)
+    {
+        enum uint cpu = 1 << 17, d1 = 1 << 19, d2 = 1 << 20;
+        if ((flags & (cpu | d1 | d2)) == cpu)
+            return ResetCause.cpu_reset;
+    }
+    return ResetCause.unknown;
 }
 
 // Flash size in KB as the factory programmed it; the part number can undersell it.

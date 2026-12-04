@@ -28,7 +28,7 @@ ifeq ($(CONFIG),unittest)
     BAREMETAL_LD := platforms/bl808_d0/bl808_d0.ld
   else ifeq ($(PLATFORM),bl618)
     BAREMETAL_LD := platforms/bl618/bl618.ld
-  else ifneq ($(filter bk7231n bk7231t,$(PLATFORM)),)
+  else ifneq ($(filter bk7231n bk7231t bk7238,$(PLATFORM)),)
     BAREMETAL_LD := platforms/bk7231/$(PLATFORM).ld
   else ifeq ($(PLATFORM),rp2350)
     BAREMETAL_LD := platforms/rp2350/rp2350.ld
@@ -153,7 +153,7 @@ endif
 
 CI_PLATFORMS := \
     esp32 esp32-s2 esp32-s3 esp32-c2 esp32-c3 esp32-c5 esp32-c6 esp32-h2 esp32-p4 \
-    bl618 bk7231n bk7231t rp2350 stm32f4 stm32f7 stm32h7 bl808 bl808_d0
+    bl618 bk7231n bk7231t bk7238 rp2350 stm32f4 stm32f7 stm32h7 bl808 bl808_d0
 
 .PHONY: check-no-rtti
 check-no-rtti:

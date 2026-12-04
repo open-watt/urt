@@ -242,7 +242,7 @@ _clic_dispatch:
  *
  * mtvec.base in CLIC mode lands here for exceptions only (IRQs go through
  * mtvt[id] above). Snapshot all GPRs into a stack frame matching the
- * regs[] layout expected by bl_common.exception._crash_handler, then dump
+ * regs[] layout expected by riscv.exception._crash_handler, then dump
  * and spin. mtvec is redirected to a no-op so a double-fault here doesn't
  * recurse. */
     .section .text, "ax"

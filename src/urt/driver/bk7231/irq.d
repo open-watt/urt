@@ -7,6 +7,9 @@ module urt.driver.bk7231.irq;
 import core.volatile;
 import ldc.attributes : target;
 
+version (RISCV32)
+    public import urt.driver.riscv.csr : irq_disable, irq_enable;
+
 @nogc nothrow:
 
 enum bool has_per_irq_control = true;
@@ -18,29 +21,32 @@ enum uint irq_max = 32;
 
 package(urt.driver):
 
-// ARMv5 CPSR: I=bit7 masks IRQ, F=bit6 masks FIQ. The WLAN MAC interrupts are FIQs, so
-// the global enable covers both; the reported state is the I bit.
-// Thumb-1 cannot access CPSR. Keep these operations in ARM mode across the call.
-@target("no-thumb-mode")
-pragma(inline, false)
-bool irq_disable()
+version (ARM)
 {
-    uint cpsr;
-    asm @nogc nothrow { "mrs %0, cpsr" : "=r" (cpsr); }
-    bool was_enabled = (cpsr & 0x80) == 0;
-    asm @nogc nothrow { "msr cpsr_c, %0" :: "r" (cpsr | 0xC0); }
-    return was_enabled;
-}
+    // ARMv5 CPSR: I=bit7 masks IRQ, F=bit6 masks FIQ. The WLAN MAC interrupts are FIQs, so
+    // the global enable covers both; the reported state is the I bit.
+    // Thumb-1 cannot access CPSR. Keep these operations in ARM mode across the call.
+    @target("no-thumb-mode")
+    pragma(inline, false)
+    bool irq_disable()
+    {
+        uint cpsr;
+        asm @nogc nothrow { "mrs %0, cpsr" : "=r" (cpsr); }
+        bool was_enabled = (cpsr & 0x80) == 0;
+        asm @nogc nothrow { "msr cpsr_c, %0" :: "r" (cpsr | 0xC0); }
+        return was_enabled;
+    }
 
-@target("no-thumb-mode")
-pragma(inline, false)
-bool irq_enable()
-{
-    uint cpsr;
-    asm @nogc nothrow { "mrs %0, cpsr" : "=r" (cpsr); }
-    bool was_enabled = (cpsr & 0x80) == 0;
-    asm @nogc nothrow { "msr cpsr_c, %0" :: "r" (cpsr & ~0xC0); }
-    return was_enabled;
+    @target("no-thumb-mode")
+    pragma(inline, false)
+    bool irq_enable()
+    {
+        uint cpsr;
+        asm @nogc nothrow { "mrs %0, cpsr" : "=r" (cpsr); }
+        bool was_enabled = (cpsr & 0x80) == 0;
+        asm @nogc nothrow { "msr cpsr_c, %0" :: "r" (cpsr & ~0xC0); }
+        return was_enabled;
+    }
 }
 
 bool irq_set_enable(uint irq_num)

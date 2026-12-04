@@ -10,6 +10,11 @@ Both share the same MCU core and most peripherals. SRAM layout differs
 (N reserves TCM regions for the BLE stack; T uses full SRAM). They are
 NOT interchangeable -- flashing the wrong image will not boot.
 
+bk7238 (bk7238.ld) is the RV32IMAC member of the same SDK family. It shares
+the peripheral drivers here and boots through start_rv32.S; build it with
+the RISC-V toolchain (gcc-riscv64-unknown-elf picolibc-riscv64-unknown-elf).
+Its memory map is unverified on hardware.
+
 Setup
 -----
 

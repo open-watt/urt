@@ -154,6 +154,7 @@ jobs:
   # esp32, esp32-s3 (Xtensa): emit LLVM bitcode (.bc) for downstream Espressif
   #   llc / ESP-IDF link. Requires LDC with Xtensa target enabled.
   # esp32-p4 (RISC-V): plain compile to object (.o); link needs ESP-IDF.
+  # rtl8720 (Cortex-M33): plain compile to object (.o); link needs ambd_sdk.
   cross-sdk:
     name: cross ${{ matrix.target.name }}
     runs-on: ubuntu-latest
@@ -164,6 +165,7 @@ jobs:
           - { name: esp32,    arch: xtensa, ext: bc }   # LX6
           - { name: esp32-s3, arch: xtensa, ext: bc }   # LX7
           - { name: esp32-p4, arch: riscv,  ext: o  }   # RV32IMAFDCV
+          - { name: rtl8720,  arch: arm,    ext: o  }   # AmebaD KM4
     steps:
       - uses: actions/checkout@v5
 

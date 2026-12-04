@@ -16,6 +16,8 @@ else version (STM32)
     public import urt.driver.stm32.uart;
 else version (Espressif)
     public import urt.driver.esp32.uart;
+else version (AmebaD)
+    public import urt.driver.ameba.uart;
 else version (linux)
     public import urt.driver.posix.uart;
 else version (Windows)

@@ -167,6 +167,12 @@ else ifneq ($(filter bk7231n bk7231t,$(PLATFORM)),)
     TLSF_DEFINES := -DTLSF_SL_INDEX_COUNT_LOG2=4 -DTLSF_FL_INDEX_MAX=18
     OS = baremetal
     RAM_IMAGE ?= raw
+else ifeq ($(PLATFORM),rtl8720)
+    # Realtek RTL8720DN (AmebaD, e.g. BW16 module), KM4 Cortex-M33 app core, ambd_sdk FreeRTOS
+    BUILDNAME := rtl8720
+    PROCESSOR := cortex-m33
+    STRICT_ALIGN := 0
+    OS = freertos
 else ifeq ($(PLATFORM),rp2350)
     # Raspberry Pi RP2350 -- dual Cortex-M33, 150MHz, 520KB SRAM, XIP QSPI flash
     BUILDNAME := rp2350
@@ -478,6 +484,9 @@ ifneq ($(filter riscv riscv64,$(ARCH)),)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/riscv)
   endif
 endif
+ifeq ($(PLATFORM),rtl8720)
+    URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/ameba)
+endif
 ifeq ($(PLATFORM),rp2350)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/rp2350)
 endif
@@ -564,6 +573,9 @@ ifeq ($(PLATFORM),bl808_d0)
 endif
 ifeq ($(PLATFORM),bl618)
     DFLAGS := $(DFLAGS) -d-version=BL618 -d-version=Bouffalo -d-version=CRuntime_Picolibc
+endif
+ifeq ($(PLATFORM),rtl8720)
+    DFLAGS := $(DFLAGS) -d-version=Realtek -d-version=AmebaD
 endif
 ifeq ($(PLATFORM),rp2350)
     DFLAGS := $(DFLAGS) -d-version=RP2350 -d-version=CRuntime_Picolibc

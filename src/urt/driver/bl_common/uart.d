@@ -375,31 +375,6 @@ void uart0_hw_puts(const(char)[] s)
     }
 }
 
-void uart0_print(const(char)* s)
-{
-    while (*s != 0)
-    {
-        if (*s == '\n')
-            uart0_putc('\r');
-        uart0_putc(*s);
-        ++s;
-    }
-}
-
-void uart0_hex(size_t val)
-{
-    uart0_putc('0');
-    uart0_putc('x');
-    int start = size_t.sizeof * 8 - 4;
-    while (start > 0 && ((val >> start) & 0xF) == 0)
-        start -= 4;
-    for (int i = start; i >= 0; i -= 4)
-    {
-        uint nibble = cast(uint)(val >> i) & 0xF;
-        uart0_putc(nibble < 10 ? cast(char)('0' + nibble) : cast(char)('a' + nibble - 10));
-    }
-}
-
 
 private:
 

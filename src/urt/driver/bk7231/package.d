@@ -15,18 +15,19 @@ extern(C) bool unpack_ram()
 {
     import urt.zip : uncompress;
 
-    const(ubyte)* src = &_tdata_load;
+    const(ubyte)* src = &_ram_image_load;
     size_t available = cast(size_t)&_flash_end - cast(size_t)src;
-    size_t length = cast(size_t)&_data_end - cast(size_t)&_tdata_start;
+    size_t length = cast(size_t)&_ram_image_end - cast(size_t)&_ram_image_start;
     size_t output_length = void;
-    return uncompress(src[0 .. available], (&_tdata_start)[0 .. length], output_length) && output_length == length;
+    return uncompress(src[0 .. available], (&_ram_image_start)[0 .. length], output_length) && output_length == length;
 }
 
 extern(C) void sys_init()
 {
     import urt.mem.pagepool : page_pool_init;
 
-    install_exception_vectors();
+    version (ARM)
+        install_exception_vectors();
     __register_frame_info(&__eh_frame_start, &__eh_frame_object);
 
     uart_hw_init(0, UartConfig.init);
@@ -45,7 +46,7 @@ extern(C) void sys_init()
 
 private:
 
-extern(C) extern __gshared ubyte _tdata_load, _tdata_start, _data_end, _flash_end;
+extern(C) extern __gshared ubyte _ram_image_load, _ram_image_start, _ram_image_end, _flash_end;
 extern(C) extern const ubyte __eh_frame_start;
 
 align((void*).alignof) ubyte[48] __eh_frame_object;
@@ -68,6 +69,7 @@ extern(C)
     uint func_init_basic();
 }
 
+version (ARM)
 void install_exception_vectors()
 {
     alias Handler = extern(C) void function() nothrow @nogc;

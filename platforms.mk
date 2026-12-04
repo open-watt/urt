@@ -167,6 +167,13 @@ else ifneq ($(filter bk7231n bk7231t,$(PLATFORM)),)
     TLSF_DEFINES := -DTLSF_SL_INDEX_COUNT_LOG2=4 -DTLSF_FL_INDEX_MAX=18
     OS = baremetal
     RAM_IMAGE ?= raw
+else ifeq ($(PLATFORM),bk7238)
+    # Beken BK7238 -- RV32IMAC, Wi-Fi + BLE, same beken378 SDK family as BK7231N
+    BUILDNAME := bk7238
+    PROCESSOR := bk7238
+    TLSF_DEFINES := -DTLSF_SL_INDEX_COUNT_LOG2=4 -DTLSF_FL_INDEX_MAX=18
+    OS = baremetal
+    RAM_IMAGE ?= raw
 else ifeq ($(PLATFORM),rp2350)
     # Raspberry Pi RP2350 -- dual Cortex-M33, 150MHz, 520KB SRAM, XIP QSPI flash
     BUILDNAME := rp2350
@@ -333,8 +340,8 @@ ifdef PROCESSOR
       MATTR = +m,+a,+f,+c
       MABI  = ilp32f
       OS ?= freertos
-  else ifeq ($(PROCESSOR),esp32c6)
-      # RV32IMAC with no FPU (ESP32-C5 and C6); IDF links these soft-float.
+  else ifneq ($(filter esp32c6 bk7238,$(PROCESSOR)),)
+      # RV32IMAC with no FPU (ESP32-C5, C6, BK7238); vendor SDKs link these soft-float.
       ARCH  = riscv
       MARCH = rv32imac
       MATTR = +m,+a,+c
@@ -479,7 +486,7 @@ endif
 ifeq ($(PLATFORM),rp2350)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/rp2350)
 endif
-ifneq ($(filter bk7231n bk7231t,$(PLATFORM)),)
+ifneq ($(filter bk7231n bk7231t bk7238,$(PLATFORM)),)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/bk7231)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/wpa)
 endif
@@ -530,7 +537,7 @@ endif
 # "Tiny" targets: <~350KB RAM and <2MB flash, or no external memory at all.
 # Code gates nice-to-haves (verbose help, optional protocols) behind
 # `version (Tiny)` to minimise binary size. Override with TINY=1/0.
-ifneq ($(filter esp8266 bk7231n bk7231t esp32-c2 esp32-h2 esp32-s2,$(PLATFORM)),)
+ifneq ($(filter esp8266 bk7231n bk7231t bk7238 esp32-c2 esp32-h2 esp32-s2,$(PLATFORM)),)
     TINY ?= 1
 endif
 ifeq ($(TINY),1)
@@ -608,6 +615,9 @@ ifneq ($(filter bk7231n bk7231t,$(PLATFORM)),)
     DFLAGS := $(DFLAGS) -L--wrap=printf -L--wrap=rwm_upload_data
     DFLAGS := $(DFLAGS) -L--wrap=txu_cntrl_push
     DFLAGS := $(DFLAGS) -L--wrap=sta_mgmt_add_key -L--wrap=vif_mgmt_add_key
+endif
+ifeq ($(PLATFORM),bk7238)
+    DFLAGS := $(DFLAGS) -d-version=Beken -d-version=BK7238 -d-version=CRuntime_Picolibc
 endif
 
 # Chip-specific versions
@@ -779,6 +789,9 @@ ifeq ($(COMPILER),ldc)
         RISCV32_GCC ?= $(or $(if $(ESPRESSIF_RISCV32_BIN),$(ESPRESSIF_RISCV32_BIN)/riscv32-esp-elf-gcc),$(shell which riscv32-esp-elf-gcc 2>/dev/null),riscv64-unknown-elf-gcc)
         DFLAGS := $(DFLAGS) -mtriple=riscv32-unknown-elf -gcc=$(RISCV32_GCC)
         DFLAGS := $(DFLAGS) -mattr=$(MATTR) -mabi=$(MABI)
+        ifneq ($(filter ilp32 ilp32e,$(MABI)),)
+            DFLAGS := $(DFLAGS) -float-abi=soft
+        endif
         ifeq ($(OS),freertos)
           ifneq ($(filter esp%,$(PLATFORM)),)
             # Allocate D TLS lazily instead of charging every IDF task stack.
@@ -851,6 +864,9 @@ ifeq ($(COMPILER),ldc)
       else ifneq ($(filter bk7231n bk7231t,$(PLATFORM)),)
         BAREMETAL_DIR  := $(URT_SRCDIR)/urt/driver/bk7231
         BAREMETAL_SRCS := start.S boot_handlers.S portasm.s
+      else ifeq ($(PLATFORM),bk7238)
+        BAREMETAL_DIR  := $(URT_SRCDIR)/urt/driver/bk7231
+        BAREMETAL_SRCS := start_rv32.S
       else ifeq ($(PLATFORM),rp2350)
         BAREMETAL_DIR  := $(URT_SRCDIR)/urt/driver/rp2350
         BAREMETAL_SRCS := start.S

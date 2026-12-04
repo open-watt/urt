@@ -507,6 +507,27 @@ void uart0_puts(const(char)[] s)
     else uart0_hw_puts(s);
 }
 
+void uart0_print(const(char)* s)
+{
+    import urt.mem : strlen;
+    uart0_puts(s[0 .. strlen(s)]);
+}
+
+void uart0_hex(size_t val)
+{
+    char[2 + size_t.sizeof * 2] buf = void;
+    size_t i = buf.length;
+    do
+    {
+        buf[--i] = "0123456789abcdef"[val & 0xF];
+        val >>= 4;
+    }
+    while (val);
+    buf[--i] = 'x';
+    buf[--i] = '0';
+    uart0_puts(buf[i .. $]);
+}
+
 
 // ====================================================================
 // Tests

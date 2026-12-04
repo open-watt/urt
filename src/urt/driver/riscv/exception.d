@@ -1,13 +1,12 @@
-/// Bouffalo RISC-V crash handler (shared across BL618, BL808 D0 and BL808 M0).
+/// Bare-metal RISC-V crash handler (BL618, BL808 D0 and M0, BK7238).
 ///
-/// Called from _trap_exception in start.S. Prints exception info, register
+/// Called from the sync-trap handler in each start.S. Prints exception info, register
 /// dump, and stack backtrace to UART0. Requires -frame-pointer=all for
 /// reliable backtrace.
 ///
-/// Register width follows size_t: 32-bit on E907 (BL618 / BL808 M0),
-/// 64-bit on C906 (BL808 D0). The uart0_* sink is selected by
-/// urt.driver.uart's version dispatch.
-module urt.driver.bl_common.exception;
+/// Register width follows size_t: 32-bit on RV32, 64-bit on C906 (BL808 D0).
+/// The uart0_* sink is selected by urt.driver.uart's version dispatch.
+module urt.driver.riscv.exception;
 
 import urt.driver.baremetal.exception : walk_fp_chain;
 import urt.driver.uart;

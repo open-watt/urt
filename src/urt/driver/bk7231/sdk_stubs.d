@@ -16,6 +16,9 @@ void bk_misc_init_start_type()
 {
 }
 
+int bk_misc_get_start_type()
+    => -1;
+
 int bk_wlan_set_channel(int)
 {
     return 0;

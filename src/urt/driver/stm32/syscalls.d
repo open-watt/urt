@@ -21,8 +21,8 @@ extern(C) int _fstat(int, void*) { return 0; }
 extern(C) int _isatty(int) { return 1; }
 extern(C) void _exit(int)
 {
-    import urt.driver.reset : ResetMark, reset_record_mark, system_reset;
-    reset_record_mark(ResetMark.crashed);
+    import urt.driver.reset : reset_record_crash, system_reset;
+    reset_record_crash();
     system_reset();
 }
 extern(C) int _kill(int, int) { return -1; }

@@ -1,6 +1,6 @@
 module urt.driver.cortex_m.fault;
 
-import urt.driver.reset : ResetMark, reset_record_mark, system_reset;
+import urt.driver.reset : reset_record_crash, system_reset;
 import urt.driver.uart : uart0_hw_puts;
 import urt.exception : write_trace;
 import urt.internal.exception : capture_trace;
@@ -10,7 +10,7 @@ nothrow @nogc:
 // Runs in fault context: no allocations or managed logging.
 extern(C) void fault_report(uint vector, const(uint)* frame)
 {
-    reset_record_mark(ResetMark.crashed);
+    reset_record_crash();
     static immutable string[16] names = [
         "?", "reset", "NMI", "hard fault", "MemManage", "BusFault", "UsageFault",
         "SecureFault", "?", "?", "?", "SVCall", "DebugMon", "?", "PendSV", "SysTick",

@@ -66,6 +66,12 @@ __gshared AssertHandler _assert_handler = &urt_assert;
 @noinline
 void urt_assert(string file, size_t line, string msg) nothrow @nogc
 {
+    version (Embedded)
+    {
+        import urt.driver.reset : reset_record_crash;
+        reset_record_crash();
+    }
+
     if (msg.length == 0)
         msg = "Assertion failed";
 

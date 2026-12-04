@@ -3,6 +3,11 @@ module urt.mem.alloc;
 import urt.mem;
 import urt.util : is_aligned, is_power_of_2;
 
+version (Embedded)
+    import urt.driver.reset : reset_note_allocation, tracks_allocation_failure;
+else
+    private enum tracks_allocation_failure = false;
+
 version (Tiny) {} else
     version = MemoryThreats;
 
@@ -74,6 +79,9 @@ void[] alloc(size_t size, size_t alignment, MemFlags flags = MemFlags.none) pure
             (cast(ProfileFn) &profile_alloc)(mem.ptr, mem.length);
         }
     }
+    static if (tracks_allocation_failure)
+        if (size)
+            note_allocation(mem.ptr is null);
     return mem;
 }
 
@@ -140,6 +148,8 @@ void[] realloc(void[] mem, size_t new_size, size_t alignment = default_alignment
                 (cast(ProfileFn) &profile_realloc)(old_ptr, new_mem.ptr, new_mem.length, old_size);
             }
         }
+        static if (tracks_allocation_failure)
+            note_allocation(new_mem.ptr is null);
         return new_mem;
     }
     else
@@ -176,6 +186,13 @@ private struct ReallocRetry
     size_t new_size;
     size_t alignment;
     MemFlags flags;
+}
+
+static if (tracks_allocation_failure)
+private void note_allocation(bool failed) pure
+{
+    alias NoteFn = void function(bool) pure nothrow @nogc;
+    (cast(NoteFn)&reset_note_allocation)(failed);
 }
 
 private bool retry_realloc(void* context) pure

@@ -303,6 +303,12 @@ else
 
 public void terminate() @trusted
 {
+    version (Embedded)
+    {
+        import urt.driver.reset : reset_record_crash;
+        reset_record_crash();
+    }
+
     import urt.io : writeln_err;
     writeln_err("Unhandled exception -- no catch handler found, terminating.");
 

@@ -4,9 +4,36 @@ module urt.driver.bl808.reset;
 import core.volatile : volatileLoad, volatileStore;
 
 import urt.attribute : critical;
-import urt.driver.bl808.watchdog : wdt_stop;
+import urt.driver.bl808.watchdog : clear_reset_status, watchdog_caused_reset, wdt_stop;
+import urt.driver.reset : ResetCause, ResetMark, reset_record_mark;
 
 nothrow @nogc:
+
+noreturn chip_reset()
+{
+    por_reset(false);
+}
+
+bool bootloader_reset()
+{
+    reset_record_mark(ResetMark.deliberate);
+    por_reset(true);
+}
+
+ResetCause chip_reset_cause()
+    => _cause;
+
+void latch_reset_cause()
+{
+    // Both cores can sample the watchdog flag. Clear it on rearm or explicit POR.
+    if (watchdog_caused_reset())
+        _cause = ResetCause.watchdog;
+}
+
+
+private:
+
+__gshared ResetCause _cause;
 
 // Both cores and every clock drop to RC32M before the power-on reset, as the vendor does; the
 // clock switch takes the flash clock with it, so this runs from RAM. download=true asks the boot
@@ -15,6 +42,7 @@ nothrow @nogc:
 {
     asm nothrow @nogc { "csrci mstatus, 8"; }
     wdt_stop();
+    clear_reset_status();
 
     uint hand_off = volatileLoad(reg(hbn_rsv2)) & ~hand_off_mask;
     if (download)
@@ -42,8 +70,6 @@ nothrow @nogc:
     set_field(glb_swrst_cfg2, 0, 1, 0);
     for (;;) {}
 }
-
-private:
 
 enum uint hbn_glb           = 0x2000_F030;
 enum uint hbn_rsv2          = 0x2000_F108;

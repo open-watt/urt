@@ -68,9 +68,8 @@ static void urt_heap_alloc_failed(size_t size, uint32_t caps, const char *functi
     urt_alloc_failed_reclaim(size);
 }
 
-void urt_esp_standard_init(void)
+void urt_esp_nvs_init(void)
 {
-    // Initialize NVS -- required by WiFi for calibration data storage.
     esp_err_t ret = nvs_flash_init();
 #ifndef OW_PRESERVE_NVS
     if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND)
@@ -81,10 +80,15 @@ void urt_esp_standard_init(void)
 #else
     (void)ret;
 #endif
+}
 
-    // Event loop is required for WIFI_EVENT delivery.
+void urt_esp_event_loop_init(void)
+{
     esp_event_loop_create_default();
+}
 
+void urt_esp_platform_init(void)
+{
 #ifdef OW_USE_LWIP
     // Bring up lwIP early -- D code may open sockets during startup before
     // any WiFi/Ethernet interface is created.

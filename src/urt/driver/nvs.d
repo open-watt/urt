@@ -54,6 +54,12 @@ else
     enum size_t nvs_max_key_length = 0;
 }
 
+void nvs_init()
+{
+    static if (has_nvs)
+        nvs_hw_init();
+}
+
 bool is_open(ref const Nvs nvs)
 {
     return nvs.driver_handle != 0;

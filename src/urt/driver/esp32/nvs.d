@@ -10,6 +10,11 @@ import urt.variant : Variant;
 nothrow @nogc:
 
 
+void nvs_hw_init()
+{
+    urt_esp_nvs_init();
+}
+
 Result nvs_hw_open(ref Nvs nvs, const(char)[] namespace_, NvsOpenMode mode)
 {
     char[16] name = void;
@@ -527,6 +532,7 @@ Result map_result(int result)
 
 extern(C) nothrow @nogc
 {
+    void urt_esp_nvs_init();
     pragma(mangle, "nvs_open") int esp_nvs_open(const(char)* namespace_name, int mode, uint* handle);
     pragma(mangle, "nvs_close") void esp_nvs_close(uint handle);
     pragma(mangle, "nvs_commit") int esp_nvs_commit(uint handle);

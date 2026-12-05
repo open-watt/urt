@@ -27,6 +27,15 @@ enum remote_station_capacity = 1;
 version (BekenNativeAP) enum native_ap = true;
 else enum native_ap = false;
 
+void wifi_hw_radio_init()
+{
+    gpio_init();
+    version (BK7231N)
+        gdma_init();
+    saradc_init();
+    sctrl_sta_ps_init();
+}
+
 void wifi_hw_set_ready_callback(WifiReadyCallback cb)
 {
     _ready_cb = cb;
@@ -923,6 +932,11 @@ extern(C) nothrow @nogc
     void ke_evt_core_scheduler();
     void ke_evt_none_core_scheduler();
     void rxl_cntrl_evt(int dummy);
+    void gpio_init();
+    void saradc_init();
+    void sctrl_sta_ps_init();
+    version (BK7231N)
+        void gdma_init();
     void mr_kmsg_init();
 
     uint cfg_param_init();

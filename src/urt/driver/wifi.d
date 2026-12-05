@@ -274,6 +274,12 @@ void wifi_init()
     }
 }
 
+void wifi_radio_init()
+{
+    static if (__traits(compiles, wifi_hw_radio_init()))
+        wifi_hw_radio_init();
+}
+
 void wifi_deinit()
 {
     assert(_init_refcount > 0);

@@ -132,20 +132,34 @@ UsbSpeed usb_hw_peer_speed(UsbPeer peer)
 bool usb_hw_set_configuration(UsbPeer peer, ubyte value)
     => peer.port == loopback_host && _cores[loopback_host].set_configuration(peer, value);
 
-bool usb_hw_submit(UsbPeer peer, ref UsbTransfer xfer)
+bool usb_hw_claim_interface(UsbPeer peer, ubyte interface_, ubyte alt)
+    => peer.port == loopback_host && _cores[loopback_host].claim_interface(peer, interface_, alt);
+
+void usb_hw_release_interface(UsbPeer peer, ubyte interface_)
 {
-    if (peer.port != loopback_host || xfer.endpoint != 0)
-        assert(false, "TODO: loopback data endpoints");
-    return _cores[loopback_host].submit_control(peer, xfer);
+    if (peer.port < _cores.length)
+    {
+        _cores[peer.port].release_interface(peer, interface_);
+        ring();
+    }
 }
+
+bool usb_hw_submit(UsbPeer peer, ref UsbTransfer xfer)
+    => _cores[peer.port].submit(peer, xfer);
 
 void usb_hw_cancel(UsbPeer peer, ref UsbTransfer xfer)
 {
-    if (peer.port != loopback_host)
-        return;
-    if (!unlink_control(&xfer))
-        return;
-    _cores[loopback_host].cancel(&xfer);
+    if (xfer.endpoint)
+    {
+        if (!_cores[peer.port].cancel_data(peer, &xfer))
+            return;
+    }
+    else
+    {
+        if (peer.port != loopback_host || !unlink_control(&xfer))
+            return;
+        _cores[loopback_host].cancel(&xfer);
+    }
     ring();
 }
 
@@ -181,6 +195,11 @@ static nothrow @nogc:
             dispatch_head();
         }
         _ctl_tail = xfer;
+    }
+
+    void kick(ubyte port, ubyte slot, ubyte endpoint)
+    {
+        move_data(endpoint);
     }
 
     void ep0_reply(ubyte port, const(void)[] data, bool stall)
@@ -321,6 +340,50 @@ void drop_controls(UsbTransfer.Status status)
     }
 }
 
+// Moves bytes from the sending side's head transfers into the receiving side's, as the bus would: a transfer ends at
+// a short packet (a zero-length one included) and an IN ends when its page is full.
+void move_data(ubyte address)
+{
+    UsbEndpoint* h = _visible ? _cores[loopback_host].endpoint_at(0, address) : null;
+    UsbEndpoint* d = _visible ? _cores[loopback_device].endpoint_at(0, address) : null;
+    if (!h || !d || !h.open || !d.open)
+        return;
+    bool in_ = (address & usb_dir_in) != 0;
+    UsbEndpoint* src = in_ ? d : h;
+    UsbEndpoint* dst = in_ ? h : d;
+    ref Core src_core = _cores[in_ ? loopback_device : loopback_host];
+    ref Core dst_core = _cores[in_ ? loopback_host : loopback_device];
+    bool moved;
+    while (src.head && dst.head)
+    {
+        Page* sp = src.head.page;
+        Page* dp = dst.head.page;
+        size_t have = (sp ? sp.length : 0) - src.progress;
+        size_t room = (dp ? dp.length : 0) - dst.progress;
+        size_t n = have < room ? have : room;
+        if (n)
+            (cast(ubyte[])dp.data)[dst.progress .. dst.progress + n] = (cast(const(ubyte)[])sp.data)[src.progress .. src.progress + n];
+        src.progress += n;
+        dst.progress += n;
+        bool short_end;
+        if (src.progress == (sp ? sp.length : 0))
+        {
+            size_t total = src.progress;
+            short_end = total % d.max_packet != 0 || total == 0 || src.head.zero_packet;
+            src_core.ep_done(src, UsbTransfer.Status.complete);
+        }
+        if (short_end || dst.progress == (dp ? dp.length : 0))
+        {
+            if (dp)
+                dp.length = dst.progress;
+            dst_core.ep_done(dst, UsbTransfer.Status.complete);
+        }
+        moved = true;
+    }
+    if (moved)
+        ring();
+}
+
 // The device may be answering the head already; its reply is then swallowed.
 bool unlink_control(UsbTransfer* xfer)
 {
@@ -352,12 +415,15 @@ unittest
     enum size_t headroom = 96;
     static immutable ubyte[4] beef = [ 0xDE, 0xAD, 0xBE, 0xEF ];
     __gshared Page* sent_page;
+    __gshared UsbTransfer* watched;
+    __gshared bool watched_delivered;
 
     static struct Log
     {
-        UsbEvent[16] events;
+        UsbEvent[32] events;
         UsbPeer peer;
         size_t count;
+        ubyte alt;
     }
 
     static void on_event(void* context, UsbEvent event, ref const UsbEventInfo info) nothrow @nogc
@@ -366,6 +432,10 @@ unittest
         log.events[log.count++] = event;
         if (event == UsbEvent.attached || event == UsbEvent.connected)
             log.peer = info.peer;
+        if (event == UsbEvent.interface_changed)
+            log.alt = info.alt;
+        if (event == UsbEvent.disconnected || event == UsbEvent.detached)
+            assert(!watched || watched_delivered, "transfers are delivered before the peer is reported gone");
         if (event != UsbEvent.setup)
             return;
         switch (info.setup.request)
@@ -390,7 +460,11 @@ unittest
 
 
     static immutable ubyte[18] device = [ 18, 1, 0x00, 0x02, 0, 0, 0, 64, 0x34, 0x12, 0x78, 0x56, 0x00, 0x01, 1, 2, 3, 1 ];
-    static immutable ubyte[9] config = [ 9, 2, 9, 0, 0, 1, 0, 0x80, 50 ];
+    static immutable ubyte[41] config = [ 9, 2, 41, 0, 1, 1, 0, 0x80, 50,
+                                          9, 4, 0, 0, 2, 0xFF, 0, 0, 0,
+                                          7, 5, 0x81, 2, 64, 0, 0,
+                                          7, 5, 0x02, 2, 64, 0, 0,
+                                          9, 4, 0, 1, 0, 0xFF, 0, 0, 0 ];
     static immutable const(ubyte)[][1] configs = [ config[] ];
     static immutable const(char)[][3] strings = [ "OpenWatt", "Loopback", "0042" ];
     UsbIdentity identity = UsbIdentity(device[], configs[], strings[]);
@@ -474,8 +548,93 @@ unittest
     assert(read_status == UsbTransfer.Status.complete && returned is sent_page);
     page_free(sent_page);
 
+    // bulk: the device's IN transfer reaches the host in page-sized pieces, ending at its short last packet
+    static UsbTransfer.Status[8] statuses;
+    static ubyte finished;
+    static void record(ref UsbTransfer x) nothrow @nogc
+    {
+        statuses[finished++] = x.status;
+        watched_delivered |= &x is watched;
+    }
+
+    UsbPeer gadget = device_log.peer;
+    UsbTransfer send, recv0, recv1;
+    send.endpoint = recv0.endpoint = recv1.endpoint = usb_dir_in | 1;
+    send.callback = recv0.callback = recv1.callback = &record;
+    send.page = page_alloc(100);
+    foreach (i, ref b; cast(ubyte[])send.page.data)
+        b = cast(ubyte)i;
+    assert(usb_submit(gadget, send).failed == false);
+    assert(usb_submit(peer, recv0).failed, "an unclaimed interface's endpoints are closed");
+    assert(usb_claim_interface(peer, 0, 0).succeeded);
+    recv0.page = page_alloc(128, loopback_dma_alignment);
+    recv0.page.length = 64;
+    recv1.page = page_alloc(64, loopback_dma_alignment);
+    assert(usb_submit(peer, recv0).succeeded && usb_submit(peer, recv1).succeeded);
+    pump();
+    assert(finished == 3 && statuses[0 .. 3] == [ UsbTransfer.Status.complete, UsbTransfer.Status.complete, UsbTransfer.Status.complete ]);
+    assert(recv0.page.length == 64 && recv1.page.length == 36 && (cast(ubyte[])recv1.page.data)[0] == 64);
+
+    // a full last packet does not end the transfer, unless a zero-length packet follows it
+    finished = 0;
+    send.page.length = 64;
+    recv0.page.length = recv1.page.length = 64;
+    recv0.page.length = 128;
+    assert(usb_submit(peer, recv0).succeeded && usb_submit(gadget, send).succeeded);
+    pump();
+    assert(finished == 1 && recv0.is_pending);
+    send.page.length = 10;
+    assert(usb_submit(gadget, send).succeeded);
+    pump();
+    assert(finished == 3 && recv0.page.length == 74);
+    recv0.page.length = 128;
+    send.page.length = 64;
+    send.zero_packet = true;
+    assert(usb_submit(peer, recv0).succeeded && usb_submit(gadget, send).succeeded);
+    pump();
+    assert(finished == 5 && recv0.page.length == 64);
+
+    // OUT, then a cancelled IN
+    finished = 0;
+    UsbTransfer out_, sink;
+    out_.endpoint = 2;
+    sink.endpoint = 2;
+    out_.callback = sink.callback = &record;
+    out_.page = page_alloc(5);
+    (cast(char[])out_.page.data)[] = "hello";
+    sink.page = page_alloc(64, loopback_dma_alignment);
+    assert(usb_submit(gadget, sink).succeeded && usb_submit(peer, out_).succeeded);
+    pump();
+    assert(finished == 2 && sink.page.data == "hello");
+    recv1.page.length = 64;
+    assert(usb_submit(peer, recv1).succeeded);
+    usb_cancel(peer, recv1);
+    pump();
+    assert(finished == 3 && statuses[2] == UsbTransfer.Status.cancelled);
+
+    // an alternate setting without endpoints closes them on both sides
+    assert(usb_claim_interface(peer, 0, 1).succeeded);
+    pump();
+    assert(host_log.events[host_log.count - 1] == UsbEvent.interface_changed && host_log.alt == 1);
+    assert(device_log.events[device_log.count - 1] == UsbEvent.interface_changed && device_log.alt == 1);
+    assert(usb_submit(peer, recv1).failed && usb_submit(gadget, send).failed);
+    assert(usb_claim_interface(peer, 0, 0).succeeded);
+    pump();
+    assert(host_log.alt == 0 && device_log.alt == 0);
+
+    // unplugging completes what is queued as gone
+    finished = 0;
+    assert(usb_submit(gadget, send).succeeded);
+    watched = &send;
     usb_loopback_cable(false);
     pump();
+    assert(finished == 1 && statuses[0] == UsbTransfer.Status.gone);
+    watched = null;
+    page_free(send.page);
+    page_free(recv0.page);
+    page_free(recv1.page);
+    page_free(out_.page);
+    page_free(sink.page);
     assert(host_log.events[host_log.count - 1] == UsbEvent.detached);
     assert(device_log.events[device_log.count - 1] == UsbEvent.disconnected);
     assert(usb_device_descriptor(peer).length == 0);

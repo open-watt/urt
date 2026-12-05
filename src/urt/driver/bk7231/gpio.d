@@ -112,6 +112,14 @@ void gpio_set_function(uint pin, uint function_id, Pull pull = Pull.none, DriveM
     }
 }
 
+pragma(inline, true) void gpio_pull_low(uint pin, bool low)
+{
+    reg_write(cfg_reg(pin), low ? GMODE_OUTPUT : GMODE_INPUT_PULLUP);
+}
+
+pragma(inline, true) bool gpio_pad_level(uint pin)
+    => (reg_read(cfg_reg(pin)) & GCFG_INPUT_BIT) != 0;
+
 
 private:
 

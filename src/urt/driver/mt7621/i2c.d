@@ -9,6 +9,7 @@ import urt.time;
 nothrow @nogc:
 
 enum uint num_i2c = 1;
+enum bool has_i2c_cancel = false;
 enum I2cBusConfig test_i2c_config = I2cBusConfig(100_000, 3, 4);
 
 uint i2c_count()

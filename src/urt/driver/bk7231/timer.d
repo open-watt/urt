@@ -19,7 +19,7 @@ module urt.driver.bk7231.timer;
 
 import core.volatile;
 
-import urt.driver.irq : irq_handler_set, irq_line_enable;
+import urt.driver.irq : IrqHandler, irq_handler_set, irq_line_enable;
 
 @nogc nothrow:
 
@@ -44,6 +44,9 @@ private enum : uint
     // Counter read-back registers (BK7231N/U; BK7231T has them in practice)
     TIMER0_2_READ_CTL   = PWM_NEW_BASE + 4 * 4,  // 0x0080_2A10
     TIMER0_2_READ_VALUE = PWM_NEW_BASE + 5 * 4,  // 0x0080_2A14
+
+    TIMER3_PERIOD = PWM_NEW_BASE + 0x10 * 4,
+    TIMER3_5_CTL  = PWM_NEW_BASE + 0x13 * 4,
 }
 
 
@@ -68,6 +71,7 @@ private enum : uint
 
 private enum uint ICU_PERI_CLK_PWD    = 0x0080_2008;
 private enum uint PWD_TIMER_26M_CLK   = 1 << 20;
+private enum uint PWD_TIMER_32K_CLK   = 1 << 21;
 
 
 // --- Public interface ------------------------------------------------
@@ -149,9 +153,7 @@ void timer_set_periodic(ulong period_ticks, TimerCallback cb)
     assert(period_ticks <= uint.max, "bk7231 timer: period out of range");
     reg_write(TIMER1_PERIOD, cast(uint)period_ticks);
 
-    irq_handler_set(IRQ_TIMER, &timer_isr);
-    irq_line_enable(IRQ_TIMER);
-
+    install_isr();
     reg_write(TIMER0_2_CTL, (ctl & ~INT_FLAG_MASK) | TIMER1_EN);
 }
 
@@ -169,9 +171,44 @@ void timer2_set_periodic(ulong period_ticks, TimerCallback cb)
     }
     assert(period_ticks <= uint.max, "bk7231 timer: period out of range");
     reg_write(TIMER2_PERIOD, cast(uint)period_ticks);
-    irq_handler_set(IRQ_TIMER, &timer_isr);
-    irq_line_enable(IRQ_TIMER);
+    install_isr();
     reg_write(TIMER0_2_CTL, ctl | TIMER2_EN);
+}
+
+enum uint slow_timer_hz = 32_000;
+
+alias SlowTimerCallback = void function(uint timer) @nogc nothrow;
+
+private __gshared SlowTimerCallback[3] slow_callback;
+
+void slow_timer_set_oneshot(uint timer, uint ticks, SlowTimerCallback cb)
+{
+    assert(timer < 3);
+    immutable uint en = 1 << timer;
+    reg_write(TIMER3_5_CTL, reg_read(TIMER3_5_CTL) & ~(INT_FLAG_MASK | en));
+    clear_flags(TIMER3_5_CTL, TIMER0_INT << timer);
+    slow_callback[timer] = cb;
+    if (!cb)
+        return;
+    reg_write(ICU_PERI_CLK_PWD, reg_read(ICU_PERI_CLK_PWD) & ~PWD_TIMER_32K_CLK);
+    reg_write(TIMER3_PERIOD + timer * 4, ticks);
+    irq_handler_set(IRQ_TIMER, &slow_timer_isr);
+    irq_line_enable(IRQ_TIMER);
+    reg_write(TIMER3_5_CTL, (reg_read(TIMER3_5_CTL) & ~(INT_FLAG_MASK | CLK_DIV_MASK)) | en);
+}
+
+void timer_spin(uint ticks)
+{
+    immutable uint start = timer0_read_count();
+    while (timer0_read_count() - start < ticks)
+    {}
+}
+
+private void install_isr()
+{
+    if (IrqHandler prior = irq_handler_set(IRQ_TIMER, &timer_isr))
+        irq_handler_set(IRQ_TIMER, prior);
+    irq_line_enable(IRQ_TIMER);
 }
 
 private void timer_isr(uint irq) nothrow @nogc
@@ -189,6 +226,29 @@ private void timer_isr(uint irq) nothrow @nogc
         tick_callback();
     if ((pending & TIMER2_INT) && timer2_callback)
         timer2_callback();
+}
+
+private void slow_timer_isr(uint irq) nothrow @nogc
+{
+    timer_isr(irq);
+    foreach (i; 0 .. 3)
+    {
+        immutable uint flag = TIMER0_INT << i;
+        if (!(reg_read(TIMER3_5_CTL) & flag))
+            continue;
+        reg_write(TIMER3_5_CTL, reg_read(TIMER3_5_CTL) & ~(INT_FLAG_MASK | 1u << i));
+        clear_flags(TIMER3_5_CTL, flag);
+        SlowTimerCallback cb = slow_callback[i];
+        slow_callback[i] = null;
+        cb(i);
+    }
+}
+
+// The flag does not reliably clear on the first write; the vendor ISR spins too.
+private void clear_flags(uint ctl, uint flags)
+{
+    while (reg_read(ctl) & flags)
+        reg_write(ctl, (reg_read(ctl) & ~INT_FLAG_MASK) | flags);
 }
 
 // driver/include/intc_pub.h

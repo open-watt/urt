@@ -9,9 +9,12 @@ version (Espressif)
     public import urt.driver.esp32.i2c;
 else version (MT7621)
     public import urt.driver.mt7621.i2c;
+else version (Beken)
+    public import urt.driver.bk7231.i2c;
 else
 {
     enum uint num_i2c = 0;
+    enum bool has_i2c_cancel = false;
     uint i2c_count() nothrow @nogc => 0;
 }
 
@@ -87,6 +90,15 @@ nothrow @nogc:
         return _error;
     }
 
+    pragma(inline, true) bool write_acked() const
+    {
+        assert(state != I2cOperationState.pending);
+        static if (has_i2c_cancel)
+            return _write_acked;
+        else
+            return state == I2cOperationState.complete;
+    }
+
     bool is_pending() const
         => state == I2cOperationState.pending;
 
@@ -98,12 +110,15 @@ nothrow @nogc:
         assert(state != I2cOperationState.pending);
         assert(_bus is null);
         _error = I2cError.none;
+        static if (has_i2c_cancel)
+            _write_acked = false;
         atomicStore!(MemoryOrder.release)(_state, I2cOperationState.idle);
     }
 
 private:
     shared uint _state;
     I2cError _error;
+    bool _write_acked;
     I2cBus* _bus;
 }
 
@@ -116,6 +131,12 @@ nothrow @nogc:
 
 private:
     I2cOperation* _operation;
+}
+
+void i2c_init()
+{
+    static if (__traits(compiles, i2c_hw_init()))
+        i2c_hw_init();
 }
 
 bool is_open(ref const I2cBus bus)
@@ -212,19 +233,11 @@ Result i2c_cancel(ref I2cBus bus, ref I2cOperation operation)
     }
 }
 
-package bool i2c_complete(ref I2cOperation operation, I2cError error, I2cCallbackContext context)
-{
-    I2cOperationState state = error == I2cError.none
-        ? I2cOperationState.complete : I2cOperationState.error;
-    return i2c_complete(operation, state, error, context);
-}
-
-package bool i2c_complete(ref I2cOperation operation, I2cOperationState completion_state, I2cError error, I2cCallbackContext context)
+package bool i2c_complete(ref I2cOperation operation, I2cError error, I2cCallbackContext context, bool write_acked = false, bool cancelled = false)
 {
     if (!operation.is_pending)
         return false;
-    assert(completion_state == I2cOperationState.complete || completion_state == I2cOperationState.cancelled ||
-           completion_state == I2cOperationState.error);
+    immutable completion_state = cancelled ? I2cOperationState.cancelled : error == I2cError.none ? I2cOperationState.complete : I2cOperationState.error;
 
     I2cBus* bus = operation._bus;
     assert(bus !is null && bus._operation is &operation);
@@ -232,6 +245,8 @@ package bool i2c_complete(ref I2cOperation operation, I2cOperationState completi
         bus._operation = null;
     operation._bus = null;
     operation._error = error;
+    static if (has_i2c_cancel)
+        operation._write_acked = write_acked || completion_state == I2cOperationState.complete;
     atomicStore!(MemoryOrder.release)(operation._state, completion_state);
     return operation.callback ? operation.callback(operation, context) : false;
 }
@@ -258,6 +273,7 @@ unittest
     assert(!i2c_complete(operation, I2cError.nack, I2cCallbackContext.thread));
     assert(operation.state == I2cOperationState.error);
     assert(operation.error == I2cError.nack);
+    assert(!operation.write_acked);
     assert(operation._bus is null);
     assert(bus._operation is null);
     assert(!i2c_complete(operation, I2cError.none, I2cCallbackContext.thread));
@@ -266,8 +282,9 @@ unittest
     bus._operation = &operation;
     operation._bus = &bus;
     atomicStore!(MemoryOrder.release)(operation._state, I2cOperationState.pending);
-    assert(!i2c_complete(operation, I2cOperationState.cancelled, I2cError.none, I2cCallbackContext.thread));
+    assert(!i2c_complete(operation, I2cError.none, I2cCallbackContext.thread, true, true));
     assert(operation.state == I2cOperationState.cancelled);
+    assert(operation.write_acked == has_i2c_cancel);
 
     // A backend nominates a bus it accepts as `test_i2c_config` for this to run on its hardware.
     static if (num_i2c != 0 && __traits(compiles, test_i2c_config))

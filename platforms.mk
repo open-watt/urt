@@ -469,7 +469,9 @@ ifeq ($(PLATFORM),bl618)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/bl_common)
 endif
 ifneq ($(filter cortex-m%,$(PROCESSOR)),)
+  ifeq ($(OS),baremetal)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/cortex_m)
+  endif
 endif
 ifneq ($(filter riscv riscv64,$(ARCH)),)
   ifeq ($(OS),baremetal)

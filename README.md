@@ -87,12 +87,13 @@ Class-to-interface dynamic casts remain unsupported by this class-cast contract.
 ## Start-up
 
 urt supplies the C `main`. Before module constructors and the D `main` run, it calls
-`extern(C) void app_init_drivers()`, which the application defines. `urt_standard_init()`
-in `urt.driver` brings up the platform's usual drivers and every wifi role: an application
-that wants them all calls it from the hook, and one that wants fewer calls
-`urt_platform_init()` and then only the inits it uses (`wifi_radio_init()`,
-`wifi_sta_init()`, `wifi_ap_init()`), so the rest are never linked. Drivers never start
-themselves. Unittest builds call `urt_platform_init()` in place of the hook.
+`extern(C) void app_init_drivers()`, which the application defines. The platform's own boot
+brings up only the chip core: clocks, interrupts, watchdog, flash, the tick and the boot console.
+Every driver has its own init (`uart_init()`, `nvs_init()`, `eth_init()`, `wifi_radio_init()`,
+`wifi_sta_init()`, `wifi_ap_init()`). A hook calls `urt_platform_init()` and then the inits of
+the drivers it uses, so the rest are never linked; `urt_standard_init()` in `urt.driver` calls
+them all. Drivers never start themselves. Unittest builds call `urt_platform_init()` in place of
+the hook.
 
 ## License
 

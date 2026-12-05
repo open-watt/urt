@@ -38,6 +38,11 @@ enum ubyte wifi_default_ap_clients = 4;
 static if (num_wifi > 0):
 
 
+void wifi_hw_radio_init()
+{
+    urt_esp_event_loop_init();
+}
+
 void wifi_hw_sta_init()
 {
     _sta_ops = &sta_ops;
@@ -1093,6 +1098,7 @@ extern(C) nothrow @nogc
 // Direct ESP-IDF calls
 extern(C) nothrow @nogc
 {
+    void urt_esp_event_loop_init();
     int esp_wifi_set_mode(int mode);
     int esp_wifi_start();
     int esp_wifi_stop();

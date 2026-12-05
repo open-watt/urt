@@ -24,8 +24,8 @@ const(char)[] eth_hw_name(uint mac)
 uint eth_hw_ports(uint mac)
     => mac == 0 ? num_front_ports : 1;
 
-// Runs from sys_init, before any interface opens, so early output can already leave the box.
-void fe_init()
+// Runs before any interface opens, so early output can already leave the box.
+void eth_hw_init()
 {
     version (RouterBoot)
         import urt.driver.routerboot : board_mac;

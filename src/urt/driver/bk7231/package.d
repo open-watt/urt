@@ -34,7 +34,7 @@ extern(C) void sys_init()
 
     page_pool_init();
     bk_misc_init_start_type();
-    driver_init();
+    vendor_driver_init();
     version (BK7231N)
         bk_misc_check_start_type();
     func_init_basic();
@@ -64,8 +64,23 @@ extern(C)
     void bk_misc_init_start_type();
     version (BK7231N)
         void bk_misc_check_start_type();
-    uint driver_init();
     uint func_init_basic();
+
+    void drv_model_init();
+    void sctrl_init();
+    void icu_init();
+    void wdt_init();
+    void flash_init();
+}
+
+// The SDK's driver_init() also brings up i2c, irda, BLE and the wifi blob's devices.
+void vendor_driver_init()
+{
+    drv_model_init();
+    sctrl_init();
+    icu_init();
+    wdt_init();
+    flash_init();
 }
 
 void install_exception_vectors()

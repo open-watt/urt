@@ -65,7 +65,6 @@ extern(C)
     BaseType_t    xQueueGenericSend(QueueHandle_t xQueue, const(void)* pvItemToQueue, TickType_t xTicksToWait, BaseType_t xCopyPosition);
     void          vQueueDelete(QueueHandle_t xQueue);
 
-    BaseType_t   xTaskCreatePinnedToCore(TaskFunction_t pxTaskCode, const(char)* pcName, uint usStackDepth, void* pvParameters, UBaseType_t uxPriority, TaskHandle_t* pxCreatedTask, BaseType_t xCoreID);
     void         vTaskDelete(TaskHandle_t xTaskToDelete);
     TaskHandle_t xTaskGetCurrentTaskHandle();
     UBaseType_t  uxTaskPriorityGet(TaskHandle_t xTask);
@@ -86,8 +85,16 @@ extern(C)
 }
 
 // critical sections (portmacro): Xtensa inlines vPortEnterCritical and exports
-// the timeout form, unicore RISC-V exports an argument-less pair and no mux form.
-version (RISCV32)
+// the timeout form; other ports export an argument-less pair and no mux form.
+version (Xtensa)
+{
+    extern(C) BaseType_t xPortEnterCriticalTimeout(portMUX_TYPE* mux, BaseType_t timeout);
+    extern(C) void vPortExitCritical(portMUX_TYPE* mux);
+
+    pragma(inline, true)
+    void vPortEnterCritical(portMUX_TYPE* mux) { xPortEnterCriticalTimeout(mux, -1); }
+}
+else
 {
     private extern(C) pragma(mangle, "vPortEnterCritical") void kernel_enter_critical();
     private extern(C) pragma(mangle, "vPortExitCritical") void kernel_exit_critical();
@@ -97,14 +104,6 @@ version (RISCV32)
 
     pragma(inline, true)
     void vPortExitCritical(portMUX_TYPE*) { kernel_exit_critical(); }
-}
-else
-{
-    extern(C) BaseType_t xPortEnterCriticalTimeout(portMUX_TYPE* mux, BaseType_t timeout);
-    extern(C) void vPortExitCritical(portMUX_TYPE* mux);
-
-    pragma(inline, true)
-    void vPortEnterCritical(portMUX_TYPE* mux) { xPortEnterCriticalTimeout(mux, -1); }
 }
 
 pragma(inline, true)
@@ -131,11 +130,13 @@ version (Espressif)
 }
 else
 {
-    enum BaseType_t tskNO_AFFINITY = -1;
+    // Stock FreeRTOS counts the stack in words where IDF counts bytes.
+    private extern(C) pragma(mangle, "xTaskCreate")
+    BaseType_t kernel_task_create(TaskFunction_t code, const(char)* name, uint stack_words, void* params, UBaseType_t priority, TaskHandle_t* task);
 
     pragma(inline, true)
     BaseType_t xTaskCreate(TaskFunction_t code, const(char)* name, uint stack_depth, void* params, UBaseType_t priority, TaskHandle_t* task)
-        => xTaskCreatePinnedToCore(code, name, stack_depth, params, priority, task, tskNO_AFFINITY);
+        => kernel_task_create(code, name, stack_depth / uint(size_t.sizeof), params, priority, task);
 }
 
 pragma(inline, true)

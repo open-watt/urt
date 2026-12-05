@@ -167,6 +167,11 @@ else ifneq ($(filter bk7231n bk7231t,$(PLATFORM)),)
     TLSF_DEFINES := -DTLSF_SL_INDEX_COUNT_LOG2=4 -DTLSF_FL_INDEX_MAX=18
     OS = baremetal
     RAM_IMAGE ?= raw
+else ifeq ($(PLATFORM),bk7258)
+    # Beken BK7258 -- dual Cortex-M33, WiFi6+BLE, Armino SDK; cpu0 (application core) only
+    BUILDNAME := bk7258
+    PROCESSOR := cortex-m33
+    OS = freertos
 else ifeq ($(PLATFORM),rp2350)
     # Raspberry Pi RP2350 -- dual Cortex-M33, 150MHz, 520KB SRAM, XIP QSPI flash
     BUILDNAME := rp2350
@@ -469,7 +474,9 @@ ifeq ($(PLATFORM),bl618)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/bl_common)
 endif
 ifneq ($(filter cortex-m%,$(PROCESSOR)),)
+  ifeq ($(OS),baremetal)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/cortex_m)
+  endif
 endif
 ifneq ($(filter riscv riscv64,$(ARCH)),)
   ifeq ($(OS),baremetal)
@@ -482,6 +489,9 @@ endif
 ifneq ($(filter bk7231n bk7231t,$(PLATFORM)),)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/bk7231)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/wpa)
+endif
+ifeq ($(PLATFORM),bk7258)
+    URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/armino)
 endif
 ifneq ($(filter esp%,$(PLATFORM)),)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/esp32)
@@ -585,6 +595,9 @@ ifdef STM32_VARIANT
     ifdef STM32_DFU_BUTTON
         DFLAGS := $(DFLAGS) -L--defsym=__stm32_dfu_button=$(STM32_DFU_BUTTON)
     endif
+endif
+ifeq ($(PLATFORM),bk7258)
+    DFLAGS := $(DFLAGS) -d-version=Armino -d-version=BK7258
 endif
 ifneq ($(filter bk7231n bk7231t,$(PLATFORM)),)
     DFLAGS := $(DFLAGS) -d-version=Beken -d-version=CRuntime_Picolibc

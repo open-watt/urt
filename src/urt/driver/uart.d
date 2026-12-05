@@ -6,6 +6,8 @@ import urt.time : MonoTime;
 
 version (Bouffalo)
     public import urt.driver.bl_common.uart;
+else version (Armino)
+    public import urt.driver.armino.uart;
 else version (Beken)
     public import urt.driver.bk7231.uart;
 else version (RP2350)

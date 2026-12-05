@@ -3,7 +3,7 @@ module urt.typereg;
 // One record per registered type. Identity is the NAME; type_id is a process-local
 // accelerator - never persisted, never wired.
 
-import urt.attribute : fast_data;
+import urt.attribute : fast_data, fast_rodata;
 import urt.conv;
 import urt.endian : can_reverse_endian, reverse_endian;
 import urt.hash : fnv1a;
@@ -48,24 +48,36 @@ template type_name_of(T)
         enum type_name_of = T.stringof;
 }
 
-@fast_data __gshared TypeDetails[32] g_type_details;
-@fast_data __gshared ushort g_num_type_details = 0;
+// LDC can fold registration into static initializers. Beken's fast data is cleared at boot.
+version (Beken)
+    private enum registry_data;
+else
+    private alias registry_data = fast_data;
+
+@registry_data __gshared immutable(TypeDetails)*[32] g_type_details;
+@registry_data __gshared ushort g_num_type_details = 0;
 
 typeof(g_type_details)* type_details() => &g_type_details;
 ushort num_type_details() => g_num_type_details;
 
 ushort register_type_record(TypeDetails td)
-    => register_type_details(td);
+{
+    static __gshared TypeDetails[g_type_details.length] records;
+    ushort index = g_num_type_details;
+    assert(index < records.length, "Too many user types!");
+    records[index] = td;
+    return register_type_details(cast(immutable(TypeDetails)*)&records[index]);
+}
 
 
 ref immutable(TypeDetails) find_type_details(uint type_id) pure
 {
     auto tds = (cast(immutable(typeof(g_type_details)*) function() pure nothrow @nogc)&type_details)();
     ushort count = (cast(ushort function() pure nothrow @nogc)&num_type_details)();
-    foreach (i, ref td; (*tds)[0 .. count])
+    foreach (td; (*tds)[0 .. count])
     {
         if (td.type_id == type_id)
-            return td;
+            return *td;
     }
     assert(false, "TypeDetails not found!");
 }
@@ -74,10 +86,10 @@ immutable(TypeDetails)* find_type_by_name(const(char)[] name) pure
 {
     auto tds = (cast(immutable(typeof(g_type_details)*) function() pure nothrow @nogc)&type_details)();
     ushort count = (cast(ushort function() pure nothrow @nogc)&num_type_details)();
-    foreach (ref td; (*tds)[0 .. count])
+    foreach (td; (*tds)[0 .. count])
     {
         if (td.name == name)
-            return &td;
+            return td;
     }
     return null;
 }
@@ -86,7 +98,7 @@ ref immutable(TypeDetails) get_type_details(uint index) pure
 {
     auto tds = (cast(immutable(typeof(g_type_details)*) function() pure nothrow @nogc)&type_details)();
     debug assert(index < g_num_type_details);
-    return (*tds)[index];
+    return *(*tds)[index];
 }
 
 // Module constructors force ModuleInfo; CRT constructors register without it.
@@ -95,8 +107,8 @@ template register_type(T, string type_name = type_name_of!T)
     pragma(crt_constructor)
     void register()
     {
-        static immutable details = TypeRecordFor!(T, fnv1a(cast(const(ubyte)[])type_name), 0, false, type_name);
-        register_type_details(details);
+        @fast_rodata static immutable details = TypeRecordFor!(T, fnv1a(cast(const(ubyte)[])type_name), 0, false, type_name);
+        register_type_details(&details);
     }
     alias register_type = void;
 }
@@ -141,8 +153,8 @@ template MakeTypeDetails(T)
     pragma(crt_constructor)
     void register()
     {
-        static immutable details = TypeDetailsFor!T;
-        register_type_details(details);
+        @fast_rodata static immutable details = TypeDetailsFor!T;
+        register_type_details(&details);
     }
 
     alias MakeTypeDetails = void;
@@ -472,7 +484,7 @@ unittest
 
 private:
 
-ushort register_type_details(ref const TypeDetails td)
+ushort register_type_details(immutable(TypeDetails)* td)
 {
     assert(g_num_type_details < g_type_details.length, "Too many user types!");
     g_type_details[g_num_type_details] = td;

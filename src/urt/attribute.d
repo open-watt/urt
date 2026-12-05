@@ -95,6 +95,10 @@ version (Bouffalo)      enum fast_data = section(".sram_data");
 else version (Beken)    enum fast_data = section(".dtcm_data");
 else                    enum fast_data;
 
+// @fast_rodata - immutable data eligible for placement in fast memory.
+version (BL808_D0)      enum fast_rodata = section(".sram_rodata");
+else                    enum fast_rodata;
+
 // @bulk_data - large data in slow, abundant memory (PSRAM / ext RAM).
 // Use for big buffers, caches, lookup tables where latency doesn't matter.
 version (Espressif)     enum bulk_data = section(".ext_ram.bss");

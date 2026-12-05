@@ -5,7 +5,7 @@
  * the ELF entry. Nothing is copied at boot; start.S only zeroes .bss and .tbss.
  *
  *   PSRAM:   0x50100000, 60MB  (.text .. .data, then .bss and the heap)
- *   SRAM:    0x3eff8000, 64KB  (.got + .sram_data fast globals + .tdata/.tbss + stack)
+ *   SRAM:    0x3eff8000, 64KB  (.got + fast data and rodata + .tdata/.tbss + stack)
  *   HBNRAM:  0x20010800, 2KB   (D0's half of HBN RAM, less its record; survives hibernate if VBAT maintained)
  */
 
@@ -85,6 +85,11 @@ SECTIONS
         *(.got.plt)
         *(.sdata .sdata.*)
         *(.srodata .srodata.*)
+    } > SRAM
+
+    .sram_rodata : ALIGN(8)
+    {
+        *(.sram_rodata .sram_rodata.*)
     } > SRAM
 
     /* @fast_data -- frequently-accessed globals in fast on-chip SRAM. */

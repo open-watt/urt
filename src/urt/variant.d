@@ -1266,7 +1266,7 @@ nothrow @nogc:
                 if (flags & Flags.Embedded)
                     return find_type_details(alloc).stringify(cast(void*)embed.ptr, buffer, true, format, formatArgs);
                 else
-                    return g_type_details[alloc].stringify(cast(void*)ptr, buffer, true, format, formatArgs);
+                    return get_type_details(alloc).stringify(cast(void*)ptr, buffer, true, format, formatArgs);
         }
     }
 
@@ -1536,7 +1536,7 @@ private:
         }
         else if (rh.isUserType)
         {
-            ref const TypeDetails td = (rh.flags & Flags.Embedded) ? find_type_details(rh.alloc) : g_type_details[rh.alloc];
+            ref const TypeDetails td = (rh.flags & Flags.Embedded) ? find_type_details(rh.alloc) : get_type_details(rh.alloc);
             assert(td.copy_emplace !is null, "User type has no copy_emplace");
             if (rh.flags & Flags.Embedded)
                 td.copy_emplace(cast(void*)rh.embed.ptr, cast(void*)embed.ptr, false);
@@ -1568,7 +1568,7 @@ private:
             nodeArray.destroy!false();
         else if (t == Type.User)
         {
-            ref const TypeDetails td = (flags & Flags.Embedded) ? find_type_details(alloc) : g_type_details[alloc];
+            ref const TypeDetails td = (flags & Flags.Embedded) ? find_type_details(alloc) : get_type_details(alloc);
             if (td.destroy)
                 td.destroy(user_ptr);
             if (!(flags & Flags.Embedded))

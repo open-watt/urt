@@ -54,9 +54,28 @@ uint cfg_param_init()
     return 0;
 }
 
-uint driver_init()
+void drv_model_init() {}
+void sctrl_init() {}
+void icu_init() {}
+void wdt_init() {}
+void gpio_init() {}
+void uart1_init() {}
+void uart2_init() {}
+void flash_init() {}
+void pwm_init() {}
+void bk_timer_init() {}
+void saradc_init() {}
+void sctrl_sta_ps_init() {}
+version (BK7231N)
 {
-    return 0;
+    void gdma_init() {}
+    void mpb_init() {}
+}
+else
+{
+    void spi_init() {}
+    void fft_init() {}
+    void i2s_init() {}
 }
 
 uint func_init_basic()

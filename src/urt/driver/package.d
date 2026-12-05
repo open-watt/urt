@@ -6,6 +6,7 @@ nothrow @nogc:
 extern(C) void urt_standard_init()
 {
     import urt.driver.uart : uart_init;
+    import urt.driver.i2c : i2c_init;
     import urt.driver.nvs : nvs_init;
     import urt.driver.ethernet : eth_init;
     import urt.driver.wifi : wifi_radio_init, wifi_sta_init, wifi_ap_init;
@@ -16,6 +17,7 @@ extern(C) void urt_standard_init()
     wifi_radio_init();
     wifi_sta_init();
     wifi_ap_init();
+    i2c_init();
 }
 
 // Bring-up every app needs beyond the platform's boot.

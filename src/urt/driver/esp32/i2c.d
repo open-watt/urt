@@ -9,6 +9,7 @@ nothrow @nogc:
 
 // Conservative compile-time upper bound. i2c_count() returns the HP controllers exposed by the ESP-IDF master driver.
 enum uint num_i2c = 2;
+enum bool has_i2c_cancel = false;
 
 uint i2c_count() => urt_i2c_count();
 

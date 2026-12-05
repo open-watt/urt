@@ -528,8 +528,8 @@ ifneq ($(filter freertos baremetal,$(OS)),)
 endif
 
 # "Tiny" targets: <~350KB RAM and <2MB flash, or no external memory at all.
-# Code gates nice-to-haves (verbose help, optional protocols) behind
-# `version (Tiny)` to minimise binary size. Override with TINY=1/0.
+# A size hint: `version (Tiny)` shrinks how a feature presents to a person,
+# its capacities and its code, and never removes a capability. Override with TINY=1/0.
 ifneq ($(filter esp8266 bk7231n bk7231t esp32-c2 esp32-h2 esp32-s2,$(PLATFORM)),)
     TINY ?= 1
 endif

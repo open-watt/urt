@@ -46,6 +46,23 @@ nothrow @nogc:
 // WiFi driver API
 // ====================================================================
 
+void wifi_hw_sta_init()
+{
+    wpa_sta_install();
+    sm_hdlrs[MSG_I(SM_CONNECT_IND)]    = &on_sm_connect_ind;
+    sm_hdlrs[MSG_I(SM_DISCONNECT_IND)] = &on_sm_disconnect_ind;
+    _sta_ops = &sta_ops;
+}
+
+void wifi_hw_ap_init()
+{
+    wpa_ap_install();
+    apm_hdlrs[MSG_I(APM_STA_ADD_IND)]             = &on_apm_sta_add_ind;
+    apm_hdlrs[MSG_I(APM_STA_DEL_IND)]             = &on_apm_sta_del_ind;
+    apm_hdlrs[MSG_I(APM_STA_CONNECT_TIMEOUT_IND)] = &on_apm_sta_connect_timeout_ind;
+    _ap_ops = &ap_ops;
+}
+
 void wifi_hw_set_ready_callback(WifiReadyCallback cb)
 {
     urt.driver.bl808_m0.bl_ops.wifi_set_ready_callback(cb);
@@ -69,7 +86,8 @@ bool wifi_hw_open(ubyte port, ref const WifiConfig cfg)
     reset_queues();
     _configured_channel = cfg.channel;
     _current_channel = 0;
-    _sta_candidate_channel = 0;
+    if (_sta_ops)
+        _sta_ops.reset();
 
     enum uint GLB_WIFI_PLL_CFG0 = 0x2000_0810;
     enum uint PU_WIFIPLL_POSTDIV = 1u << 4;
@@ -180,7 +198,8 @@ void wifi_hw_close(ubyte port)
     }
     if (_bl_hw.vif_index_ap >= 0)
     {
-        bl_send_apm_stop_req(&_bl_hw, cast(ubyte)_bl_hw.vif_index_ap);
+        if (_ap_ops)
+            _ap_ops.stop(cast(ubyte)_bl_hw.vif_index_ap);
         bl_send_remove_if(&_bl_hw, cast(ubyte)_bl_hw.vif_index_ap);
         _bl_hw.vif_index_ap = -1;
     }
@@ -199,7 +218,8 @@ void wifi_hw_close(ubyte port)
         _bl_hw.ipc_env = null;
     }
     wifi_hosal_pm_deinit();
-    ap_auth_reset();
+    if (_ap_ops)
+        _ap_ops.reset();
 
     _bl_hw.is_up = 0;
     _event_cb = null;
@@ -207,20 +227,14 @@ void wifi_hw_close(ubyte port)
     _raw_rx_cb = null;
     reset_queues();
     _sta_ap_idx = ubyte.max;
-    _sta_pending_pmk[] = 0;
-    _sta_pending_pmk_hex[] = 0;
-    _sta_pending_pmk_hex_len = 0;
-    _sta_pending_tk_len = 0;
-    _sta_pending_gtk_len = 0;
-    _sta_pending_pair_rsc_len = 0;
-    _sta_pending_group_rsc_len = 0;
-    _sta_pending_keys = false;
-    _sta_pending_auth = false;
-    _sta_pending_auth_reason = 0;
+    if (_sta_ops)
+        _sta_ops.reset();
 }
 
 bool wifi_hw_set_mode(ubyte port, WifiMode mode)
 {
+    if (((mode == WifiMode.sta || mode == WifiMode.apsta) && !_sta_ops) || ((mode == WifiMode.ap || mode == WifiMode.apsta) && !_ap_ops))
+        return false;
     final switch (mode)
     {
         case WifiMode.none:
@@ -637,8 +651,8 @@ bool wifi_hw_service(ubyte port, size_t budget)
     wifi_fibre_pump();
     uint generation = _queue_generation;
     dispatch_queued_callbacks(budget, generation);
-    if (generation == _queue_generation)
-        ap_auth_tick();
+    if (generation == _queue_generation && _ap_ops)
+        _ap_ops.tick();
     bool pending = queues_pending();
     _servicing = false;
     return pending;
@@ -735,6 +749,65 @@ __gshared size_t _scan_results_count;
 __gshared ushort[1] _scan_channel_one;
 
 __gshared ubyte _current_channel;
+
+struct StaOps
+{
+    void function() nothrow @nogc reset;
+    bool function(WifiVif rx_vif, const(ubyte)* eth, uint eth_len) nothrow @nogc receive_eapol;
+    void function() nothrow @nogc eapol_sent;
+    const(char)[] function() nothrow @nogc status_message;
+    void function(const(ubyte)[] ssid, ubyte channel) nothrow @nogc scan_result;
+}
+
+struct ApOps
+{
+    void function() nothrow @nogc reset;
+    void function() nothrow @nogc tick;
+    void function(ubyte vif) nothrow @nogc stop;
+}
+
+__gshared const(StaOps)* _sta_ops;
+__gshared const(ApOps)* _ap_ops;
+
+immutable StaOps sta_ops = StaOps(&sta_reset, &sta_receive_eapol, &sta_flush_pending_auth, &sta_status_message, &sta_scan_result);
+immutable ApOps ap_ops = ApOps(&ap_auth_reset, &ap_auth_tick, &ap_stop);
+
+void ap_stop(ubyte vif)
+{
+    bl_send_apm_stop_req(&_bl_hw, vif);
+}
+
+void sta_reset()
+{
+    _sta_candidate_channel = 0;
+    _sta_pending_pmk[] = 0;
+    _sta_pending_pmk_hex[] = 0;
+    _sta_pending_pmk_hex_len = 0;
+    _sta_pending_tk_len = 0;
+    _sta_pending_gtk_len = 0;
+    _sta_pending_pair_rsc_len = 0;
+    _sta_pending_group_rsc_len = 0;
+    _sta_pending_keys = false;
+    _sta_pending_auth = false;
+    _sta_pending_auth_reason = 0;
+}
+
+bool sta_receive_eapol(WifiVif rx_vif, const(ubyte)* eth, uint eth_len)
+{
+    if (!sta_wpa_owns_eapol_key(rx_vif, eth, eth_len))
+        return false;
+    _wpa_sta_rx_eapol_real(cast(ubyte*)(eth + 6), cast(ubyte*)(eth + 14), eth_len - 14);
+    return true;
+}
+
+const(char)[] sta_status_message()
+    => wifi_hw_sta_status_message(0);
+
+void sta_scan_result(const(ubyte)[] ssid, ubyte channel)
+{
+    if (bytes_equal(ssid, _sta_cfg_ssid_buf[0 .. _sta_cfg_ssid_len]))
+        _sta_candidate_channel = channel;
+}
 
 
 package:
@@ -847,8 +920,8 @@ private void release_tx_slot(void* host_id)
         {
             bool sta_eapol = slot.hdr.host.ethertype == 0x8e88;
             slot.used = false;
-            if (sta_eapol)
-                sta_flush_pending_auth();
+            if (sta_eapol && _sta_ops)
+                _sta_ops.eapol_sent();
             return;
         }
     }
@@ -898,11 +971,8 @@ extern(C) int tcpip_stack_input(void* swdesc, ubyte status, void* hwhdr, uint ms
             }
         }
 
-        if (ethertype == eth_p_eapol && sta_wpa_owns_eapol_key(rx_vif, eth, eth_len))
-        {
-            _wpa_sta_rx_eapol_real(cast(ubyte*)(eth + 6), cast(ubyte*)(eth + 14), eth_len - 14);
-        }
-        else if (_rx_cb !is null)
+        bool consumed = ethertype == eth_p_eapol && _sta_ops && _sta_ops.receive_eapol(rx_vif, eth, eth_len);
+        if (!consumed && _rx_cb !is null)
             queue_rx(rx_vif, eth[0 .. eth_len]);
     }
 
@@ -934,13 +1004,8 @@ extern(C) uint utils_crc32_stream_results(crc32_stream_ctx* ctx)            { re
 
 private void install_msg_hdlrs()
 {
-    sm_hdlrs[MSG_I(SM_CONNECT_IND)]       = &on_sm_connect_ind;
-    sm_hdlrs[MSG_I(SM_DISCONNECT_IND)]    = &on_sm_disconnect_ind;
     scanu_hdlrs[MSG_I(SCANU_START_CFM)]   = &on_scanu_start_cfm;
     scanu_hdlrs[MSG_I(SCANU_RESULT_IND)]  = &on_scanu_result_ind;
-    apm_hdlrs[MSG_I(APM_STA_ADD_IND)]              = &on_apm_sta_add_ind;
-    apm_hdlrs[MSG_I(APM_STA_DEL_IND)]              = &on_apm_sta_del_ind;
-    apm_hdlrs[MSG_I(APM_STA_CONNECT_TIMEOUT_IND)]  = &on_apm_sta_connect_timeout_ind;
 
     msg_hdlrs[TASK_MM]    = mm_hdlrs[];
     msg_hdlrs[TASK_SCANU] = scanu_hdlrs[];
@@ -1005,7 +1070,7 @@ package void queue_event(WifiEvent event, const(void)* data)
         slot.disconnect.reason = data is null
             ? 0
             : (cast(const(ushort)*)data)[1];
-        slot.disconnect.message = wifi_hw_sta_status_message(0);
+        slot.disconnect.message = _sta_ops ? _sta_ops.status_message() : null;
     }
     _wifi_evt_head++;
     wifi_signal_ready();
@@ -1193,12 +1258,8 @@ extern (C) int on_scanu_result_ind(bl_hw* hw, bl_cmd* cmd, ipc_e2a_msg* msg)
     r.ssid_len  = ssid.length > r.ssid_buf.length ? cast(ubyte)r.ssid_buf.length : cast(ubyte)ssid.length;
     if (r.ssid_len)
         r.ssid_buf[0 .. r.ssid_len] = cast(char[])ssid[0 .. r.ssid_len];
-    if (ssid.length != 0 &&
-        bytes_equal(ssid, _sta_cfg_ssid_buf[0 .. _sta_cfg_ssid_len]) &&
-        r.channel != 0)
-    {
-        _sta_candidate_channel = r.channel;
-    }
+    if (ssid.length != 0 && r.channel != 0 && _sta_ops)
+        _sta_ops.scan_result(ssid, r.channel);
 
     return 0;
 }
@@ -1332,7 +1393,8 @@ private bool tear_down_vif_ap()
 {
     if (_bl_hw.vif_index_ap < 0)
         return true;
-    bl_send_apm_stop_req(&_bl_hw, cast(ubyte)_bl_hw.vif_index_ap);
+    if (_ap_ops)
+        _ap_ops.stop(cast(ubyte)_bl_hw.vif_index_ap);
     bl_send_remove_if(&_bl_hw, cast(ubyte)_bl_hw.vif_index_ap);
     _bl_hw.vif_index_ap = -1;
     return true;

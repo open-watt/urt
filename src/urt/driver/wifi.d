@@ -280,6 +280,18 @@ void wifi_radio_init()
         wifi_hw_radio_init();
 }
 
+void wifi_sta_init()
+{
+    static if (__traits(compiles, wifi_hw_sta_init()))
+        wifi_hw_sta_init();
+}
+
+void wifi_ap_init()
+{
+    static if (__traits(compiles, wifi_hw_ap_init()))
+        wifi_hw_ap_init();
+}
+
 void wifi_deinit()
 {
     assert(_init_refcount > 0);

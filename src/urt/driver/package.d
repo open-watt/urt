@@ -8,12 +8,14 @@ extern(C) void urt_standard_init()
     import urt.driver.uart : uart_init;
     import urt.driver.nvs : nvs_init;
     import urt.driver.ethernet : eth_init;
-    import urt.driver.wifi : wifi_radio_init;
+    import urt.driver.wifi : wifi_radio_init, wifi_sta_init, wifi_ap_init;
     urt_platform_init();
     uart_init();
     nvs_init();
     eth_init();
     wifi_radio_init();
+    wifi_sta_init();
+    wifi_ap_init();
 }
 
 // Bring-up every app needs beyond the platform's boot.

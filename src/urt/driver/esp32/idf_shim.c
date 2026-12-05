@@ -1510,17 +1510,47 @@ int urt_wifi_init(void)
     }
 
     esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &urt_wifi_event_handler, NULL);
+    return 0;
+}
 
+// Each role creates its netif before RX callbacks fire, so esp_netif_receive() has a valid target.
+void urt_wifi_netif_sta_up(void)
+{
 #ifdef OW_USE_LWIP
-    // Create netifs before RX callbacks fire, so esp_netif_receive() has valid targets.
     if (!urt_wifi_netif_sta)
         urt_wifi_netif_sta = esp_netif_create_default_wifi_sta();
-    if (!urt_wifi_netif_ap)
-        urt_wifi_netif_ap = esp_netif_create_default_wifi_ap();
     esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, &urt_wifi_event_handler, NULL);
 #endif
+}
 
-    return 0;
+void urt_wifi_netif_sta_down(void)
+{
+#ifdef OW_USE_LWIP
+    if (urt_wifi_netif_sta)
+    {
+        esp_netif_destroy(urt_wifi_netif_sta);
+        urt_wifi_netif_sta = NULL;
+    }
+#endif
+}
+
+void urt_wifi_netif_ap_up(void)
+{
+#ifdef OW_USE_LWIP
+    if (!urt_wifi_netif_ap)
+        urt_wifi_netif_ap = esp_netif_create_default_wifi_ap();
+#endif
+}
+
+void urt_wifi_netif_ap_down(void)
+{
+#ifdef OW_USE_LWIP
+    if (urt_wifi_netif_ap)
+    {
+        esp_netif_destroy(urt_wifi_netif_ap);
+        urt_wifi_netif_ap = NULL;
+    }
+#endif
 }
 
 void urt_wifi_deinit(void)
@@ -1530,19 +1560,6 @@ void urt_wifi_deinit(void)
 
     esp_wifi_stop();
     esp_wifi_deinit();
-
-#ifdef OW_USE_LWIP
-    if (urt_wifi_netif_sta)
-    {
-        esp_netif_destroy(urt_wifi_netif_sta);
-        urt_wifi_netif_sta = NULL;
-    }
-    if (urt_wifi_netif_ap)
-    {
-        esp_netif_destroy(urt_wifi_netif_ap);
-        urt_wifi_netif_ap = NULL;
-    }
-#endif
 }
 
 int urt_wifi_sta_config(const char *ssid, const char *password, const uint8_t *bssid)
@@ -1743,6 +1760,10 @@ typedef void (*urt_wifi_promisc_cb_t)(int, int, int, int, int, int, const uint8_
 
 int urt_wifi_init(void) { return -1; }
 void urt_wifi_deinit(void) {}
+void urt_wifi_netif_sta_up(void) {}
+void urt_wifi_netif_sta_down(void) {}
+void urt_wifi_netif_ap_up(void) {}
+void urt_wifi_netif_ap_down(void) {}
 int urt_wifi_sta_config(const char *s, const char *p, const uint8_t *b) { (void)s;(void)p;(void)b; return 0; }
 int urt_wifi_ap_config(const char *s, const char *p, uint8_t c, uint8_t m, uint8_t h) { (void)s;(void)p;(void)c;(void)m;(void)h; return 0; }
 int urt_wifi_ap_set_max_clients(uint8_t m) { (void)m; return 0; }

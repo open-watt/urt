@@ -12,7 +12,23 @@ nothrow @nogc:
 
 enum ubyte max_peers = 1;   // grows with hub support
 
-// Hw: static bus_reset(port), control(port, address, max_packet, xfer) and ep0_reply(port, data, stall); results come back through on_reset_done() and complete().
+// A data endpoint's FIFO. progress belongs to the backend: how much of the head transfer has moved.
+struct UsbEndpoint
+{
+    UsbTransfer* head;
+    UsbTransfer* tail;
+    ushort max_packet;
+    ushort progress;
+    UsbTransferType type;
+    ubyte interface_;
+    bool open;
+}
+
+alias UsbEndpoints = UsbEndpoint[2][15];
+
+// Hw: static bus_reset(port), control(port, address, max_packet, xfer), ep0_reply(port, data, stall) and
+// kick(port, slot, endpoint) when a data endpoint gains a transfer; results come back through on_reset_done(),
+// complete() and ep_done().
 struct UsbPortCore(Hw)
 {
 nothrow @nogc:
@@ -172,6 +188,104 @@ nothrow @nogc:
         return true;
     }
 
+    // Only the cached configuration's interfaces can be claimed.
+    bool claim_interface(UsbPeer p, ubyte interface_, ubyte alt)
+    {
+        PeerState* s = peer(p);
+        if (!s || !s.configuration || s.configuration != (cast(const(ubyte)[])s.config.data)[5])
+            return false;
+        bool select = alt != 0 || (interface_ < 32 && (s.alt_selected & (1u << interface_)));
+        if (select && _enum_state != EnumState.idle)
+            return false;
+        close_endpoints(s.eps, interface_, UsbTransfer.Status.cancelled);
+        if (!open_endpoints(s.eps, cast(const(ubyte)[])s.config.data, interface_, alt))
+            return false;
+        if (select)
+        {
+            _enum_peer = p.slot;
+            enum_request(s.address, UsbSetup(UsbRequestType.interface_, UsbRequest.set_interface, alt, interface_, 0), EnumState.selecting);
+        }
+        return true;
+    }
+
+    void release_interface(UsbPeer p, ubyte interface_)
+    {
+        if (PeerState* s = peer(p))
+            close_endpoints(s.eps, interface_, UsbTransfer.Status.cancelled);
+    }
+
+    bool submit(UsbPeer p, ref UsbTransfer xfer)
+    {
+        if (xfer.endpoint == 0)
+            return role == UsbRole.host && submit_control(p, xfer);
+        UsbEndpoint* ep = endpoint(p, xfer.endpoint);
+        if (!ep || !ep.open || ep.type == UsbTransferType.isochronous)
+            return false;
+        xfer.next = null;
+        if (ep.tail)
+            ep.tail.next = &xfer;
+        else
+            ep.head = &xfer;
+        ep.tail = &xfer;
+        Hw.kick(port, p.slot, xfer.endpoint);
+        return true;
+    }
+
+    // The backend drops any progress it made on a cancelled head.
+    bool cancel_data(UsbPeer p, UsbTransfer* xfer)
+    {
+        UsbEndpoint* ep = endpoint(p, xfer.endpoint);
+        if (!ep)
+            return false;
+        UsbTransfer* prev;
+        for (UsbTransfer* t = ep.head; t; prev = t, t = t.next)
+        {
+            if (t !is xfer)
+                continue;
+            if (prev)
+                prev.next = t.next;
+            else
+            {
+                ep.head = t.next;
+                ep.progress = 0;
+            }
+            if (ep.tail is t)
+                ep.tail = prev;
+            complete(t, UsbTransfer.Status.cancelled);
+            return true;
+        }
+        return false;
+    }
+
+    UsbEndpoint* endpoint(UsbPeer p, ubyte address)
+    {
+        if (role == UsbRole.host ? !peer(p) : p.generation != _generation)
+            return null;
+        return endpoint_at(p.slot, address);
+    }
+
+    UsbEndpoint* endpoint_at(ubyte slot, ubyte address)
+    {
+        ubyte n = address & 0x0F;
+        if (!n)
+            return null;
+        if (role == UsbRole.device)
+            return &_eps[n - 1][address >> 7];
+        if (slot >= max_peers || !_peers[slot].attached)
+            return null;
+        return &_peers[slot].eps[n - 1][address >> 7];
+    }
+
+    void ep_done(UsbEndpoint* ep, UsbTransfer.Status status)
+    {
+        UsbTransfer* x = ep.head;
+        ep.head = x.next;
+        if (!ep.head)
+            ep.tail = null;
+        ep.progress = 0;
+        complete(x, status);
+    }
+
 
     bool device_start(const(UsbIdentity)* identity)
     {
@@ -226,6 +340,7 @@ nothrow @nogc:
 
     void end_session()
     {
+        close_endpoints(_eps, -1, UsbTransfer.Status.gone);
         _address = 0;
         _configuration = 0;
         _setup_pending = false;
@@ -238,6 +353,7 @@ nothrow @nogc:
 
     void on_bus_reset()
     {
+        close_endpoints(_eps, -1, UsbTransfer.Status.cancelled);
         _address = 0;
         _pending_address = 0;
         _setup_pending = false;
@@ -290,6 +406,7 @@ private:
         languages,
         string_,
         configuring,
+        selecting,
     }
 
     struct PeerState
@@ -297,7 +414,10 @@ private:
         Page* config;
         char[] text;
         ubyte[3] text_len;
+        UsbEndpoints eps;
+        uint alt_selected;      // interfaces below 32 running a nonzero alternate setting
         ubyte[18] device;
+        ubyte configuration;
         ubyte address;
         ubyte max_packet_0;
         ubyte generation;
@@ -311,6 +431,7 @@ private:
     MonoTime _wait_until;
     UsbTransfer _enum_xfer;
     PeerState[max_peers] _peers;
+    UsbEndpoints _eps;
     ubyte[256] _scratch;
     EnumState _enum_state;
     UsbSpeed _speed;
@@ -379,6 +500,14 @@ private:
                 _enum_state = EnumState.idle;
                 return;
             }
+            if (_enum_state == EnumState.selecting)
+            {
+                PeerState* s = &_peers[_enum_peer];
+                ubyte interface_ = cast(ubyte)xfer.setup.index;
+                close_endpoints(s.eps, interface_, UsbTransfer.Status.cancelled);
+                open_endpoints(s.eps, cast(const(ubyte)[])s.config.data, interface_, 0);
+                return interface_selected(interface_, 0);
+            }
             if (_enum_state == EnumState.string_ || _enum_state == EnumState.languages)
                 return next_string(true);
             return enum_failed();
@@ -446,13 +575,38 @@ private:
 
             case EnumState.configuring:
                 _enum_state = EnumState.idle;
+                close_endpoints(s.eps, -1, UsbTransfer.Status.cancelled);
+                s.configuration = cast(ubyte)xfer.setup.value;
+                s.alt_selected = 0;
                 UsbEventInfo info;
                 info.peer = UsbPeer(port, _enum_peer, s.generation);
                 info.role = UsbRole.host;
                 info.configuration = cast(ubyte)xfer.setup.value;
                 callback(context, UsbEvent.configured, info);
                 return;
+
+            case EnumState.selecting:
+                return interface_selected(cast(ubyte)xfer.setup.index, cast(ubyte)xfer.setup.value);
         }
+    }
+
+    void interface_selected(ubyte interface_, ubyte alt)
+    {
+        _enum_state = EnumState.idle;
+        if (interface_ < 32)
+        {
+            if (alt)
+                _peers[_enum_peer].alt_selected |= 1u << interface_;
+            else
+                _peers[_enum_peer].alt_selected &= ~(1u << interface_);
+        }
+        UsbEventInfo info;
+        info.peer = UsbPeer(port, _enum_peer, _peers[_enum_peer].generation);
+        info.role = UsbRole.host;
+        info.configuration = _peers[_enum_peer].configuration;
+        info.interface_ = interface_;
+        info.alt = alt;
+        callback(context, UsbEvent.interface_changed, info);
     }
 
     void next_string(bool failed)
@@ -508,6 +662,7 @@ private:
         UsbEventInfo info;
         info.peer = UsbPeer(port, slot, s.generation);
         info.role = UsbRole.host;
+        close_endpoints(s.eps, -1, UsbTransfer.Status.gone);
         s.attached = false;
         ++s.generation;
         if (s.config)
@@ -618,6 +773,9 @@ private:
                     return true;
                 }
                 _configuration = value;
+                close_endpoints(_eps, -1, UsbTransfer.Status.cancelled);
+                if (value)
+                    open_endpoints(_eps, configuration_tree(value), -1, 0);
                 reply(null, false);
                 UsbEventInfo info;
                 info.peer = host_peer();
@@ -634,6 +792,14 @@ private:
             case UsbRequest.set_interface:
                 if (recipient != UsbRequestType.interface_ || _configuration == 0)
                     break;
+                const(ubyte)[] tree = configuration_tree(_configuration);
+                if (!has_alt(tree, cast(ubyte)setup.index, cast(ubyte)setup.value))
+                {
+                    reply(null, true);
+                    return true;
+                }
+                close_endpoints(_eps, setup.index, UsbTransfer.Status.cancelled);
+                open_endpoints(_eps, tree, cast(ubyte)setup.index, cast(ubyte)setup.value);
                 reply(null, false);
                 UsbEventInfo info;
                 info.peer = host_peer();
@@ -651,9 +817,62 @@ private:
     }
 
     bool has_configuration(ubyte value) const
+        => configuration_tree(value).length != 0;
+
+    const(ubyte)[] configuration_tree(ubyte value) const
     {
         foreach (c; _identity.configurations)
             if (c.length >= 9 && c[5] == value)
+                return c;
+        return null;
+    }
+
+    void close_endpoints(ref UsbEndpoints eps, int interface_, UsbTransfer.Status status)
+    {
+        foreach (ref pair; eps)
+        {
+            foreach (ref ep; pair)
+            {
+                if (!ep.open || (interface_ >= 0 && ep.interface_ != interface_))
+                    continue;
+                while (ep.head)
+                    ep_done(&ep, status);
+                ep = UsbEndpoint.init;
+            }
+        }
+        deliver();
+    }
+
+    // interface_ < 0 opens every interface's alt setting; false when the configuration has no such setting.
+    static bool open_endpoints(ref UsbEndpoints eps, const(ubyte)[] config, int interface_, ubyte alt)
+    {
+        bool found, selected;
+        ubyte current;
+        for (UsbDescriptors d = UsbDescriptors(config); !d.empty; d.popFront())
+        {
+            const(ubyte)[] b = d.front;
+            if (d.type == UsbDescriptorType.interface_ && b.length >= 9)
+            {
+                selected = (interface_ < 0 || b[2] == interface_) && b[3] == alt;
+                current = b[2];
+                found |= selected;
+            }
+            else if (selected && d.type == UsbDescriptorType.endpoint && b.length >= 7 && (b[2] & 0x0F))
+            {
+                UsbEndpoint* ep = &eps[(b[2] & 0x0F) - 1][b[2] >> 7];
+                ep.max_packet = (b[4] | b[5] << 8) & 0x7FF;
+                ep.type = cast(UsbTransferType)(b[3] & 3);
+                ep.interface_ = current;
+                ep.open = true;
+            }
+        }
+        return found;
+    }
+
+    static bool has_alt(const(ubyte)[] config, ubyte interface_, ubyte alt)
+    {
+        for (UsbDescriptors d = UsbDescriptors(config); !d.empty; d.popFront())
+            if (d.type == UsbDescriptorType.interface_ && d.front.length >= 9 && d.front[2] == interface_ && d.front[3] == alt)
                 return true;
         return false;
     }

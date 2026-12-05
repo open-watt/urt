@@ -501,20 +501,28 @@ Result usb_set_configuration(UsbPeer peer, ubyte value)
         return usb_hw_set_configuration(peer, value) ? Result.success : InternalResult.invalid_parameter;
 }
 
-// Opens the endpoints of one interface of the active configuration, selecting its alternate setting; completes with an
-// interface_changed event. Controllers and OS stacks that manage endpoints per interface need the claim.
+// Host: opens the endpoints of one interface of the active configuration, as controllers and OS stacks that manage
+// endpoints per interface require. The endpoints are open on return. Leaving alternate setting 0 or returning to it
+// sends SET_INTERFACE, which completes with an interface_changed event reporting alt 0 if the peer refused.
 Result usb_claim_interface(UsbPeer peer, ubyte interface_, ubyte alt)
 {
-    assert(false, "TODO: usb_claim_interface");
+    static if (num_usb == 0)
+        assert(false, "no USB on this platform");
+    else
+        return usb_hw_claim_interface(peer, interface_, alt) ? Result.success : InternalResult.invalid_parameter;
 }
 
+// Queued transfers on the interface's endpoints complete as cancelled before return.
 void usb_release_interface(UsbPeer peer, ubyte interface_)
 {
-    assert(false, "TODO: usb_release_interface");
+    static if (num_usb > 0)
+        usb_hw_release_interface(peer, interface_);
 }
 
 
-// Host: any endpoint of the peer. Device: endpoints of the active configuration, never 0 (setup is replied to).
+// Host: endpoint 0, or an endpoint of a claimed interface. Device: an endpoint of the active configuration's current
+// alternate settings, never 0 (setup is replied to). Transfers on one endpoint complete in order; an IN ends at a short
+// packet or when its page is full. No isochronous yet.
 Result usb_submit(UsbPeer peer, ref UsbTransfer xfer)
 {
     static if (num_usb == 0)

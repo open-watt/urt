@@ -260,7 +260,13 @@ int urt_rw_ap_poll(uint8_t vif)
                     if (++probe_serial == 0)
                         ++probe_serial;
                     slot->probe = probe_serial;
-                    if (txl_frame_send_null_frame(slot->index, confirm_probe, (void *)slot->probe) != CO_OK)
+                    void *context = (void *)slot->probe;
+#if OW_BEKEN_BDK
+                    uint8_t status = txl_frame_send_null_frame(slot->index, confirm_probe, context, 0);
+#else
+                    uint8_t status = txl_frame_send_null_frame(slot->index, confirm_probe, context);
+#endif
+                    if (status != CO_OK)
                         slot->probe = 0;
                 }
             }

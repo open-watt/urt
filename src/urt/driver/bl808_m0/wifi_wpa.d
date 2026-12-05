@@ -627,11 +627,67 @@ void sta_flush_pending_auth()
 }
 
 __gshared wpa_funcs _wpa_stub_table = wpa_funcs(
-    &_wpa_sta_init_real, &_wpa_sta_deinit_real,
-    &_wpa_sta_config_real, &_wpa_sta_connect_real,
-    &_wpa_sta_disconnected_cb_real, &_wpa_sta_rx_eapol_real,
-    &_wpa_ap_init, &_wpa_ap_deinit, &_wpa_ap_join, &_wpa_ap_sta_associated,
-    &_wpa_ap_remove, &_wpa_ap_rx_eapol, &_wpa_parse_wpa_ie, &_wpa_reg_diag_tlv_cb,
+    &_wpa_role_absent, &_wpa_role_absent,
+    &_wpa_sta_absent_parm, &_wpa_sta_absent_parm,
+    &_wpa_sta_absent_disconnected, &_wpa_sta_absent_rx_eapol,
+    &_wpa_ap_absent_init, &_wpa_ap_absent_deinit, &_wpa_ap_absent_join, &_wpa_ap_absent_associated,
+    &_wpa_ap_absent_deinit, &_wpa_ap_absent_rx_eapol, &_wpa_parse_wpa_ie, &_wpa_reg_diag_tlv_cb,
     &_wpa3_build_sae_msg, &_wpa3_parse_sae_msg, &_wpa3_clear_sae);
+
+void wpa_sta_install()
+{
+    _wpa_stub_table.wpa_sta_init = &_wpa_sta_init_real;
+    _wpa_stub_table.wpa_sta_deinit = &_wpa_sta_deinit_real;
+    _wpa_stub_table.wpa_sta_config = &_wpa_sta_config_real;
+    _wpa_stub_table.wpa_sta_connect = &_wpa_sta_connect_real;
+    _wpa_stub_table.wpa_sta_disconnected_cb = &_wpa_sta_disconnected_cb_real;
+    _wpa_stub_table.wpa_sta_rx_eapol = &_wpa_sta_rx_eapol_real;
+}
+
+void wpa_ap_install()
+{
+    _wpa_stub_table.wpa_ap_init = &_wpa_ap_init;
+    _wpa_stub_table.wpa_ap_deinit = &_wpa_ap_deinit;
+    _wpa_stub_table.wpa_ap_join = &_wpa_ap_join;
+    _wpa_stub_table.wpa_ap_sta_associated = &_wpa_ap_sta_associated;
+    _wpa_stub_table.wpa_ap_remove = &_wpa_ap_remove;
+    _wpa_stub_table.wpa_ap_rx_eapol = &_wpa_ap_rx_eapol;
+}
+
+private:
+
+extern(C) bool _wpa_role_absent()
+    => true;
+
+extern(C) void _wpa_sta_absent_parm(void*)
+{
+}
+
+extern(C) void _wpa_sta_absent_disconnected(ubyte)
+{
+}
+
+extern(C) int _wpa_sta_absent_rx_eapol(ubyte*, ubyte*, uint)
+    => 0;
+
+extern(C) void* _wpa_ap_absent_init(void*)
+    => null;
+
+extern(C) bool _wpa_ap_absent_deinit(void*)
+    => true;
+
+extern(C) bool _wpa_ap_absent_join(void** sm, ubyte*, ubyte*, ubyte)
+{
+    if (sm)
+        *sm = null;
+    return false;
+}
+
+extern(C) void _wpa_ap_absent_associated(void*, ubyte)
+{
+}
+
+extern(C) bool _wpa_ap_absent_rx_eapol(void*, void*, ubyte*, size_t)
+    => true;
 
 

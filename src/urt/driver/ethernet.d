@@ -119,6 +119,12 @@ bool is_open(ref const EthPort p) pure
     => p.mac != ubyte.max;
 
 
+void eth_init()
+{
+    static if (__traits(compiles, eth_hw_init()))
+        eth_hw_init();
+}
+
 void eth_set_ready_callback(EthReadyCallback cb)
 {
     static if (num_ethernet > 0)

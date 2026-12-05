@@ -59,8 +59,8 @@ extern(C) int main(int argc, char** argv) nothrow @nogc @trusted
 
     version (unittest)
     {
-        import urt.driver : urt_standard_init;
-        urt_standard_init();
+        import urt.driver : urt_platform_init;
+        urt_platform_init();
     }
     else
         app_init_drivers();

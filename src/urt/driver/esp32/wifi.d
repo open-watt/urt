@@ -1,7 +1,7 @@
 // ESP32 WiFi driver -- D wrapper over C shim + direct ESP-IDF calls
 //
 // The C shim (idf_shim.c) handles:
-//   - urt_wifi_init/deinit: WIFI_INIT_CONFIG_DEFAULT macro, netif creation,
+//   - urt_wifi_init/deinit: WIFI_INIT_CONFIG_DEFAULT macro, per-role netif creation,
 //     event handler registration
 //   - urt_wifi_sta_config/ap_config: wifi_config_t struct construction
 //   - urt_wifi_set_rx_callback: RX trampolines that queue frames for D AND
@@ -38,6 +38,21 @@ enum ubyte wifi_default_ap_clients = 4;
 static if (num_wifi > 0):
 
 
+void wifi_hw_radio_init()
+{
+    urt_esp_event_loop_init();
+}
+
+void wifi_hw_sta_init()
+{
+    _sta_ops = &sta_ops;
+}
+
+void wifi_hw_ap_init()
+{
+    _ap_ops = &ap_ops;
+}
+
 bool wifi_hw_open(uint port, ref const WifiConfig cfg)
 {
     if (port >= num_wifi || _opened)
@@ -46,6 +61,10 @@ bool wifi_hw_open(uint port, ref const WifiConfig cfg)
     reset_queues();
     if (urt_wifi_init() != 0)
         return false;
+    if (_sta_ops)
+        _sta_ops.up();
+    if (_ap_ops)
+        _ap_ops.up();
 
     urt_wifi_set_sta_callback(&sta_event_trampoline);
     urt_wifi_set_ap_callback(&ap_event_trampoline);
@@ -55,7 +74,7 @@ bool wifi_hw_open(uint port, ref const WifiConfig cfg)
 
     if (esp_wifi_start() != ESP_OK)
     {
-        urt_wifi_deinit();
+        release_wifi();
         return false;
     }
 
@@ -67,7 +86,7 @@ bool wifi_hw_open(uint port, ref const WifiConfig cfg)
         if (esp_wifi_set_band_mode(band_mode) != ESP_OK)
         {
             esp_wifi_stop();
-            urt_wifi_deinit();
+            release_wifi();
             return false;
         }
     }
@@ -90,7 +109,7 @@ void wifi_hw_close(uint port)
     urt_wifi_set_promiscuous(0, 0);
     reset_queues();
     esp_wifi_stop();
-    urt_wifi_deinit();
+    release_wifi();
     _opened = false;
 }
 
@@ -674,6 +693,8 @@ __gshared WifiEventCallback _event_cb;
 __gshared WifiRxCallback _rx_cb;
 __gshared WifiRawRxCallback _raw_rx_cb;
 shared size_t _ready_cb_bits;
+__gshared const(RoleOps)* _sta_ops;
+__gshared const(RoleOps)* _ap_ops;
 shared int _sta_disconnect_reason;
 __gshared const(char)[] _sta_status_message;
 __gshared ubyte _service_cursor;
@@ -813,13 +834,48 @@ void push_wifi_evt(WifiEvent event, const ubyte* mac = null,
     notify_ready();
 }
 
-extern(C) void sta_event_trampoline(int event_id, void*, int data_len) nothrow @nogc
+struct RoleOps
+{
+    void function(int event_id, void* event_data, int data_len) nothrow @nogc link_event;
+    extern(C) void function() nothrow @nogc up;
+    extern(C) void function() nothrow @nogc down;
+}
+
+immutable RoleOps sta_ops = RoleOps(&sta_link_event, &urt_wifi_netif_sta_up, &urt_wifi_netif_sta_down);
+immutable RoleOps ap_ops = RoleOps(&ap_client_event, &urt_wifi_netif_ap_up, &urt_wifi_netif_ap_down);
+
+void release_wifi() nothrow @nogc
+{
+    urt_wifi_deinit();
+    if (_sta_ops)
+        _sta_ops.down();
+    if (_ap_ops)
+        _ap_ops.down();
+}
+
+extern(C) void sta_event_trampoline(int event_id, void* event_data, int data_len) nothrow @nogc
 {
     if (event_id == WIFI_EVENT_STA_START)
         push_wifi_evt(WifiEvent.sta_started);
     else if (event_id == WIFI_EVENT_STA_STOP)
         push_wifi_evt(WifiEvent.sta_stopped);
-    else if (event_id == WIFI_EVENT_STA_CONNECTED)
+    else if (_sta_ops)
+        _sta_ops.link_event(event_id, event_data, data_len);
+}
+
+extern(C) void ap_event_trampoline(int event_id, void* event_data, int data_len) nothrow @nogc
+{
+    if (event_id == WIFI_EVENT_AP_START)
+        push_wifi_evt(WifiEvent.ap_started);
+    else if (event_id == WIFI_EVENT_AP_STOP)
+        push_wifi_evt(WifiEvent.ap_stopped);
+    else if (_ap_ops)
+        _ap_ops.link_event(event_id, event_data, data_len);
+}
+
+void sta_link_event(int event_id, void*, int data_len) nothrow @nogc
+{
+    if (event_id == WIFI_EVENT_STA_CONNECTED)
     {
         atomicStore!(MemoryOrder.release)(_sta_disconnect_reason, 0);
         push_wifi_evt(WifiEvent.sta_connected);
@@ -910,13 +966,9 @@ const(char)[] esp_wifi_sta_reason_message(int reason) nothrow @nogc
     }
 }
 
-extern(C) void ap_event_trampoline(int event_id, void* event_data, int) nothrow @nogc
+void ap_client_event(int event_id, void* event_data, int) nothrow @nogc
 {
-    if (event_id == WIFI_EVENT_AP_START)
-        push_wifi_evt(WifiEvent.ap_started);
-    else if (event_id == WIFI_EVENT_AP_STOP)
-        push_wifi_evt(WifiEvent.ap_stopped);
-    else if (event_id == WIFI_EVENT_AP_STACONNECTED && event_data !is null)
+    if (event_id == WIFI_EVENT_AP_STACONNECTED && event_data !is null)
         push_wifi_evt(WifiEvent.ap_sta_connected, cast(ubyte*)event_data);
     else if (event_id == WIFI_EVENT_AP_STADISCONNECTED && event_data !is null)
         push_wifi_evt(WifiEvent.ap_sta_disconnected, cast(ubyte*)event_data);
@@ -1021,6 +1073,10 @@ extern(C) nothrow @nogc
 {
     int urt_wifi_init();
     void urt_wifi_deinit();
+    void urt_wifi_netif_sta_up();
+    void urt_wifi_netif_sta_down();
+    void urt_wifi_netif_ap_up();
+    void urt_wifi_netif_ap_down();
     int urt_wifi_sta_config(const(char)* ssid, const(char)* password, const(ubyte)* bssid);
     int urt_wifi_ap_config(const(char)* ssid, const(char)* password, ubyte channel, ubyte max_conn, ubyte hidden);
     int urt_wifi_ap_set_max_clients(ubyte max_conn);
@@ -1042,6 +1098,7 @@ extern(C) nothrow @nogc
 // Direct ESP-IDF calls
 extern(C) nothrow @nogc
 {
+    void urt_esp_event_loop_init();
     int esp_wifi_set_mode(int mode);
     int esp_wifi_start();
     int esp_wifi_stop();

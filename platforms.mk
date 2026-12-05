@@ -536,15 +536,6 @@ endif
 ifeq ($(TINY),1)
     DFLAGS := $(DFLAGS) $(VERSION_FLAG)Tiny
 endif
-ifneq ($(filter esp32 esp32-s3 esp32-s31 esp32-c2 esp32-c3 esp32-c5 esp32-c6 esp32-h2,$(PLATFORM)),)
-  ifneq ($(TINY),1)
-    USE_BLE ?= 1
-  endif
-endif
-USE_BLE ?= 0
-ifeq ($(USE_BLE),1)
-    DFLAGS := $(DFLAGS) $(VERSION_FLAG)UseBLE
-endif
 ifeq ($(USE_MBEDTLS),1)
     DFLAGS := $(DFLAGS) $(VERSION_FLAG)MbedTLS
 endif
@@ -598,7 +589,7 @@ endif
 ifneq ($(filter bk7231n bk7231t,$(PLATFORM)),)
     DFLAGS := $(DFLAGS) -d-version=Beken -d-version=CRuntime_Picolibc
     ifeq ($(PLATFORM),bk7231n)
-        DFLAGS := $(DFLAGS) -d-version=BK7231N
+        DFLAGS := $(DFLAGS) -d-version=BK7231N -L--wrap=ke_mgmt_packet_tx
     else
         DFLAGS := $(DFLAGS) -d-version=BK7231T
     endif

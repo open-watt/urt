@@ -41,6 +41,11 @@ static if (num_ethernet > 0):
 uint eth_hw_ports(uint mac)
     => 1;
 
+void eth_hw_init()
+{
+    urt_esp_event_loop_init();
+}
+
 bool eth_hw_open(uint mac, uint port, ref const EthernetConfig cfg, EthRxCallback rx, EthLinkCallback link, void* context)
 {
     if (mac >= num_ethernet || _opened)
@@ -341,6 +346,7 @@ extern(C) nothrow @nogc
     int urt_eth_adjust_frequency(int ppb);
 
     int esp_read_mac(ubyte* mac, int type);
+    void urt_esp_event_loop_init();
 }
 
 unittest

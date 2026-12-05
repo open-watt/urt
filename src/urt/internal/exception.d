@@ -4,6 +4,8 @@ version (Windows)
     import urt.driver.windows.exception : _capture_trace, _caller_address, _resolve_address, _resolve_batch;
 else version (Espressif)
     import urt.driver.esp32.exception : _capture_trace, _caller_address, _resolve_address, _resolve_batch;
+else version (AmebaD)
+    import urt.driver.ameba.exception : _capture_trace, _caller_address, _resolve_address, _resolve_batch;
 else version (BareMetal)
     import urt.driver.baremetal.exception : _capture_trace, _caller_address, _resolve_address, _resolve_batch;
 else

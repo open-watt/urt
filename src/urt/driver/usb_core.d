@@ -1,0 +1,663 @@
+// Enumeration and standard requests, for controllers that leave them to software (not xHCI, OS stacks, fixed-function).
+module urt.driver.usb_core;
+
+import urt.driver.usb;
+import urt.mem.alloc : free, realloc;
+import urt.mem.pagepool : Page, page_alloc, page_free;
+import urt.string.uni : uni_convert;
+import urt.time : MonoTime, getTime, msecs;
+
+nothrow @nogc:
+
+
+enum ubyte max_peers = 1;   // grows with hub support
+
+// Hw: static bus_reset(port), control(port, address, max_packet, xfer) and ep0_reply(port, data, stall); results come back through on_reset_done() and complete().
+struct UsbPortCore(Hw)
+{
+nothrow @nogc:
+    UsbEventCallback callback;
+    void* context;
+    ubyte port;
+    UsbRole role;
+
+    void open(ubyte port, UsbRole role, UsbEventCallback callback, void* context)
+    {
+        this.port = port;
+        this.role = role;
+        this.callback = callback;
+        this.context = context;
+    }
+
+    // Queues a finished transfer for delivery from the next service().
+    void complete(UsbTransfer* xfer, UsbTransfer.Status status)
+    {
+        xfer.status = status;
+        xfer.next = null;
+        if (_done_tail)
+            _done_tail.next = xfer;
+        else
+            _done_head = xfer;
+        _done_tail = xfer;
+    }
+
+    // The backend has already dropped xfer from its own queues; one that completed first keeps its status.
+    void cancel(UsbTransfer* xfer)
+    {
+        for (UsbTransfer* t = _done_head; t; t = t.next)
+            if (t is xfer)
+                return;
+        complete(xfer, UsbTransfer.Status.cancelled);
+    }
+
+    bool service(size_t budget)
+    {
+        host_service();
+        return deliver(budget);
+    }
+
+    bool deliver(size_t budget = size_t.max)
+    {
+        while (_done_head && budget)
+        {
+            UsbTransfer* xfer = _done_head;
+            _done_head = xfer.next;
+            if (!_done_head)
+                _done_tail = null;
+            xfer.next = null;
+            if (xfer.callback)
+                xfer.callback(*xfer);
+            --budget;
+        }
+        return _done_head !is null;
+    }
+
+    bool next_wakeup(out MonoTime when) const
+    {
+        if (_enum_state != EnumState.debounce && _enum_state != EnumState.recover)
+            return false;
+        when = _wait_until;
+        return true;
+    }
+
+    void close()
+    {
+        if (role == UsbRole.host)
+            on_disconnect();
+        else
+            device_stop();
+        _host_present = false;
+        deliver();
+        role = UsbRole.none;
+    }
+
+
+    void on_connect(UsbSpeed speed)
+    {
+        _speed = speed;
+        _enum_state = EnumState.debounce;
+        _wait_until = getTime() + 100.msecs;
+    }
+
+    void on_reset_done(UsbSpeed speed)
+    {
+        if (_enum_state != EnumState.resetting)
+            return;
+        _speed = speed;
+        _max_packet_0 = speed == UsbSpeed.low ? 8 : 64;
+        enum_request(0, UsbSetup(usb_dir_in, UsbRequest.get_descriptor, UsbDescriptorType.device << 8, 0, 8), EnumState.device_head);
+    }
+
+    void on_disconnect()
+    {
+        _enum_state = EnumState.idle;
+        foreach (ubyte i; 0 .. max_peers)
+            if (_peers[i].attached)
+                detach(i);
+    }
+
+    PeerState* peer(UsbPeer p)
+    {
+        if (p.slot >= max_peers)
+            return null;
+        PeerState* s = &_peers[p.slot];
+        return s.attached && s.generation == p.generation ? s : null;
+    }
+
+    const(ubyte)[] device_descriptor(UsbPeer p)
+    {
+        PeerState* s = peer(p);
+        return s ? s.device[] : null;
+    }
+
+    const(ubyte)[] config_descriptor(UsbPeer p)
+    {
+        PeerState* s = peer(p);
+        return s ? cast(const(ubyte)[])s.config.data : null;
+    }
+
+    const(char)[] peer_string(UsbPeer p, UsbPeerString which)
+    {
+        PeerState* s = peer(p);
+        if (!s)
+            return null;
+        size_t at = 0;
+        foreach (i; 0 .. which)
+            at += s.text_len[i];
+        return s.text[at .. at + s.text_len[which]];
+    }
+
+    const(ubyte)[] peer_path(UsbPeer p)
+    {
+        PeerState* s = peer(p);
+        return s ? (&port)[0 .. 1] : null;
+    }
+
+    bool submit_control(UsbPeer p, ref UsbTransfer xfer)
+    {
+        PeerState* s = peer(p);
+        if (!s || xfer.endpoint != 0)
+            return false;
+        Hw.control(port, s.address, s.max_packet_0, &xfer);
+        return true;
+    }
+
+    bool set_configuration(UsbPeer p, ubyte value)
+    {
+        PeerState* s = peer(p);
+        if (!s || _enum_state != EnumState.idle)
+            return false;
+        _enum_peer = p.slot;
+        enum_request(s.address, UsbSetup(0, UsbRequest.set_configuration, value, 0, 0), EnumState.configuring);
+        return true;
+    }
+
+
+    bool device_start(const(UsbIdentity)* identity)
+    {
+        _identity = identity;
+        _started = true;
+        _address = 0;
+        _configuration = 0;
+        if (_host_present)
+            begin_session();
+        return true;
+    }
+
+    void device_stop()
+    {
+        if (_started && _host_present)
+            end_session();
+        _started = false;
+        _identity = null;
+    }
+
+    ubyte address() const pure
+        => _address;
+
+    bool started() const pure
+        => _started;
+
+    UsbPeer host_peer() const pure
+        => UsbPeer(port, 0, _generation);
+
+    void on_host_present()
+    {
+        _host_present = true;
+        if (_started)
+            begin_session();
+    }
+
+    void on_host_gone()
+    {
+        _host_present = false;
+        if (_started)
+            end_session();
+    }
+
+    void begin_session()
+    {
+        UsbEventInfo info;
+        info.peer = host_peer();
+        info.role = UsbRole.device;
+        info.speed = UsbSpeed.full;
+        callback(context, UsbEvent.connected, info);
+    }
+
+    void end_session()
+    {
+        _address = 0;
+        _configuration = 0;
+        _setup_pending = false;
+        UsbEventInfo info;
+        info.peer = host_peer();
+        info.role = UsbRole.device;
+        ++_generation;
+        callback(context, UsbEvent.disconnected, info);
+    }
+
+    void on_bus_reset()
+    {
+        _address = 0;
+        _pending_address = 0;
+        _setup_pending = false;
+        bool was_configured = _configuration != 0;
+        _configuration = 0;
+        UsbEventInfo info;
+        info.peer = host_peer();
+        info.role = UsbRole.device;
+        if (was_configured)
+            callback(context, UsbEvent.configured, info);
+        callback(context, UsbEvent.reset, info);
+    }
+
+    // data is lent for the call.
+    void on_setup(UsbSetup setup, Page* data)
+    {
+        _setup_pending = true;
+        if ((setup.request_type & UsbRequestType.type_mask) == UsbRequestType.standard && standard_request(setup))
+            return;
+        UsbEventInfo info;
+        info.peer = host_peer();
+        info.role = UsbRole.device;
+        info.setup = setup;
+        info.data = data;
+        callback(context, UsbEvent.setup, info);
+    }
+
+    // Takes data whether or not the reply is accepted.
+    bool setup_reply(UsbPeer p, Page* data, bool stall)
+    {
+        scope(exit) if (data) page_free(data);
+        if (!_setup_pending || p.generation != _generation)
+            return false;
+        reply(data ? data.data : null, stall);
+        return true;
+    }
+
+private:
+    enum EnumState : ubyte
+    {
+        idle,
+        debounce,
+        resetting,
+        device_head,
+        set_address,
+        recover,
+        device_full,
+        config_head,
+        config_full,
+        languages,
+        string_,
+        configuring,
+    }
+
+    struct PeerState
+    {
+        Page* config;
+        char[] text;
+        ubyte[3] text_len;
+        ubyte[18] device;
+        ubyte address;
+        ubyte max_packet_0;
+        ubyte generation;
+        UsbSpeed speed;
+        bool attached;
+    }
+
+    UsbTransfer* _done_head;
+    UsbTransfer* _done_tail;
+    const(UsbIdentity)* _identity;
+    MonoTime _wait_until;
+    UsbTransfer _enum_xfer;
+    PeerState[max_peers] _peers;
+    ubyte[256] _scratch;
+    EnumState _enum_state;
+    UsbSpeed _speed;
+    ubyte _max_packet_0;
+    ubyte _enum_peer;
+    ubyte _next_address = 1;
+    ubyte _string_index;
+    ushort _language;
+    ubyte _address;
+    ubyte _pending_address;
+    ubyte _configuration;
+    ubyte _generation;
+    bool _started;
+    bool _host_present;
+    bool _setup_pending;
+
+
+    void host_service()
+    {
+        if (_enum_state != EnumState.debounce && _enum_state != EnumState.recover)
+            return;
+        if (getTime() < _wait_until)
+            return;
+        if (_enum_state == EnumState.debounce)
+        {
+            _enum_state = EnumState.resetting;
+            Hw.bus_reset(port);
+        }
+        else
+            enum_request(_peers[_enum_peer].address, UsbSetup(usb_dir_in, UsbRequest.get_descriptor, UsbDescriptorType.device << 8, 0, 18), EnumState.device_full);
+    }
+
+    void enum_request(ubyte address, UsbSetup setup, EnumState next)
+    {
+        _enum_state = next;
+        _enum_xfer = UsbTransfer.init;
+        _enum_xfer.setup = setup;
+        if (setup.is_in && setup.length)
+        {
+            _enum_xfer.page = page_alloc(setup.length);
+            if (!_enum_xfer.page)
+                return enum_failed();
+        }
+        _enum_xfer.user_data = &this;
+        _enum_xfer.callback = &enum_step;
+        _enum_xfer.status = UsbTransfer.Status.pending;
+        Hw.control(port, address, address == 0 ? _max_packet_0 : _peers[_enum_peer].max_packet_0, &_enum_xfer);
+    }
+
+    static void enum_step(ref UsbTransfer xfer)
+    {
+        (cast(UsbPortCore*)xfer.user_data).enum_advance(xfer);
+    }
+
+    void enum_advance(ref UsbTransfer xfer)
+    {
+        Page* page = xfer.page;
+        xfer.page = null;
+        scope(exit) if (page) page_free(page);
+        if (_enum_state == EnumState.idle)
+            return;
+        if (xfer.status != UsbTransfer.Status.complete)
+        {
+            if (_enum_state == EnumState.configuring)
+            {
+                _enum_state = EnumState.idle;
+                return;
+            }
+            if (_enum_state == EnumState.string_ || _enum_state == EnumState.languages)
+                return next_string(true);
+            return enum_failed();
+        }
+
+        PeerState* s = &_peers[_enum_peer];
+        const(ubyte)[] got = page ? cast(const(ubyte)[])page.data : null;
+        final switch (_enum_state)
+        {
+            case EnumState.idle, EnumState.debounce, EnumState.resetting, EnumState.recover:
+                assert(false);
+
+            case EnumState.device_head:
+                if (got.length < 8)
+                    return enum_failed();
+                ubyte slot = free_slot();
+                if (slot == ubyte.max)
+                    return enum_failed();
+                _enum_peer = slot;
+                s = &_peers[slot];
+                ubyte generation = s.generation;
+                *s = PeerState.init;
+                s.generation = generation;
+                s.max_packet_0 = _max_packet_0 = got[7];
+                s.speed = _speed;
+                s.address = _next_address;
+                _next_address = _next_address == 127 ? 1 : cast(ubyte)(_next_address + 1);
+                return enum_request(0, UsbSetup(0, UsbRequest.set_address, s.address, 0, 0), EnumState.set_address);
+
+            case EnumState.set_address:
+                _enum_state = EnumState.recover;
+                _wait_until = getTime() + 2.msecs;
+                return;
+
+            case EnumState.device_full:
+                UsbDeviceDescriptor dd;
+                if (!usb_parse_device_descriptor(got, dd))
+                    return enum_failed();
+                s.device[] = got[0 .. 18];
+                return enum_request(s.address, UsbSetup(usb_dir_in, UsbRequest.get_descriptor, UsbDescriptorType.configuration << 8, 0, 9), EnumState.config_head);
+
+            case EnumState.config_head:
+                if (got.length < 9 || got[1] != UsbDescriptorType.configuration)
+                    return enum_failed();
+                ushort total = cast(ushort)(got[2] | got[3] << 8);
+                if (total < 9)
+                    return enum_failed();
+                return enum_request(s.address, UsbSetup(usb_dir_in, UsbRequest.get_descriptor, UsbDescriptorType.configuration << 8, 0, total), EnumState.config_full);
+
+            case EnumState.config_full:
+                s.config = page;
+                page = null;
+                if (s.device[14] == 0 && s.device[15] == 0 && s.device[16] == 0)
+                    return attach(_enum_peer);
+                return enum_request(s.address, UsbSetup(usb_dir_in, UsbRequest.get_descriptor, UsbDescriptorType.string_ << 8, 0, 255), EnumState.languages);
+
+            case EnumState.languages:
+                _language = got.length >= 4 ? cast(ushort)(got[2] | got[3] << 8) : 0x0409;
+                _string_index = 0;
+                return next_string(false);
+
+            case EnumState.string_:
+                store_string(got);
+                return next_string(false);
+
+            case EnumState.configuring:
+                _enum_state = EnumState.idle;
+                UsbEventInfo info;
+                info.peer = UsbPeer(port, _enum_peer, s.generation);
+                info.role = UsbRole.host;
+                info.configuration = cast(ubyte)xfer.setup.value;
+                callback(context, UsbEvent.configured, info);
+                return;
+        }
+    }
+
+    void next_string(bool failed)
+    {
+        PeerState* s = &_peers[_enum_peer];
+        if (failed && _enum_state == EnumState.string_)
+            ++_string_index;
+        while (_string_index < 3 && s.device[14 + _string_index] == 0)
+            ++_string_index;
+        if (_string_index >= 3)
+            return attach(_enum_peer);
+        enum_request(s.address, UsbSetup(usb_dir_in, UsbRequest.get_descriptor, cast(ushort)(UsbDescriptorType.string_ << 8 | s.device[14 + _string_index]), _language, 255), EnumState.string_);
+    }
+
+    void store_string(const(ubyte)[] desc)
+    {
+        PeerState* s = &_peers[_enum_peer];
+        ubyte which = _string_index++;
+        if (desc.length < 2 || desc[1] != UsbDescriptorType.string_)
+            return;
+        size_t units = (desc.length < desc[0] ? desc.length : desc[0]) / 2 - 1;
+        wchar[127] utf16 = void;
+        foreach (i; 0 .. units)
+            utf16[i] = cast(wchar)(desc[2 + i * 2] | desc[3 + i * 2] << 8);
+        char[381] utf8 = void;
+        size_t len = uni_convert(utf16[0 .. units], utf8[]);
+        if (len > ubyte.max)
+            len = ubyte.max;
+        size_t at = s.text.length;
+        char[] grown = cast(char[])realloc(s.text, at + len);
+        if (!grown && len)
+            return;
+        s.text = grown;
+        s.text[at .. at + len] = utf8[0 .. len];
+        s.text_len[which] = cast(ubyte)len;
+    }
+
+    void attach(ubyte slot)
+    {
+        _enum_state = EnumState.idle;
+        PeerState* s = &_peers[slot];
+        s.attached = true;
+        UsbEventInfo info;
+        info.peer = UsbPeer(port, slot, s.generation);
+        info.role = UsbRole.host;
+        info.speed = s.speed;
+        callback(context, UsbEvent.attached, info);
+    }
+
+    void detach(ubyte slot)
+    {
+        PeerState* s = &_peers[slot];
+        UsbEventInfo info;
+        info.peer = UsbPeer(port, slot, s.generation);
+        info.role = UsbRole.host;
+        s.attached = false;
+        ++s.generation;
+        if (s.config)
+            page_free(s.config);
+        free(s.text);
+        s.config = null;
+        s.text = null;
+        callback(context, UsbEvent.detached, info);
+    }
+
+    void enum_failed()
+    {
+        _enum_state = EnumState.idle;
+        PeerState* s = &_peers[_enum_peer];
+        if (s.config)
+            page_free(s.config);
+        free(s.text);
+        s.config = null;
+        s.text = null;
+        UsbEventInfo info;
+        info.role = UsbRole.host;
+        info.speed = _speed;
+        callback(context, UsbEvent.attach_failed, info);
+    }
+
+    ubyte free_slot() const
+    {
+        foreach (ubyte i; 0 .. max_peers)
+            if (!_peers[i].attached)
+                return i;
+        return ubyte.max;
+    }
+
+
+    void reply(const(void)[] data, bool stall)
+    {
+        _setup_pending = false;
+        Hw.ep0_reply(port, data, stall);
+        if (_pending_address && !stall)
+            _address = _pending_address;
+        _pending_address = 0;
+    }
+
+    bool standard_request(UsbSetup setup)
+    {
+        const(UsbIdentity)* id = _identity;
+        if (!id)
+            return false;
+        ubyte recipient = setup.request_type & UsbRequestType.recipient_mask;
+        switch (setup.request)
+        {
+            case UsbRequest.get_descriptor:
+                ubyte index = cast(ubyte)setup.value;
+                switch (setup.value >> 8)
+                {
+                    case UsbDescriptorType.device:
+                        reply(trim(id.device, setup.length), false);
+                        return true;
+                    case UsbDescriptorType.configuration:
+                        if (index >= id.configurations.length)
+                            break;
+                        reply(trim(id.configurations[index], setup.length), false);
+                        return true;
+                    case UsbDescriptorType.string_:
+                        if (index == 0)
+                        {
+                            _scratch[0] = 4;
+                            _scratch[1] = UsbDescriptorType.string_;
+                            _scratch[2] = cast(ubyte)id.language;
+                            _scratch[3] = cast(ubyte)(id.language >> 8);
+                            reply(trim(_scratch[0 .. 4], setup.length), false);
+                            return true;
+                        }
+                        if (index > id.strings.length)
+                            break;
+                        wchar[126] utf16 = void;
+                        size_t units = uni_convert(id.strings[index - 1], utf16[]);
+                        _scratch[0] = cast(ubyte)(2 + units * 2);
+                        _scratch[1] = UsbDescriptorType.string_;
+                        foreach (i; 0 .. units)
+                        {
+                            _scratch[2 + i * 2] = cast(ubyte)utf16[i];
+                            _scratch[3 + i * 2] = cast(ubyte)(utf16[i] >> 8);
+                        }
+                        reply(trim(_scratch[0 .. 2 + units * 2], setup.length), false);
+                        return true;
+                    default:
+                        break;
+                }
+                reply(null, true);
+                return true;
+
+            case UsbRequest.set_address:
+                _pending_address = cast(ubyte)(setup.value & 0x7F);
+                reply(null, false);
+                return true;
+
+            case UsbRequest.get_configuration:
+                _scratch[0] = _configuration;
+                reply(_scratch[0 .. 1], false);
+                return true;
+
+            case UsbRequest.set_configuration:
+                ubyte value = cast(ubyte)setup.value;
+                if (value != 0 && !has_configuration(value))
+                {
+                    reply(null, true);
+                    return true;
+                }
+                _configuration = value;
+                reply(null, false);
+                UsbEventInfo info;
+                info.peer = host_peer();
+                info.role = UsbRole.device;
+                info.configuration = value;
+                callback(context, UsbEvent.configured, info);
+                return true;
+
+            case UsbRequest.get_status:
+                _scratch[0 .. 2] = 0;
+                reply(_scratch[0 .. 2], false);
+                return true;
+
+            case UsbRequest.set_interface:
+                if (recipient != UsbRequestType.interface_ || _configuration == 0)
+                    break;
+                reply(null, false);
+                UsbEventInfo info;
+                info.peer = host_peer();
+                info.role = UsbRole.device;
+                info.configuration = _configuration;
+                info.interface_ = cast(ubyte)setup.index;
+                info.alt = cast(ubyte)setup.value;
+                callback(context, UsbEvent.interface_changed, info);
+                return true;
+
+            default:
+                break;
+        }
+        return false;
+    }
+
+    bool has_configuration(ubyte value) const
+    {
+        foreach (c; _identity.configurations)
+            if (c.length >= 9 && c[5] == value)
+                return true;
+        return false;
+    }
+
+    static const(ubyte)[] trim(const(ubyte)[] data, ushort length) pure
+        => data.length > length ? data[0 .. length] : data;
+}

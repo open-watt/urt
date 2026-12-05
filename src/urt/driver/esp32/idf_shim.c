@@ -2148,6 +2148,32 @@ typedef void (*urt_wpan_tx_cb_t)(int error, const uint8_t *ack, int8_t rssi, uin
 static urt_wpan_rx_cb_t urt_wpan_rx_cb;
 static urt_wpan_tx_cb_t urt_wpan_tx_cb;
 
+// Raising the priority relies on masking the radio interrupt, so it needs a single core and a transmit that cannot block.
+#if CONFIG_ESP_COEX_SW_COEXIST_ENABLE && CONFIG_FREERTOS_UNICORE && !CONFIG_FREERTOS_USE_TICKLESS_IDLE
+static portMUX_TYPE urt_wpan_tx_lock = portMUX_INITIALIZER_UNLOCKED;
+
+static void IRAM_ATTR urt_wpan_tx_priority(bool transmitting)
+{
+    esp_ieee802154_coex_config_t coex = { .idle = IEEE802154_IDLE, .txrx = transmitting ? IEEE802154_HIGH : IEEE802154_LOW, .txrx_at = IEEE802154_MIDDLE };
+    esp_ieee802154_set_coex_config(coex);
+}
+
+static esp_err_t urt_wpan_submit(const uint8_t *frame, bool cca)
+{
+    // The radio interrupt restarts receive at whatever priority is stored, so it must not run before the transmit starts.
+    taskENTER_CRITICAL(&urt_wpan_tx_lock);
+    urt_wpan_tx_priority(true);
+    esp_err_t err = esp_ieee802154_transmit(frame, cca);
+    if (err != ESP_OK)
+        urt_wpan_tx_priority(false);
+    taskEXIT_CRITICAL(&urt_wpan_tx_lock);
+    return err;
+}
+#else
+static inline void urt_wpan_tx_priority(bool transmitting) { (void)transmitting; }
+static inline esp_err_t urt_wpan_submit(const uint8_t *frame, bool cca) { return esp_ieee802154_transmit(frame, cca); }
+#endif
+
 // Release the driver buffer after D has copied it.
 static void IRAM_ATTR urt_wpan_rx_done(uint8_t *frame, esp_ieee802154_frame_info_t *info)
 {
@@ -2159,6 +2185,7 @@ static void IRAM_ATTR urt_wpan_rx_done(uint8_t *frame, esp_ieee802154_frame_info
 static void IRAM_ATTR urt_wpan_tx_done(const uint8_t *frame, const uint8_t *ack, esp_ieee802154_frame_info_t *info)
 {
     (void)frame;
+    urt_wpan_tx_priority(false);
     if (urt_wpan_tx_cb)
         urt_wpan_tx_cb(ESP_IEEE802154_TX_ERR_NONE, ack, ack ? info->rssi : 0, ack ? info->lqi : 0, ack ? info->channel : 0);
     if (ack)
@@ -2168,6 +2195,7 @@ static void IRAM_ATTR urt_wpan_tx_done(const uint8_t *frame, const uint8_t *ack,
 static void IRAM_ATTR urt_wpan_tx_failed(const uint8_t *frame, esp_ieee802154_tx_error_t error)
 {
     (void)frame;
+    urt_wpan_tx_priority(false);
     if (urt_wpan_tx_cb)
         urt_wpan_tx_cb((int)error, NULL, 0, 0, 0);
 }
@@ -2190,15 +2218,22 @@ int urt_wpan_enable(urt_wpan_rx_cb_t rx, urt_wpan_tx_cb_t tx)
     return 0;
 }
 
+int urt_wpan_transmit(const uint8_t *frame, bool cca)
+{
+    return urt_wpan_submit(frame, cca) == ESP_OK ? 0 : -1;
+}
+
 void urt_wpan_disable(void)
 {
     esp_ieee802154_disable();
+    urt_wpan_tx_priority(false);
     esp_ieee802154_event_callback_list_unregister();
     urt_wpan_rx_cb = NULL;
     urt_wpan_tx_cb = NULL;
 }
 #else // !CONFIG_IEEE802154_ENABLED
 int urt_wpan_enable(urt_wpan_rx_cb_t rx, urt_wpan_tx_cb_t tx) { (void)rx; (void)tx; return -1; }
+int urt_wpan_transmit(const uint8_t *frame, bool cca) { (void)frame; (void)cca; return -1; }
 void urt_wpan_disable(void) {}
 #endif // CONFIG_IEEE802154_ENABLED
 

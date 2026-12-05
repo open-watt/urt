@@ -3,6 +3,7 @@ module urt.driver.bk7231.wifi;
 version (Beken):
 
 import urt.driver.bk7231.pbuf : beken_ethernet_input_handler;
+import urt.driver.bk7231.timer : mtime_freq_hz;
 import urt.driver.irq : irq_critical;
 import urt.driver.wifi;
 import urt.driver.wpa : wpa2_psk_ccmp_rsn_ie, wpa_max_eapol_len;
@@ -17,7 +18,14 @@ nothrow @nogc:
 
 
 enum uint num_wifi = 1;
-enum ubyte wifi_max_ap_clients = 0;
+enum ubyte wifi_max_ap_clients = native_ap ? remote_station_capacity : 0;
+enum ubyte wifi_default_ap_clients = wifi_max_ap_clients;
+enum bool wifi_supports_apsta = native_ap && wifi_max_ap_clients > 1;
+enum bool wifi_ap_follows_sta_channel = wifi_supports_apsta;
+enum remote_station_capacity = 1;
+
+version (BekenNativeAP) enum native_ap = true;
+else enum native_ap = false;
 
 void wifi_hw_set_ready_callback(WifiReadyCallback cb)
 {
@@ -106,7 +114,7 @@ void wifi_hw_close(ubyte port)
 
 bool wifi_hw_set_mode(ubyte port, WifiMode mode)
 {
-    if (!_open || mode == WifiMode.ap || mode == WifiMode.apsta)
+    if (!_open || (!native_ap && mode == WifiMode.ap) || (!wifi_supports_apsta && mode == WifiMode.apsta))
         return false;
     if (mode == _mode)
         return true;
@@ -118,19 +126,35 @@ bool wifi_hw_set_mode(ubyte port, WifiMode mode)
         return false;
     }
 
+    static if (wifi_supports_apsta)
+        if (mode == WifiMode.apsta)
+        {
+            if (urt_rw_ap_peer_capacity() != wifi_max_ap_clients)
+                return false;
+            // STA owns the channel. Adding the AP must preserve its live link.
+            if (_mode == WifiMode.sta)
+            {
+                _mode = mode;
+                return true;
+            }
+        }
+
     ++_service_epoch;
     if (_mode == WifiMode.monitor)
     {
         bk_wlan_stop_monitor();
         release_raw_rx_pages();
     }
-    if (_mode == WifiMode.sta)
+    if (mode_has_sta(_mode))
     {
         stop_sta();
         if (_sta_state >= StaState.idle)
             push_event(WifiEventRecord(WifiEvent.sta_stopped));
         _sta_state = StaState.offline;
     }
+    static if (native_ap)
+        if (mode_has_ap(_mode) && _ap_state != ApState.idle)
+            request_mac_reset();
     _mode = WifiMode.none;
     if (_mac_state == MacState.reset_pending)
         return false;
@@ -148,6 +172,7 @@ bool wifi_hw_set_mode(ubyte port, WifiMode mode)
             break;
 
         case WifiMode.sta:
+        case WifiMode.apsta:
             if (!sta_vif_up())
                 return false;
             if (_sta_state >= StaState.idle)
@@ -155,8 +180,7 @@ bool wifi_hw_set_mode(ubyte port, WifiMode mode)
             break;
 
         case WifiMode.ap:
-        case WifiMode.apsta:
-            assert(false);
+            break;
     }
 
     _mode = mode;
@@ -208,7 +232,7 @@ const(char)[] wifi_hw_sta_status_message(ubyte port)
 
 bool wifi_hw_sta_connect(ubyte port)
 {
-    if (!_open || _mac_state != MacState.ready || _mode != WifiMode.sta || _scanning || _sta_state != StaState.idle || _sta_ssid_len == 0)
+    if (!_open || _mac_state != MacState.ready || !mode_has_sta(_mode) || _scanning || _sta_state != StaState.idle || _sta_ssid_len == 0)
         return false;
 
     if (!_supp.pmk_ready)
@@ -232,7 +256,46 @@ bool wifi_hw_sta_disconnect(ubyte port)
 }
 
 bool wifi_hw_ap_configure(ubyte port, ref const WifiApConfig cfg)
-    => false;
+{
+    static if (native_ap)
+    {
+        import urt.driver.wpa.beacon : build_beacon_head, build_beacon_tail;
+
+        if (!_open || !mode_has_ap(_mode) || _mac_state != MacState.ready || _ap_state != ApState.idle ||
+            cfg.auth != WifiAuth.open || cfg.max_clients > wifi_max_ap_clients || !cfg.ssid.length || cfg.ssid.length > 32)
+            return false;
+        ubyte channel = cfg.channel ? cfg.channel : _channel;
+        ubyte clients = cfg.max_clients;
+        static if (wifi_supports_apsta)
+            if (_mode == WifiMode.apsta)
+            {
+                if (_sta_state != StaState.connected || channel != _channel)
+                    return false;
+                if (clients == wifi_max_ap_clients)
+                    --clients;
+            }
+        if (!channel || channel > 13)
+            return false;
+        ubyte[6] mac = void;
+        wifi_get_mac_address(cast(char*)mac.ptr, bk_role_ap);
+        _ap_tim_offset = cast(ushort)build_beacon_head(_ap_beacon[], mac, cfg.hidden ? null : cfg.ssid, channel, false);
+        static immutable ubyte[6] tim = [5, 4, 0, 2, 0, 0];
+        _ap_beacon[_ap_tim_offset .. _ap_tim_offset + tim.length] = tim[];
+        auto tail = _ap_beacon[_ap_tim_offset + tim.length .. $];
+        _ap_beacon_length = cast(ushort)(_ap_tim_offset + tim.length + build_beacon_tail(tail, false));
+        _ap_hidden_ssid_length = cfg.hidden ? cast(ubyte)cfg.ssid.length : 0;
+        _ap_hidden_ssid[0 .. _ap_hidden_ssid_length] = cfg.ssid[0 .. _ap_hidden_ssid_length];
+        if (urt_rw_ap_add_interface(mac.ptr) != 0)
+            return false;
+        _ap_clients = clients;
+        _ap_channel = channel;
+        _ap_state = ApState.adding;
+        arm_ap_deadline();
+        return true;
+    }
+    else
+        return false;
+}
 
 bool wifi_hw_ap_set_max_clients(ubyte port, ubyte max_clients)
     => false;
@@ -242,6 +305,9 @@ size_t wifi_hw_ap_get_clients(ubyte port, WifiStaInfo[] buf)
 
 bool wifi_hw_scan_start(ubyte port, ref const WifiScanConfig cfg)
 {
+    static if (native_ap)
+        if (mode_has_ap(_mode))
+            return false;
     bool has_bssid;
     foreach (b; cfg.bssid)
         has_bssid |= b != 0;
@@ -303,10 +369,22 @@ size_t wifi_hw_scan_get_results(ubyte port, WifiScanResult[] buf)
 
 bool wifi_hw_tx(ubyte port, WifiVif vif, const(ubyte)[] data)
 {
-    if (!_open || _mac_state != MacState.ready || vif != WifiVif.sta || _sta_state != StaState.connected || data.length < 14 || data.length > max_frame)
+    if (!_open || _mac_state != MacState.ready || data.length < 14 || data.length > max_frame)
         return false;
 
-    return urt_rw_transfer(_sta_vif, cast(ubyte*)data.ptr, cast(uint)data.length) == 0;
+    ubyte index;
+    if (vif == WifiVif.sta && _sta_state == StaState.connected)
+        index = _sta_vif;
+    else static if (native_ap)
+    {
+        if (vif != WifiVif.ap || _ap_state != ApState.running)
+            return false;
+        index = _ap_vif;
+    }
+    else
+        return false;
+
+    return urt_rw_transfer(index, cast(ubyte*)data.ptr, cast(uint)data.length) == 0;
 }
 
 void wifi_hw_set_rx_callback(ubyte port, WifiRxCallback cb)
@@ -336,9 +414,9 @@ uint wifi_hw_take_raw_rx_drops(ubyte port)
 
 bool wifi_hw_get_mac(ubyte port, WifiVif vif, ref ubyte[6] mac)
 {
-    if (!_open || vif != WifiVif.sta)
+    if (!_open || (vif != WifiVif.sta && (!native_ap || vif != WifiVif.ap)))
         return false;
-    wifi_get_mac_address(cast(char*)mac.ptr, bk_role_sta);
+    wifi_get_mac_address(cast(char*)mac.ptr, vif == WifiVif.ap ? bk_role_ap : bk_role_sta);
     return true;
 }
 
@@ -347,6 +425,12 @@ ubyte wifi_hw_get_channel(ubyte port)
 
 bool wifi_hw_set_channel(ubyte port, ubyte primary)
 {
+    static if (native_ap)
+        if (_ap_state != ApState.idle)
+            return primary == _ap_channel;
+    static if (wifi_supports_apsta)
+        if (_mode == WifiMode.apsta && _sta_state == StaState.connected)
+            return primary == _channel;
     if (!_open || primary == 0 || primary > 14)
         return false;
     if (bk_wlan_set_channel(primary) != 0)
@@ -411,6 +495,15 @@ bool wifi_hw_service(ubyte port, size_t budget)
     if (_mac_state == MacState.reset_pending)
         mac_reset();
     MonoTime now = getTime();
+    static if (native_ap)
+        if (_ap_deadline && now >= _ap_deadline)
+        {
+            int status = _ap_state == ApState.running ? urt_rw_ap_poll(_ap_vif) : -1;
+            if (status < 0)
+                firmware_timeout();
+            else
+                _ap_deadline = status ? now + 1.seconds : MonoTime.init;
+        }
     if (_deadline && now >= _deadline)
     {
         if (_mac_state == MacState.retry)
@@ -502,7 +595,89 @@ bool wifi_hw_service(ubyte port, size_t budget)
 
 private:
 enum ubyte bk_role_null = 0;
+enum ubyte bk_role_ap = 1;
 enum ubyte bk_role_sta = 2;
+
+static if (native_ap)
+{
+    enum ApState : ubyte { idle, adding, starting, running }
+
+    __gshared ApState _ap_state;
+    __gshared ubyte _ap_vif, _ap_channel;
+    __gshared ushort _ap_beacon_length, _ap_tim_offset;
+    __gshared ubyte _ap_clients;
+    __gshared MonoTime _ap_deadline;
+    __gshared char[32] _ap_hidden_ssid;
+    __gshared ubyte _ap_hidden_ssid_length;
+    align(4) __gshared ubyte[128] _ap_beacon;
+
+    extern(C) int urt_rw_ap_add_interface(const(ubyte)* mac);
+    extern(C) int urt_rw_ap_probe_reply(ubyte vif, const(ubyte)* beacon, ushort length, ushort tim_offset, const(ubyte)* station, const(char)* hidden_ssid, ubyte hidden_length);
+    extern(C) int urt_rw_ap_manage(ubyte vif, const(ubyte)* frame, ushort length);
+    extern(C) int urt_rw_ap_poll(ubyte vif);
+    extern(C) void urt_rw_ap_note_rx(const(ubyte)* station);
+    extern(C) bool urt_rw_ap_station_message(ubyte vif, const(KeMsg)* message);
+    extern(C) int __real_ke_mgmt_packet_tx(ubyte* frame, int length, int vif);
+
+    extern(C) uint urt_rw_ap_seconds()
+        => cast(uint)(getTime().ticks / mtime_freq_hz);
+
+    extern(C) int __wrap_ke_mgmt_packet_tx(ubyte* frame, int length, int vif)
+    {
+        if (_ap_state != ApState.running || vif != _ap_vif || length < 24)
+            return __real_ke_mgmt_packet_tx(frame, length, vif);
+        if ((frame[0] & 0xfc) != 0x40)
+        {
+            if (!_ap_clients)
+                return 0;
+            if (!_ap_deadline)
+                arm_ap_deadline(1.seconds);
+            return urt_rw_ap_manage(cast(ubyte)vif, frame, cast(ushort)length);
+        }
+
+        import urt.driver.wpa.beacon : matches_ap_probe;
+        const(char)[] ssid = cast(const(char)[])_ap_beacon[38 .. 38 + _ap_beacon[37]];
+        if (_ap_hidden_ssid_length)
+            ssid = _ap_hidden_ssid[0 .. _ap_hidden_ssid_length];
+        if (!matches_ap_probe(frame[0 .. length], ssid, _ap_hidden_ssid_length != 0))
+            return 0;
+        return urt_rw_ap_probe_reply(_ap_vif, _ap_beacon.ptr, _ap_beacon_length, _ap_tim_offset, frame + 10, _ap_hidden_ssid.ptr, _ap_hidden_ssid_length);
+    }
+    enum ApRejectReason : uint { full, add_pending, sdk_rejected }
+
+    extern(C) void urt_rw_ap_warn(ApRejectReason reason, uint detail)
+    {
+        // An unassociated client can keep retrying without a delay.
+        static __gshared MonoTime[ApRejectReason.max + 1] next_warning;
+        auto now = getTime();
+        if (now < next_warning[reason])
+            return;
+        next_warning[reason] = now + 5.seconds;
+
+        final switch (reason)
+        {
+            case ApRejectReason.full:
+                writeWarning("BK7231 AP association refused. Disconnect an AP client. Slot limit=", detail);
+                break;
+            case ApRejectReason.add_pending:
+                writeWarning("BK7231 AP association deferred while another client joins. Retry shortly.");
+                break;
+            case ApRejectReason.sdk_rejected:
+                writeWarning("BK7231 AP association refused by the SDK. Check radio logs. Status=", detail);
+                break;
+        }
+    }
+
+    extern(C) ubyte urt_rw_ap_peer_capacity();
+    extern(C) int urt_rw_ap_start(ubyte vif, ubyte channel, ubyte* beacon, ushort length, ushort tim_offset, ubyte max_clients);
+    extern(C) int urt_rw_ap_start_status(const(KeMsg)* message, ubyte* vif);
+}
+
+bool mode_has_sta(WifiMode mode) pure
+    => mode == WifiMode.sta || (wifi_supports_apsta && mode == WifiMode.apsta);
+
+bool mode_has_ap(WifiMode mode) pure
+    => mode == WifiMode.ap || (wifi_supports_apsta && mode == WifiMode.apsta);
 
 enum uint max_frame = 1600;
 enum uint max_raw_frame = 2346;
@@ -806,7 +981,12 @@ void ethernet_input(uint iface, Page* pages)
         free_pages(pages);
     }
 
-    if (!frame_page || frame_page.length < 14 || frame_page.length > max_frame || _mac_state != MacState.ready || _sta_state < StaState.keying || iface != _sta_vif)
+    static if (native_ap)
+        immutable bool ap = _ap_state == ApState.running && iface == _ap_vif;
+    else
+        enum bool ap = false;
+    immutable bool sta = _sta_state >= StaState.keying && iface == _sta_vif;
+    if (!frame_page || frame_page.length < 14 || frame_page.length > max_frame || _mac_state != MacState.ready || (!ap && !sta))
     {
         if (frame_page)
             page_free(frame_page);
@@ -816,12 +996,15 @@ void ethernet_input(uint iface, Page* pages)
 
     const(ubyte)[] frame = cast(const(ubyte)[])frame_page.data;
     _rssi = urt_rw_get_rssi();
-    if (frame[12] == 0x88 && frame[13] == 0x8E)
+    static if (native_ap)
+        if (ap)
+            urt_rw_ap_note_rx(frame.ptr + 6);
+    if (sta && frame[12] == 0x88 && frame[13] == 0x8E)
         _supp.receive_eapol(frame[14 .. $]);
-    else if (_sta_state == StaState.connected && _rx_cb)
+    else if (_rx_cb && (ap || _sta_state == StaState.connected))
     {
         Wifi w = Wifi(0);
-        _rx_cb(w, WifiVif.sta, frame);
+        _rx_cb(w, ap ? WifiVif.ap : WifiVif.sta, frame);
     }
     else
         ++_rx_drops;
@@ -960,13 +1143,35 @@ WifiAuth scan_auth(int security)
     => cast(uint)security < scan_auths.length ? scan_auths[security] : WifiAuth.wpa_wpa2_psk;
 
 public MonoTime wifi_hw_service_deadline(ubyte port)
-    => _open ? _deadline : MonoTime.init;
+{
+    if (!_open)
+        return MonoTime.init;
+    static if (native_ap)
+        if (_ap_deadline && (!_deadline || _ap_deadline < _deadline))
+            return _ap_deadline;
+    return _deadline;
+}
 
 void arm_deadline(Duration timeout)
 {
     _deadline = getTime() + timeout;
     if (_ready_cb)
         _ready_cb();
+}
+
+static if (native_ap)
+{
+    void arm_ap_deadline(Duration timeout = 2.seconds)
+    {
+        _ap_deadline = getTime() + timeout;
+        if (_ready_cb)
+            _ready_cb();
+    }
+
+    void clear_ap_deadline()
+    {
+        _ap_deadline = MonoTime.init;
+    }
 }
 
 void mac_submit_step()
@@ -1010,6 +1215,15 @@ void mac_reset()
     if (_sta_state >= StaState.idle)
         push_event(WifiEventRecord(WifiEvent.sta_stopped));
     _sta_state = StaState.offline;
+    static if (native_ap)
+    {
+        _ap_deadline = MonoTime.init;
+        if (_ap_state != ApState.idle)
+        {
+            _ap_state = ApState.idle;
+            push_event(WifiEventRecord(WifiEvent.ap_stopped));
+        }
+    }
     _deadline = MonoTime.init;
     if (_open)
         arm_deadline(1.seconds);
@@ -1199,7 +1413,7 @@ bool mac_confirmation(OwRwMsg kind)
         if (++_mac_state == MacState.ready)
         {
             _deadline = MonoTime.init;
-            if (_mode == WifiMode.sta && !sta_vif_up())
+            if (mode_has_sta(_mode) && !sta_vif_up())
                 sta_start_failed();
         }
         else
@@ -1217,12 +1431,48 @@ extern(C) void urt_wifi_message(KeMsg* m)
         return;
     if (_mac_state != MacState.ready)
         return;
+    static if (native_ap)
+    {
+        if (_ap_state == ApState.running && _ap_clients && urt_rw_ap_station_message(_ap_vif, m))
+            return;
+        if (_ap_state == ApState.starting)
+        {
+            ubyte vif;
+            int status = urt_rw_ap_start_status(m, &vif);
+            if (status >= 0)
+            {
+                if (status == 0 && vif == _ap_vif)
+                {
+                    _ap_state = ApState.running;
+                    _channel = _ap_channel;
+                    clear_ap_deadline();
+                    push_event(WifiEventRecord(WifiEvent.ap_started));
+                }
+                else
+                    request_mac_reset();
+                return;
+            }
+        }
+    }
     final switch (kind)
     {
         case OwRwMsg.add_if_cfm:
         {
             ubyte status, idx;
             urt_rw_add_if_cfm(m, &status, &idx);
+            static if (native_ap)
+                if (_ap_state == ApState.adding)
+                {
+                    if (status != 0 || urt_rw_ap_start(idx, _ap_channel, _ap_beacon.ptr, _ap_beacon_length, _ap_tim_offset, _ap_clients) != 0)
+                        request_mac_reset();
+                    else
+                    {
+                        _ap_vif = idx;
+                        _ap_state = ApState.starting;
+                        arm_ap_deadline();
+                    }
+                    break;
+                }
             if (_sta_state == StaState.starting)
             {
                 _deadline = MonoTime.init;
@@ -1230,7 +1480,7 @@ extern(C) void urt_wifi_message(KeMsg* m)
                 {
                     _sta_vif = idx;
                     _sta_state = StaState.idle;
-                    if (_mode == WifiMode.sta)
+                    if (mode_has_sta(_mode))
                         push_event(WifiEventRecord(WifiEvent.sta_started));
                 }
                 else
@@ -1380,7 +1630,7 @@ uint take_drop_count(ref uint count)
 }
 
 bool needs_service_wake()
-    => _mac_state == MacState.reset_pending || _deadline || _rx_pending || _raw_rx_head || !_events.empty || _sta_state == StaState.deriving;
+    => _mac_state == MacState.reset_pending || wifi_hw_service_deadline(0) || _rx_pending || _raw_rx_head || !_events.empty || _sta_state == StaState.deriving;
 
 extern(C) int ethernetif_init(void* netif)
     => 0;

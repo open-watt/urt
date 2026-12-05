@@ -606,7 +606,7 @@ ifneq ($(filter bk7231n bk7231t,$(PLATFORM)),)
     DFLAGS := $(DFLAGS) -L--wrap=bmsg_ioctl_sender -L--wrap=bmsg_is_empty
     DFLAGS := $(DFLAGS) -L--wrap=bmsg_null_sender -L--wrap=bmsg_rx_sender
     DFLAGS := $(DFLAGS) -L--wrap=printf -L--wrap=rwm_upload_data
-    DFLAGS := $(DFLAGS) -L--wrap=txu_cntrl_push
+    DFLAGS := $(DFLAGS) -L--wrap=txl_cntrl_push
     DFLAGS := $(DFLAGS) -L--wrap=sta_mgmt_add_key -L--wrap=vif_mgmt_add_key
 endif
 

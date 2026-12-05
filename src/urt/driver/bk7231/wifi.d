@@ -24,8 +24,19 @@ enum bool wifi_supports_apsta = native_ap && wifi_max_ap_clients > 1;
 enum bool wifi_ap_follows_sta_channel = wifi_supports_apsta;
 enum remote_station_capacity = 1;
 
-version (BekenNativeAP) enum native_ap = true;
+version (BK7231N) enum native_ap = true;
 else enum native_ap = false;
+
+void wifi_hw_sta_init()
+{
+    _sta_ops = &sta_ops;
+}
+
+void wifi_hw_ap_init()
+{
+    static if (native_ap)
+        _ap_ops = &ap_ops;
+}
 
 void wifi_hw_set_ready_callback(WifiReadyCallback cb)
 {
@@ -127,16 +138,11 @@ bool wifi_hw_set_mode(ubyte port, WifiMode mode)
     }
 
     static if (wifi_supports_apsta)
-        if (mode == WifiMode.apsta)
+        if (mode == WifiMode.apsta && _mode == WifiMode.sta)
         {
-            if (urt_rw_ap_peer_capacity() != wifi_max_ap_clients)
-                return false;
             // STA owns the channel. Adding the AP must preserve its live link.
-            if (_mode == WifiMode.sta)
-            {
-                _mode = mode;
-                return true;
-            }
+            _mode = mode;
+            return true;
         }
 
     ++_service_epoch;
@@ -152,9 +158,8 @@ bool wifi_hw_set_mode(ubyte port, WifiMode mode)
             push_event(WifiEventRecord(WifiEvent.sta_stopped));
         _sta_state = StaState.offline;
     }
-    static if (native_ap)
-        if (mode_has_ap(_mode) && _ap_state != ApState.idle)
-            request_mac_reset();
+    if (_ap_ops && _ap_ops.channel())
+        request_mac_reset();
     _mode = WifiMode.none;
     if (_mac_state == MacState.reset_pending)
         return false;
@@ -173,7 +178,7 @@ bool wifi_hw_set_mode(ubyte port, WifiMode mode)
 
         case WifiMode.sta:
         case WifiMode.apsta:
-            if (!sta_vif_up())
+            if (!_sta_ops || !_sta_ops.vif_up())
                 return false;
             if (_sta_state >= StaState.idle)
                 push_event(WifiEventRecord(WifiEvent.sta_started));
@@ -269,7 +274,7 @@ bool wifi_hw_ap_configure(ubyte port, ref const WifiApConfig cfg)
         static if (wifi_supports_apsta)
             if (_mode == WifiMode.apsta)
             {
-                if (_sta_state != StaState.connected || channel != _channel)
+                if (_sta_state != StaState.connected || channel != _channel || urt_rw_ap_peer_capacity() != wifi_max_ap_clients)
                     return false;
                 if (clients == wifi_max_ap_clients)
                     --clients;
@@ -305,9 +310,8 @@ size_t wifi_hw_ap_get_clients(ubyte port, WifiStaInfo[] buf)
 
 bool wifi_hw_scan_start(ubyte port, ref const WifiScanConfig cfg)
 {
-    static if (native_ap)
-        if (mode_has_ap(_mode))
-            return false;
+    if (mode_has_ap(_mode))
+        return false;
     bool has_bssid;
     foreach (b; cfg.bssid)
         has_bssid |= b != 0;
@@ -372,18 +376,13 @@ bool wifi_hw_tx(ubyte port, WifiVif vif, const(ubyte)[] data)
     if (!_open || _mac_state != MacState.ready || data.length < 14 || data.length > max_frame)
         return false;
 
-    ubyte index;
+    ubyte index = no_vif;
     if (vif == WifiVif.sta && _sta_state == StaState.connected)
         index = _sta_vif;
-    else static if (native_ap)
-    {
-        if (vif != WifiVif.ap || _ap_state != ApState.running)
-            return false;
-        index = _ap_vif;
-    }
-    else
+    else if (vif == WifiVif.ap && _ap_ops)
+        index = _ap_ops.vif();
+    if (index == no_vif)
         return false;
-
     return urt_rw_transfer(index, cast(ubyte*)data.ptr, cast(uint)data.length) == 0;
 }
 
@@ -425,9 +424,9 @@ ubyte wifi_hw_get_channel(ubyte port)
 
 bool wifi_hw_set_channel(ubyte port, ubyte primary)
 {
-    static if (native_ap)
-        if (_ap_state != ApState.idle)
-            return primary == _ap_channel;
+    if (_ap_ops)
+        if (ubyte ap_channel = _ap_ops.channel())
+            return primary == ap_channel;
     static if (wifi_supports_apsta)
         if (_mode == WifiMode.apsta && _sta_state == StaState.connected)
             return primary == _channel;
@@ -495,15 +494,8 @@ bool wifi_hw_service(ubyte port, size_t budget)
     if (_mac_state == MacState.reset_pending)
         mac_reset();
     MonoTime now = getTime();
-    static if (native_ap)
-        if (_ap_deadline && now >= _ap_deadline)
-        {
-            int status = _ap_state == ApState.running ? urt_rw_ap_poll(_ap_vif) : -1;
-            if (status < 0)
-                firmware_timeout();
-            else
-                _ap_deadline = status ? now + 1.seconds : MonoTime.init;
-        }
+    if (_ap_ops)
+        _ap_ops.service(now);
     if (_deadline && now >= _deadline)
     {
         if (_mac_state == MacState.retry)
@@ -527,7 +519,7 @@ bool wifi_hw_service(ubyte port, size_t budget)
         return _open && needs_service_wake();
 
     if (_sta_state == StaState.deriving)
-        sta_derive_slice();
+        _sta_ops.derive();
 
     while (served < budget)
     {
@@ -581,7 +573,7 @@ bool wifi_hw_service(ubyte port, size_t budget)
             if (event.event == WifiEvent.sta_disconnected)
             {
                 disconnect_info.reason = event.reason;
-                disconnect_info.message = sta_status_message(event.status);
+                disconnect_info.message = _sta_ops.status_message(event.status);
                 data = &disconnect_info;
             }
             _event_cb(wifi, event.event, data);
@@ -619,10 +611,15 @@ static if (native_ap)
     extern(C) bool urt_rw_ap_station_message(ubyte vif, const(KeMsg)* message);
     extern(C) int __real_ke_mgmt_packet_tx(ubyte* frame, int length, int vif);
 
+    extern(C) int __wrap_ke_mgmt_packet_tx(ubyte* frame, int length, int vif)
+        => _ap_ops ? _ap_ops.mgmt_tx(frame, length, vif) : __real_ke_mgmt_packet_tx(frame, length, vif);
+
+    immutable ApOps ap_ops = ApOps(&ap_message, &ap_reset, &ap_service, &ap_deadline, &ap_running_vif, &ap_channel, &ap_note_rx, &ap_mgmt_tx);
+
     extern(C) uint urt_rw_ap_seconds()
         => cast(uint)(getTime().ticks / mtime_freq_hz);
 
-    extern(C) int __wrap_ke_mgmt_packet_tx(ubyte* frame, int length, int vif)
+    int ap_mgmt_tx(ubyte* frame, int length, int vif)
     {
         if (_ap_state != ApState.running || vif != _ap_vif || length < 24)
             return __real_ke_mgmt_packet_tx(frame, length, vif);
@@ -671,7 +668,111 @@ static if (native_ap)
     extern(C) ubyte urt_rw_ap_peer_capacity();
     extern(C) int urt_rw_ap_start(ubyte vif, ubyte channel, ubyte* beacon, ushort length, ushort tim_offset, ubyte max_clients);
     extern(C) int urt_rw_ap_start_status(const(KeMsg)* message, ubyte* vif);
+
+    bool ap_message(KeMsg* m, OwRwMsg kind)
+    {
+        if (_ap_state == ApState.running && _ap_clients && urt_rw_ap_station_message(_ap_vif, m))
+            return true;
+        if (_ap_state == ApState.starting)
+        {
+            ubyte vif;
+            int status = urt_rw_ap_start_status(m, &vif);
+            if (status >= 0)
+            {
+                if (status == 0 && vif == _ap_vif)
+                {
+                    _ap_state = ApState.running;
+                    _channel = _ap_channel;
+                    _ap_deadline = MonoTime.init;
+                    push_event(WifiEventRecord(WifiEvent.ap_started));
+                }
+                else
+                    request_mac_reset();
+                return true;
+            }
+        }
+        if (kind != OwRwMsg.add_if_cfm || _ap_state != ApState.adding)
+            return false;
+        ubyte status, idx;
+        urt_rw_add_if_cfm(m, &status, &idx);
+        if (status != 0 || urt_rw_ap_start(idx, _ap_channel, _ap_beacon.ptr, _ap_beacon_length, _ap_tim_offset, _ap_clients) != 0)
+            request_mac_reset();
+        else
+        {
+            _ap_vif = idx;
+            _ap_state = ApState.starting;
+            arm_ap_deadline();
+        }
+        return true;
+    }
+
+    void ap_reset()
+    {
+        _ap_deadline = MonoTime.init;
+        if (_ap_state != ApState.idle)
+        {
+            _ap_state = ApState.idle;
+            push_event(WifiEventRecord(WifiEvent.ap_stopped));
+        }
+    }
+
+    void ap_service(MonoTime now)
+    {
+        if (!_ap_deadline || now < _ap_deadline)
+            return;
+        int status = _ap_state == ApState.running ? urt_rw_ap_poll(_ap_vif) : -1;
+        if (status < 0)
+            firmware_timeout();
+        else
+            _ap_deadline = status ? now + 1.seconds : MonoTime.init;
+    }
+
+    MonoTime ap_deadline()
+        => _ap_deadline;
+
+    ubyte ap_running_vif()
+        => _ap_state == ApState.running ? _ap_vif : no_vif;
+
+    ubyte ap_channel()
+        => _ap_state != ApState.idle ? _ap_channel : 0;
+
+    void ap_note_rx(const(ubyte)* station)
+    {
+        urt_rw_ap_note_rx(station);
+    }
+
+    void arm_ap_deadline(Duration timeout = 2.seconds)
+    {
+        _ap_deadline = getTime() + timeout;
+        if (_ready_cb)
+            _ready_cb();
+    }
 }
+
+struct StaOps
+{
+    void function(KeMsg* m, OwRwMsg kind) nothrow @nogc message;
+    void function() nothrow @nogc stop;
+    void function() nothrow @nogc derive;
+    void function(const(ubyte)[] eapol) nothrow @nogc eapol;
+    bool function() nothrow @nogc vif_up;
+    void function() nothrow @nogc start_failed;
+    const(char)[] function(StaStatus status) nothrow @nogc status_message;
+}
+
+struct ApOps
+{
+    bool function(KeMsg* m, OwRwMsg kind) nothrow @nogc message;
+    void function() nothrow @nogc reset;
+    void function(MonoTime now) nothrow @nogc service;
+    MonoTime function() nothrow @nogc deadline;
+    ubyte function() nothrow @nogc vif;
+    ubyte function() nothrow @nogc channel;
+    void function(const(ubyte)* station) nothrow @nogc note_rx;
+    int function(ubyte* frame, int length, int vif) nothrow @nogc mgmt_tx;
+}
+
+immutable StaOps sta_ops = StaOps(&sta_message, &sta_stop, &sta_derive_slice, &sta_receive_eapol, &sta_vif_up, &sta_start_failed, &sta_status_message);
 
 bool mode_has_sta(WifiMode mode) pure
     => mode == WifiMode.sta || (wifi_supports_apsta && mode == WifiMode.apsta);
@@ -876,19 +977,13 @@ __gshared
     bool _scanning;
     ubyte _channel;
 
-    WpaStaSupplicant _supp;
+    const(StaOps)* _sta_ops;
+    const(ApOps)* _ap_ops;
+
     StaState _sta_state;
     StaStatus _sta_status;
     byte _rssi;
     ubyte _sta_vif;
-    ubyte _sta_ap_idx;
-    ubyte _key_pending;
-
-    ubyte[32] _sta_ssid_buf;
-    ubyte _sta_ssid_len;
-    ubyte[64] _sta_pass_buf;
-    ubyte _sta_pass_len;
-    ubyte[6] _sta_bssid;
 
     EventQueue _events;
     uint _event_drops;
@@ -907,6 +1002,18 @@ __gshared
     Page* _raw_rx_free;
     uint _raw_rx_epoch;
     uint _raw_rx_drops;
+}
+
+__gshared
+{
+    WpaStaSupplicant _supp;
+    ubyte _sta_ap_idx;
+    ubyte _key_pending;
+    ubyte[32] _sta_ssid_buf;
+    ubyte _sta_ssid_len;
+    ubyte[64] _sta_pass_buf;
+    ubyte _sta_pass_len;
+    ubyte[6] _sta_bssid;
 }
 
 extern(C) nothrow @nogc
@@ -981,10 +1088,7 @@ void ethernet_input(uint iface, Page* pages)
         free_pages(pages);
     }
 
-    static if (native_ap)
-        immutable bool ap = _ap_state == ApState.running && iface == _ap_vif;
-    else
-        enum bool ap = false;
+    immutable bool ap = _ap_ops && iface == _ap_ops.vif();
     immutable bool sta = _sta_state >= StaState.keying && iface == _sta_vif;
     if (!frame_page || frame_page.length < 14 || frame_page.length > max_frame || _mac_state != MacState.ready || (!ap && !sta))
     {
@@ -996,11 +1100,10 @@ void ethernet_input(uint iface, Page* pages)
 
     const(ubyte)[] frame = cast(const(ubyte)[])frame_page.data;
     _rssi = urt_rw_get_rssi();
-    static if (native_ap)
-        if (ap)
-            urt_rw_ap_note_rx(frame.ptr + 6);
+    if (ap)
+        _ap_ops.note_rx(frame.ptr + 6);
     if (sta && frame[12] == 0x88 && frame[13] == 0x8E)
-        _supp.receive_eapol(frame[14 .. $]);
+        _sta_ops.eapol(frame[14 .. $]);
     else if (_rx_cb && (ap || _sta_state == StaState.connected))
     {
         Wifi w = Wifi(0);
@@ -1146,9 +1249,12 @@ public MonoTime wifi_hw_service_deadline(ubyte port)
 {
     if (!_open)
         return MonoTime.init;
-    static if (native_ap)
-        if (_ap_deadline && (!_deadline || _ap_deadline < _deadline))
-            return _ap_deadline;
+    if (_ap_ops)
+    {
+        MonoTime ap = _ap_ops.deadline();
+        if (ap && (!_deadline || ap < _deadline))
+            return ap;
+    }
     return _deadline;
 }
 
@@ -1157,21 +1263,6 @@ void arm_deadline(Duration timeout)
     _deadline = getTime() + timeout;
     if (_ready_cb)
         _ready_cb();
-}
-
-static if (native_ap)
-{
-    void arm_ap_deadline(Duration timeout = 2.seconds)
-    {
-        _ap_deadline = getTime() + timeout;
-        if (_ready_cb)
-            _ready_cb();
-    }
-
-    void clear_ap_deadline()
-    {
-        _ap_deadline = MonoTime.init;
-    }
 }
 
 void mac_submit_step()
@@ -1207,23 +1298,16 @@ void mac_reset()
     _mac_state = _open ? MacState.retry : MacState.stopped;
     _sta_vif = no_vif;
     _scanning = false;
-    _key_pending = 0;
     _rx_pending = 0;
     _rx_tail = 0;
-    _supp.disconnected(reason_deauth_leaving);
+    if (_sta_ops)
+        _sta_ops.stop();
     _rssi = 0;
     if (_sta_state >= StaState.idle)
         push_event(WifiEventRecord(WifiEvent.sta_stopped));
     _sta_state = StaState.offline;
-    static if (native_ap)
-    {
-        _ap_deadline = MonoTime.init;
-        if (_ap_state != ApState.idle)
-        {
-            _ap_state = ApState.idle;
-            push_event(WifiEventRecord(WifiEvent.ap_stopped));
-        }
-    }
+    if (_ap_ops)
+        _ap_ops.reset();
     _deadline = MonoTime.init;
     if (_open)
         arm_deadline(1.seconds);
@@ -1244,10 +1328,21 @@ void stop_sta()
 {
     if (_sta_state != StaState.offline)
         request_mac_reset();
-    _supp.disconnected(reason_deauth_leaving);
+    if (_sta_ops)
+        _sta_ops.stop();
     _sta_state = _sta_state >= StaState.idle ? StaState.idle : StaState.offline;
     _rssi = 0;
+}
+
+void sta_stop()
+{
+    _supp.disconnected(reason_deauth_leaving);
     _key_pending = 0;
+}
+
+void sta_receive_eapol(const(ubyte)[] eapol)
+{
+    _supp.receive_eapol(eapol);
 }
 
 bool sta_vif_up()
@@ -1413,8 +1508,8 @@ bool mac_confirmation(OwRwMsg kind)
         if (++_mac_state == MacState.ready)
         {
             _deadline = MonoTime.init;
-            if (mode_has_sta(_mode) && !sta_vif_up())
-                sta_start_failed();
+            if (mode_has_sta(_mode) && !_sta_ops.vif_up())
+                _sta_ops.start_failed();
         }
         else
             mac_submit_step();
@@ -1431,74 +1526,51 @@ extern(C) void urt_wifi_message(KeMsg* m)
         return;
     if (_mac_state != MacState.ready)
         return;
-    static if (native_ap)
+    if (_ap_ops && _ap_ops.message(m, kind))
+        return;
+    if (kind == OwRwMsg.scanu_start_cfm && _scanning)
     {
-        if (_ap_state == ApState.running && _ap_clients && urt_rw_ap_station_message(_ap_vif, m))
-            return;
-        if (_ap_state == ApState.starting)
+        ubyte status, vif;
+        urt_rw_scanu_start_cfm(m, &status, &vif);
+        if (vif == no_vif)
         {
-            ubyte vif;
-            int status = urt_rw_ap_start_status(m, &vif);
-            if (status >= 0)
-            {
-                if (status == 0 && vif == _ap_vif)
-                {
-                    _ap_state = ApState.running;
-                    _channel = _ap_channel;
-                    clear_ap_deadline();
-                    push_event(WifiEventRecord(WifiEvent.ap_started));
-                }
-                else
-                    request_mac_reset();
-                return;
-            }
+            _deadline = MonoTime.init;
+            _scanning = false;
+            push_event(WifiEventRecord(WifiEvent.scan_done));
+            return;
         }
     }
-    final switch (kind)
+    if (_sta_ops)
+        _sta_ops.message(m, kind);
+}
+
+void sta_message(KeMsg* m, OwRwMsg kind)
+{
+    switch (kind)
     {
         case OwRwMsg.add_if_cfm:
         {
+            if (_sta_state != StaState.starting)
+                break;
             ubyte status, idx;
             urt_rw_add_if_cfm(m, &status, &idx);
-            static if (native_ap)
-                if (_ap_state == ApState.adding)
-                {
-                    if (status != 0 || urt_rw_ap_start(idx, _ap_channel, _ap_beacon.ptr, _ap_beacon_length, _ap_tim_offset, _ap_clients) != 0)
-                        request_mac_reset();
-                    else
-                    {
-                        _ap_vif = idx;
-                        _ap_state = ApState.starting;
-                        arm_ap_deadline();
-                    }
-                    break;
-                }
-            if (_sta_state == StaState.starting)
+            _deadline = MonoTime.init;
+            if (status == 0)
             {
-                _deadline = MonoTime.init;
-                if (status == 0)
-                {
-                    _sta_vif = idx;
-                    _sta_state = StaState.idle;
-                    if (mode_has_sta(_mode))
-                        push_event(WifiEventRecord(WifiEvent.sta_started));
-                }
-                else
-                    sta_start_failed();
+                _sta_vif = idx;
+                _sta_state = StaState.idle;
+                if (mode_has_sta(_mode))
+                    push_event(WifiEventRecord(WifiEvent.sta_started));
             }
+            else
+                sta_start_failed();
             break;
         }
         case OwRwMsg.scanu_start_cfm:
         {
             ubyte status, vif;
             urt_rw_scanu_start_cfm(m, &status, &vif);
-            if (_scanning && vif == no_vif)
-            {
-                _deadline = MonoTime.init;
-                _scanning = false;
-                push_event(WifiEventRecord(WifiEvent.scan_done));
-            }
-            else if (_sta_state == StaState.scanning && vif == _sta_vif)
+            if (_sta_state == StaState.scanning && vif == _sta_vif)
             {
                 if (status == 0)
                     sta_join();
@@ -1604,11 +1676,7 @@ extern(C) void urt_wifi_message(KeMsg* m)
             if (_sta_state == StaState.control_port)
                 sta_connected();
             break;
-        case OwRwMsg.other:
-        case OwRwMsg.reset_cfm:
-        case OwRwMsg.config_cfm:
-        case OwRwMsg.channel_config_cfm:
-        case OwRwMsg.start_cfm:
+        default:
             break;
     }
 }

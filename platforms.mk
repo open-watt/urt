@@ -598,7 +598,7 @@ endif
 ifneq ($(filter bk7231n bk7231t,$(PLATFORM)),)
     DFLAGS := $(DFLAGS) -d-version=Beken -d-version=CRuntime_Picolibc
     ifeq ($(PLATFORM),bk7231n)
-        DFLAGS := $(DFLAGS) -d-version=BK7231N
+        DFLAGS := $(DFLAGS) -d-version=BK7231N -L--wrap=ke_mgmt_packet_tx
     else
         DFLAGS := $(DFLAGS) -d-version=BK7231T
     endif

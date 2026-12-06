@@ -1,0 +1,134 @@
+module urt.driver.ipq6010.irq;
+
+import core.volatile : volatileLoad, volatileStore;
+
+nothrow @nogc:
+
+enum bool has_per_irq_control = true;
+enum bool has_irq_priority = true;
+enum bool has_wait_for_interrupt = true;
+enum bool has_global_irq_state = true;
+enum bool has_smp = false;
+enum uint irq_max = 512;
+
+// ipq6018.dtsi lists the EL1 virtual and EL2 physical timers on PPIs 4 and 1.
+uint timer_irq_line(bool at_el2) => at_el2 ? 16 + 1 : 16 + 4;
+
+extern(C) void irq_init()
+{
+    write(gicc + control, 0);
+    write(gicd + control, 0);
+    immutable count = implemented_lines();
+    for (uint line = 0; line < count; line += 32)
+    {
+        // SGIs are always enabled. PPIs are banked to the boot CPU.
+        immutable mask = line ? uint.max : 0xffff_0000;
+        write(gicd + clear_enable + line / 8, mask);
+        write(gicd + clear_pending + line / 8, mask);
+        write(gicd + clear_active + line / 8, mask);
+    }
+    auto target = cast(ubyte)read(gicd + targets);
+    immutable uint target_word = target * 0x0101_0101u;
+    for (uint line = 32; line < count; line += 4)
+        write(gicd + targets + line, target_word);
+    write(gicc + binary_point, 0);
+    write(gicc + priority_mask, 0xf0);
+    device_barrier();
+    // As in Linux, use the non-secure aliases and leave group assignment to firmware.
+    write(gicd + control, 1);
+    write(gicc + control, 1);
+    device_barrier();
+}
+
+bool irq_disable()
+{
+    ulong daif;
+    asm nothrow @nogc { "mrs %0, daif; msr daifset, #2" : "=r"(daif) :: "memory"; }
+    return (daif & irq_mask) == 0;
+}
+
+bool irq_enable()
+{
+    ulong daif;
+    asm nothrow @nogc { "mrs %0, daif; msr daifclr, #2" : "=r"(daif) :: "memory"; }
+    return (daif & irq_mask) == 0;
+}
+
+bool irq_set_enable(uint irq)
+{
+    if (irq < 16 || irq >= implemented_lines())
+        return false;
+
+    immutable word = irq / 32 * 4;
+    immutable bit = 1u << (irq % 32);
+    immutable was_enabled = (read(gicd + set_enable + word) & bit) != 0;
+    write(gicd + set_enable + word, bit);
+    device_barrier();
+    return was_enabled;
+}
+
+bool irq_clear_enable(uint irq)
+{
+    if (irq < 16 || irq >= implemented_lines())
+        return false;
+
+    immutable word = irq / 32 * 4;
+    immutable bit = 1u << (irq % 32);
+    immutable was_enabled = (read(gicd + set_enable + word) & bit) != 0;
+    write(gicd + clear_enable + word, bit);
+    device_barrier();
+    return was_enabled;
+}
+
+void irq_set_priority(uint irq, ubyte priority)
+{
+    if (irq >= implemented_lines())
+        return;
+    volatileStore(cast(ubyte*)(gicd + priorities + irq), priority > 0xe0 ? 0xe0 : priority);
+}
+
+void wait_for_interrupt()
+{
+    asm nothrow @nogc { "dsb sy; wfi" ::: "memory"; }
+}
+
+extern(C) void ipq6010_irq()
+{
+    import urt.driver.irq : irq_dispatch;
+
+    immutable ticket = read(gicc + acknowledge);
+    immutable line = ticket & 0x3ff;
+    if (line >= 1020)
+        return;
+    irq_dispatch(line);
+    device_barrier();
+    write(gicc + end_interrupt, ticket);
+}
+
+private:
+
+// Linux ipq6018.dtsi describes the IPQ60xx QGIC2 distributor and CPU interface.
+enum size_t gicd = 0x0b00_0000, gicc = 0x0b00_2000;
+enum uint control = 0x00, typer = 0x04;
+enum uint priority_mask = 0x04, binary_point = 0x08, acknowledge = 0x0c, end_interrupt = 0x10;
+enum uint set_enable = 0x100, clear_enable = 0x180, clear_pending = 0x280, clear_active = 0x380;
+enum uint priorities = 0x400, targets = 0x800;
+enum ulong irq_mask = 1 << 7;
+
+uint implemented_lines()
+{
+    immutable lines = ((read(gicd + typer) & 31) + 1) * 32;
+    return lines < irq_max ? lines : irq_max;
+}
+
+uint read(size_t address) => volatileLoad(cast(uint*)address);
+
+void write(size_t address, uint value)
+{
+    volatileStore(cast(uint*)address, value);
+}
+
+void device_barrier()
+{
+    asm nothrow @nogc { "dsb sy" ::: "memory"; }
+}

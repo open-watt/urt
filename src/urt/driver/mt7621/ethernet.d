@@ -1,6 +1,7 @@
 module urt.driver.mt7621.ethernet;
 
 import urt.driver.ethernet : EthernetConfig, EthLinkCallback, EthLinkEvent, EthLinkInfo, EthReadyCallback, EthRxCallback, EthRxInfo, EthSpeed;
+import urt.driver.irq : irq_handler_set, irq_line_disable, irq_line_enable;
 import urt.driver.mt7621 : mmio_read, mmio_write, sysctl_base;
 import urt.system : sleep;
 import urt.time : msecs;
@@ -137,9 +138,18 @@ bool eth_hw_open(uint mac, uint port, ref const EthernetConfig cfg, EthRxCallbac
     if (!port_enable(slot, true))
         return false;
     _ports[slot] = Port(rx, link, context);
+    if (mac == 0)
+    {
+        immutable bit = 1u << slot;
+        _link_samples |= bit;
+        if ((_enabled & switch_ports) == bit)
+        {
+            irq_handler_set(switch_irq, &switch_irq_handler);
+            irq_line_enable(switch_irq);
+        }
+    }
     if (_enabled == 1u << slot)
     {
-        import urt.driver.irq : irq_handler_set, irq_line_enable;
         irq_handler_set(fe_irq, &fe_irq_handler);
         irq_line_enable(fe_irq);
         mmio_write(fe_base + pdma_irq_status, pdma_rx_done_int0);
@@ -155,9 +165,17 @@ bool eth_hw_close(uint mac, uint port)
     if (!port_enable(slot, false))
         return false;
     _ports[slot] = Port.init;
+    if (mac == 0)
+    {
+        _link_samples &= ~(1u << slot);
+        if (!(_enabled & switch_ports))
+        {
+            irq_line_disable(switch_irq);
+            _switch_irq_pending = false;
+        }
+    }
     if (_enabled == 0)
     {
-        import urt.driver.irq : irq_line_disable;
         mmio_write(fe_base + pdma_irq_mask, 0);
         irq_line_disable(fe_irq);
     }
@@ -215,6 +233,7 @@ void eth_hw_set_ready_callback(EthReadyCallback cb)
 
 bool eth_hw_service(uint mac, size_t budget)
 {
+    service_links();
     size_t n;
     while (n < budget)
     {
@@ -240,14 +259,6 @@ bool eth_hw_service(uint mac, size_t budget)
     }
     if (n)
         mmio_write(fe_base + pdma_rx_crx, _rx_calc);
-
-    import urt.driver.mt7621.timer : mtime_freq_hz, mtime_read;
-    immutable now = mtime_read();
-    if (now - _links_polled >= mtime_freq_hz)
-    {
-        _links_polled = now;
-        poll_links();
-    }
 
     if (n == budget)
         return true;
@@ -329,6 +340,7 @@ private:
 
 enum uint fe_base = 0xBE10_0000;
 enum uint fe_irq  = 3;
+enum uint switch_irq = 23;
 
 enum uint gdma1_fwd_cfg   = 0x500;
 enum uint gdma1_mac_adrl  = 0x508;
@@ -427,6 +439,11 @@ enum uint dma_bytes = fq_buf_off + fq_count * fq_page;
 enum uint cpu_port         = 6;
 enum uint mt7530_mdio_addr = 0x1F;
 enum uint mt7530_mfc       = 0x10;
+enum uint mt7530_sys_int_en   = 0x7008;
+enum uint mt7530_sys_int_sts  = 0x700C;
+enum uint mt7530_top_sig_ctrl = 0x7808;
+enum uint top_sig_ctrl_normal = (1 << 17) | (1 << 16);
+enum uint switch_ports = (1 << num_front_ports) - 1;
 enum uint mfc_flood_cpu    = (1 << cpu_port) << 24 | (1 << cpu_port) << 16 | (1 << cpu_port) << 8;
 enum uint pcr_matrix_mask  = 0xFF << 16;
 enum uint pcr_fallback     = 1;
@@ -493,7 +510,9 @@ __gshared uint _rx_calc;
 __gshared uint _enabled;
 __gshared uint _link_up;
 __gshared uint _rx_drops;   // TODO: frames the tag attributes to no port land here and are reported nowhere.
-__gshared ulong _links_polled;
+__gshared ulong _ge2_polled;
+__gshared uint _link_samples;
+__gshared bool _switch_irq_pending;
 __gshared Port[num_front_ports + 1] _ports;
 __gshared ubyte _ge2_phy;
 __gshared EthReadyCallback _ready_callback;
@@ -638,7 +657,7 @@ bool switch_init()
 {
     if (!sw_write(mt7530_pvc(cpu_port), pvc_spec_tag | pvc_eg_consistent) ||
         !sw_modify(mt7530_mfc, 0, mfc_flood_cpu) ||
-        !sw_write(mt7530_pcr(cpu_port), pcr_matrix((1 << num_front_ports) - 1) | pcr_fallback))
+        !sw_write(mt7530_pcr(cpu_port), pcr_matrix(switch_ports) | pcr_fallback))
         return false;
     foreach (p; 0 .. num_front_ports)
     {
@@ -646,31 +665,60 @@ bool switch_init()
             !sw_modify(mt7530_ppbv1(p), ppbv_vid_mask, 0) || !sw_modify(mt7530_pvc(p), pvc_eg_tag_mask, pvc_eg_consistent))
             return false;
     }
-    return true;
+    return sw_write(mt7530_sys_int_en, 0) &&
+           sw_modify(mt7530_top_sig_ctrl, 0, top_sig_ctrl_normal) &&
+           sw_write(mt7530_sys_int_sts, switch_ports) &&
+           sw_write(mt7530_sys_int_en, switch_ports);
 }
 
-// TODO: the switch and PHY interrupts, instead of polling once a second.
-void poll_links()
+void service_links()
 {
+    if (_switch_irq_pending)
+    {
+        uint pending;
+        if (sw_read(mt7530_sys_int_sts, pending) && sw_write(mt7530_sys_int_sts, pending & switch_ports))
+        {
+            _link_samples |= pending & _enabled & switch_ports;
+            _switch_irq_pending = false;
+            irq_line_enable(switch_irq);
+        }
+    }
     foreach (p; 0 .. num_front_ports)
     {
         immutable bit = 1u << p;
-        if (!(_enabled & bit))
+        if (!(_link_samples & bit))
             continue;
         uint pmsr;
         if (!sw_read(mt7530_pmsr(p), pmsr))
             continue;
+        _link_samples &= ~bit;
         immutable up = (pmsr & pmsr_link) != 0;
         if (up != ((_link_up & bit) != 0))
             set_link(p, up, true);
     }
     if (_enabled & (1u << ge2_slot))
     {
-        bool full_duplex;
-        immutable up = phy_link(full_duplex);
-        if (up != ((_link_up & (1u << ge2_slot)) != 0))
-            set_link(ge2_slot, up, full_duplex);
+        import urt.driver.mt7621.timer : mtime_freq_hz, mtime_read;
+
+        immutable now = mtime_read();
+        if (now - _ge2_polled >= mtime_freq_hz)
+        {
+            _ge2_polled = now;
+            bool full_duplex;
+            immutable up = phy_link(full_duplex);
+            if (up != ((_link_up & (1u << ge2_slot)) != 0))
+                set_link(ge2_slot, up, full_duplex);
+        }
     }
+}
+
+void switch_irq_handler(uint)
+{
+    // Mask the level IRQ while the service callback acknowledges the switch over MDIO.
+    irq_line_disable(switch_irq);
+    _switch_irq_pending = true;
+    if (_ready_callback !is null)
+        _ready_callback();
 }
 
 void fe_irq_handler(uint)

@@ -505,7 +505,8 @@ version (linux)
     // Read a field from /proc/self/status, returns value in bytes (field is in kB)
     ulong read_proc_self_field(string field) nothrow @nogc
     {
-        import urt.file : File, open, read, close, FileOpenMode;
+        import urt.file : File, FileOpenMode;
+        import urt.driver.fs.native : close, open, read;
 
         File f;
         if (!f.open("/proc/self/status", FileOpenMode.ReadExisting))
@@ -545,7 +546,8 @@ version (linux)
     bool stack_mapping(out size_t low, out size_t high) nothrow @nogc
     {
         import urt.conv : parse_uint;
-        import urt.file : File, open, read, close, FileOpenMode;
+        import urt.file : File, FileOpenMode;
+        import urt.driver.fs.native : close, open, read;
         import urt.mem : memmove;
         import urt.string : endsWith;
 

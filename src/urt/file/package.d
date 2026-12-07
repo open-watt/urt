@@ -748,6 +748,25 @@ private:
         => component.length != 0 && component != "." && component != "..";
 }
 
+__gshared FileBackendRegistry!() file_backends;
+__gshared FileMountTable!() file_mounts;
+
+bool mount_file_backend(const(char)[] prefix, const(char)[] name)
+{
+    if (!file_mounts.mount(prefix, file_backends.find(name)))
+        return false;
+    filesystem_shutdown = &stop_file_mounts;
+    return true;
+}
+
+package(urt) __gshared void function() nothrow @nogc filesystem_shutdown;
+
+private void stop_file_mounts()
+{
+    file_mounts.stop();
+}
+
+
 unittest
 {
     import urt.result : InternalResult, Result;

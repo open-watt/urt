@@ -126,6 +126,10 @@ extern(C) int main(int argc, char** argv) nothrow @nogc @trusted
     import urt.async : deinit_async;
     deinit_async();
 
+    import urt.file : filesystem_shutdown;
+    if (filesystem_shutdown)
+        filesystem_shutdown();
+
     return result;
 }
 

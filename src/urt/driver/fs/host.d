@@ -20,6 +20,9 @@ static if (FileQueueSupported)
     import urt.sync.spsc : SPSCRing;
     import urt.thread : Thread, ThreadId, current_thread_id, thread_join, thread_spawn;
 
+    bool register_native_filesystem()
+        => file_backends.register("native", _worker.backend());
+
     // One submitter owns this queue. Keep it at a stable address from start
     // through stop. Callbacks run on the worker and can signal a reactor or
     // fibre scheduler. They must not submit to or stop this queue.
@@ -139,6 +142,8 @@ static if (FileQueueSupported)
     }
 
 private:
+
+    __gshared FileQueue _worker;
 
     bool native_paths_fit(ref const FileRequest request)
     {

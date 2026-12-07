@@ -16,7 +16,6 @@ else version (Windows)
 }
 
 
-// no software fallback: bare metal has no AES/ECDH at all
 version (MbedTLS) version = HasCryptoBackend;
 else version (Windows) version = HasCryptoBackend;
 
@@ -114,7 +113,7 @@ Result ecdh_p256_compute_shared(const(ubyte)[] priv_d,
         return Result.success;
     }
     else
-        return InternalResult.unsupported;
+        assert(false, "TODO: ECDH P-256 without a crypto library");
 }
 
 

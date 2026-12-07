@@ -24,13 +24,6 @@ nothrow @nogc:
         BCRYPT_ALG_HANDLE halg;
         BCRYPT_KEY_HANDLE hcng;
     }
-    else version (FreeStanding)
-    {
-        // PKI backend not yet implemented for bare-metal
-        void* _stub;
-    }
-    else
-        static assert(false, "TODO");
 
     bool valid() const pure
     {
@@ -113,7 +106,7 @@ Result generate_keypair(out KeyPair kp)
         return Result.success;
     }
     else
-        assert(0, "PKI: generate_keypair not implemented for this platform");
+        assert(false, "TODO: PKI generate_keypair without a crypto library");
 }
 
 void free_keypair(ref KeyPair kp)
@@ -139,7 +132,12 @@ version (MbedTLS)
 else version (Windows)
     alias create_self_signed = create_self_signed_win32;
 else
-    alias create_self_signed = create_self_signed_portable;
+{
+    Result create_self_signed(ref KeyPair key, out CertRef cert, const(char)[] cn, const(char)[] hostname = null, uint validity_days = 365)
+    {
+        assert(false, "TODO: PKI create_self_signed without a crypto library");
+    }
+}
 
 version (Windows)
 {
@@ -391,7 +389,7 @@ Result load_certificate(const(ubyte)[] cert_data, out CertRef cert)
         return Result.success;
     }
     else
-        assert(0, "PKI: not implemented for this platform");
+        assert(false, "TODO: PKI load_certificate without a crypto library");
 }
 
 Result associate_key(ref CertRef cert, ref KeyPair key)
@@ -533,7 +531,7 @@ Result associate_key(ref CertRef cert, ref KeyPair key)
         return Result.success;
     }
     else
-        assert(0, "PKI: not implemented for this platform");
+        assert(false, "TODO: PKI associate_key without a crypto library");
 }
 
 void free_cert(ref CertRef cert)
@@ -653,7 +651,7 @@ Result sign_hash(ref KeyPair kp, const(ubyte)[] hash, out Array!ubyte signature)
         return Result.success;
     }
     else
-        assert(0, "PKI: not implemented for this platform");
+        assert(false, "TODO: PKI sign_hash without a crypto library");
 }
 
 Result export_public_key_raw(ref KeyPair kp, out Array!ubyte x, out Array!ubyte y)
@@ -707,7 +705,7 @@ Result export_public_key_raw(ref KeyPair kp, out Array!ubyte x, out Array!ubyte 
         return Result.success;
     }
     else
-        assert(0, "PKI: not implemented for this platform");
+        assert(false, "TODO: PKI export_public_key_raw without a crypto library");
 }
 
 
@@ -814,7 +812,7 @@ Result export_private_key(ref KeyPair kp, out Array!ubyte key_out)
         return build_ec_sec1_der(blob[72 .. 104][0..32], blob[8 .. 40][0..32], blob[40 .. 72][0..32], key_out);
     }
     else
-        assert(0, "PKI: not implemented for this platform");
+        assert(false, "TODO: PKI export_private_key without a crypto library");
 }
 
 Result import_private_key(const(ubyte)[] key_data, out KeyPair kp)
@@ -892,7 +890,7 @@ Result import_private_key(const(ubyte)[] key_data, out KeyPair kp)
         return Result(cast(uint)status);
     }
     else
-        assert(0, "PKI: not implemented for this platform");
+        assert(false, "TODO: PKI import_private_key without a crypto library");
 }
 
 Result export_private_scalar(ref KeyPair kp, out ubyte[32] d)

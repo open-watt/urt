@@ -675,6 +675,20 @@ ifeq ($(USE_LITTLEFS),1)
     DFLAGS := $(DFLAGS) $(VERSION_FLAG)UseLittleFS
 endif
 
+# Backends this build links: fs (the host file API, or LittleFS/SPIFFS on a port with flash I/O),
+# aes_gcm and ecdsa (mbedTLS or Windows CNG; the FreeStanding PKI is a stub and provides neither).
+URT_PROVIDES :=
+ifneq ($(filter windows linux ubuntu freebsd,$(OS)),)
+    URT_PROVIDES += fs
+else ifneq ($(and $(filter 1,$(USE_LITTLEFS)),$(filter esp% bl808,$(PLATFORM))),)
+    URT_PROVIDES += fs
+else ifneq ($(and $(filter 1,$(USE_SPIFFS)),$(filter esp%,$(PLATFORM))),)
+    URT_PROVIDES += fs
+endif
+ifneq ($(filter windows,$(OS))$(and $(filter 1,$(USE_MBEDTLS)),$(filter linux ubuntu freebsd,$(OS))$(filter esp% bl808 bl808_d0 bl618,$(PLATFORM))),)
+    URT_PROVIDES += aes_gcm ecdsa
+endif
+
 ifeq ($(CONFIG),unittest)
     DFLAGS := $(DFLAGS) -unittest
 endif

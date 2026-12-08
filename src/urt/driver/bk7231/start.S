@@ -84,7 +84,7 @@ Reset_Handler:
     b       .Lram_done
 
 .Lram_copy:
-    ldr     r0, =_tdata_start
+    ldr     r0, =_tls_base
     ldr     r1, =_tdata_load
     ldr     r2, =_data_end
 .Lram_copy_words:
@@ -159,6 +159,6 @@ Reset_Handler:
     .global __aeabi_read_tp
     .type __aeabi_read_tp, %function
 __aeabi_read_tp:
-    ldr     r0, =_tdata_start
+    ldr     r0, =_tls_base
     bx      lr
     .size __aeabi_read_tp, . - __aeabi_read_tp

@@ -19,7 +19,7 @@ module urt.driver.bk7231.timer;
 
 import core.volatile;
 
-import urt.driver.irq : IrqHandler, irq_handler_set, irq_line_enable;
+import urt.driver.irq : irq_critical, irq_handler_set, irq_line_enable;
 
 @nogc nothrow:
 
@@ -80,10 +80,10 @@ enum uint mtime_freq_hz = 26_000_000;
 enum bool has_mtime = true;
 enum bool has_rtc = false;
 enum bool has_mcycle = false;
-enum bool has_timer_compare = false;
+enum bool has_timer_compare = true;
+package(urt.driver) enum uint timer_irq_line = 8;
 
 private __gshared uint timer_high;
-private __gshared uint timer_last;
 
 void timer_hw_init()
 {
@@ -102,7 +102,9 @@ void timer_hw_init()
     volatileStore(cast(uint*)(cast(size_t)TIMER0_2_CTL), ctl);
 
     timer_high = 0;
-    timer_last = 0;
+    clear_flags(TIMER0_2_CTL, TIMER0_INT | TIMER1_INT);
+    irq_handler_set(timer_irq_line, &timer_isr);
+    irq_line_enable(timer_irq_line);
 }
 
 // Read the current Timer0 count via the READ_CTL/READ_VALUE mechanism.
@@ -122,39 +124,37 @@ private uint timer0_read_count()
     return volatileLoad(cast(uint*)(cast(size_t)read_val_addr));
 }
 
-// Read monotonic 64-bit tick count.
-// Must be called at least once per ~165 seconds (2^32 / 26MHz) to catch
-// rollovers. The main loop at 20Hz guarantees this.
+// A pending Timer0 IRQ represents a wrap the ISR has yet to count.
 ulong mtime_read()
 {
-    uint now = timer0_read_count();
-    if (now < timer_last)
-        ++timer_high;
-    timer_last = now;
-    return (cast(ulong)timer_high << 32) | now;
+    auto guard = irq_critical();
+    uint hi = timer_high;
+    uint lo = timer0_read_count();
+    if (reg_read(TIMER0_2_CTL) & TIMER0_INT)
+    {
+        lo = timer0_read_count();
+        ++hi;
+    }
+    return (cast(ulong)hi << 32) | lo;
 }
 
 alias TimerCallback = void function() @nogc nothrow;
 
-private __gshared TimerCallback tick_callback;
-
-void timer_set_periodic(ulong period_ticks, TimerCallback cb)
+// Timer1 is relative and repeats until disabled. The shared dispatcher
+// checks the absolute deadline after each interval, including long waits.
+void timer_compare_arm(ulong deadline)
 {
-    tick_callback = cb;
-
-    uint ctl = reg_read(TIMER0_2_CTL);
-
-    if (!cb || period_ticks == 0)
-    {
-        reg_write(TIMER0_2_CTL, ctl & ~(INT_FLAG_MASK | TIMER1_EN));
+    auto guard = irq_critical();
+    immutable ctl = reg_read(TIMER0_2_CTL) & ~(INT_FLAG_MASK | TIMER1_EN);
+    reg_write(TIMER0_2_CTL, ctl);
+    clear_flags(TIMER0_2_CTL, TIMER1_INT);
+    if (deadline == ulong.max)
         return;
-    }
 
-    assert(period_ticks <= uint.max, "bk7231 timer: period out of range");
-    reg_write(TIMER1_PERIOD, cast(uint)period_ticks);
-
-    install_isr();
-    reg_write(TIMER0_2_CTL, (ctl & ~INT_FLAG_MASK) | TIMER1_EN);
+    immutable now = mtime_read();
+    immutable delay = deadline > now ? deadline - now : 1;
+    reg_write(TIMER1_PERIOD, delay > uint.max ? uint.max : cast(uint)delay);
+    reg_write(TIMER0_2_CTL, ctl | TIMER1_EN);
 }
 
 private __gshared TimerCallback timer2_callback;
@@ -162,6 +162,7 @@ private __gshared TimerCallback timer2_callback;
 // Timer2 serves a driver's own deadlines: cb runs from interrupt context every period while set; null stops it.
 void timer2_set_periodic(ulong period_ticks, TimerCallback cb)
 {
+    auto guard = irq_critical();
     timer2_callback = cb;
     immutable uint ctl = reg_read(TIMER0_2_CTL) & ~INT_FLAG_MASK;
     if (!cb || period_ticks == 0)
@@ -171,7 +172,6 @@ void timer2_set_periodic(ulong period_ticks, TimerCallback cb)
     }
     assert(period_ticks <= uint.max, "bk7231 timer: period out of range");
     reg_write(TIMER2_PERIOD, cast(uint)period_ticks);
-    install_isr();
     reg_write(TIMER0_2_CTL, ctl | TIMER2_EN);
 }
 
@@ -184,6 +184,7 @@ private __gshared SlowTimerCallback[3] slow_callback;
 void slow_timer_set_oneshot(uint timer, uint ticks, SlowTimerCallback cb)
 {
     assert(timer < 3);
+    auto guard = irq_critical();
     immutable uint en = 1 << timer;
     reg_write(TIMER3_5_CTL, reg_read(TIMER3_5_CTL) & ~(INT_FLAG_MASK | en));
     clear_flags(TIMER3_5_CTL, TIMER0_INT << timer);
@@ -192,8 +193,6 @@ void slow_timer_set_oneshot(uint timer, uint ticks, SlowTimerCallback cb)
         return;
     reg_write(ICU_PERI_CLK_PWD, reg_read(ICU_PERI_CLK_PWD) & ~PWD_TIMER_32K_CLK);
     reg_write(TIMER3_PERIOD + timer * 4, ticks);
-    irq_handler_set(IRQ_TIMER, &slow_timer_isr);
-    irq_line_enable(IRQ_TIMER);
     reg_write(TIMER3_5_CTL, (reg_read(TIMER3_5_CTL) & ~(INT_FLAG_MASK | CLK_DIV_MASK)) | en);
 }
 
@@ -204,43 +203,40 @@ void timer_spin(uint ticks)
     {}
 }
 
-private void install_isr()
+private void timer_isr(uint) nothrow @nogc
 {
-    if (IrqHandler prior = irq_handler_set(IRQ_TIMER, &timer_isr))
-        irq_handler_set(IRQ_TIMER, prior);
-    irq_line_enable(IRQ_TIMER);
-}
+    import urt.driver.timer : timer_compare_fired;
 
-private void timer_isr(uint irq) nothrow @nogc
-{
-    uint pending = reg_read(TIMER0_2_CTL) & INT_FLAG_MASK;
-    if (!pending)
-        return;
-
-    // The flag does not reliably clear on the first write; the vendor ISR spins too.
-    do
-        reg_write(TIMER0_2_CTL, (reg_read(TIMER0_2_CTL) & ~INT_FLAG_MASK) | pending);
-    while (reg_read(TIMER0_2_CTL) & pending & INT_FLAG_MASK);
-
-    if ((pending & TIMER1_INT) && tick_callback)
-        tick_callback();
+    uint pending;
+    {
+        auto guard = irq_critical();
+        pending = reg_read(TIMER0_2_CTL) & INT_FLAG_MASK;
+        if (pending & TIMER1_INT)
+            reg_write(TIMER0_2_CTL, reg_read(TIMER0_2_CTL) & ~(INT_FLAG_MASK | TIMER1_EN));
+        clear_flags(TIMER0_2_CTL, pending);
+        if (pending & TIMER0_INT)
+            ++timer_high;
+    }
+    if (pending & TIMER1_INT)
+        timer_compare_fired();
     if ((pending & TIMER2_INT) && timer2_callback)
         timer2_callback();
-}
 
-private void slow_timer_isr(uint irq) nothrow @nogc
-{
-    timer_isr(irq);
     foreach (i; 0 .. 3)
     {
-        immutable uint flag = TIMER0_INT << i;
-        if (!(reg_read(TIMER3_5_CTL) & flag))
-            continue;
-        reg_write(TIMER3_5_CTL, reg_read(TIMER3_5_CTL) & ~(INT_FLAG_MASK | 1u << i));
-        clear_flags(TIMER3_5_CTL, flag);
-        SlowTimerCallback cb = slow_callback[i];
-        slow_callback[i] = null;
-        cb(i);
+        SlowTimerCallback cb;
+        {
+            auto guard = irq_critical();
+            immutable flag = TIMER0_INT << i;
+            if (!(reg_read(TIMER3_5_CTL) & flag))
+                continue;
+            reg_write(TIMER3_5_CTL, reg_read(TIMER3_5_CTL) & ~(INT_FLAG_MASK | 1u << i));
+            clear_flags(TIMER3_5_CTL, flag);
+            cb = slow_callback[i];
+            slow_callback[i] = null;
+        }
+        if (cb)
+            cb(i);
     }
 }
 
@@ -250,9 +246,6 @@ private void clear_flags(uint ctl, uint flags)
     while (reg_read(ctl) & flags)
         reg_write(ctl, (reg_read(ctl) & ~INT_FLAG_MASK) | flags);
 }
-
-// driver/include/intc_pub.h
-private enum uint IRQ_TIMER = 8;
 
 private uint reg_read(uint addr)
 {

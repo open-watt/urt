@@ -34,7 +34,7 @@ nothrow @nogc:
                 free(p);
                 return false;
             }
-            if (pthread_cond_init(&p.c, null) != 0)
+            if (!init_monotonic_cond(&p.c))
             {
                 pthread_mutex_destroy(&p.m);
                 free(p);
@@ -185,7 +185,7 @@ nothrow @nogc:
         {
             auto p = cast(LinuxEvent*)_internal;
             timespec ts;
-            clock_gettime(CLOCK_REALTIME, &ts);
+            clock_gettime(CLOCK_MONOTONIC, &ts);
             long add_ns = timeout.as!"nsecs";
             ts.tv_sec  += cast(time_t)(add_ns / 1_000_000_000);
             ts.tv_nsec += cast(typeof(ts.tv_nsec))(add_ns % 1_000_000_000);
@@ -310,6 +310,9 @@ else version (linux)
     int pthread_mutex_unlock(pthread_mutex_t*);
 
     int pthread_cond_init(pthread_cond_t*, const(void)*);
+    int pthread_condattr_init(int*);
+    int pthread_condattr_setclock(int*, int);
+    int pthread_condattr_destroy(int*);
     int pthread_cond_destroy(pthread_cond_t*);
     int pthread_cond_wait(pthread_cond_t*, pthread_mutex_t*);
     int pthread_cond_timedwait(pthread_cond_t*, pthread_mutex_t*, const(timespec)*);
@@ -323,5 +326,14 @@ else version (linux)
         bool flag;
     }
 
-    import urt.internal.sys.posix : timespec, time_t, clock_gettime, CLOCK_REALTIME;
+    bool init_monotonic_cond(pthread_cond_t* cond) nothrow @nogc
+    {
+        int attr;
+        if (pthread_condattr_init(&attr) != 0)
+            return false;
+        scope (exit) pthread_condattr_destroy(&attr);
+        return pthread_condattr_setclock(&attr, CLOCK_MONOTONIC) == 0 && pthread_cond_init(cond, &attr) == 0;
+    }
+
+    import urt.internal.sys.posix : timespec, time_t, clock_gettime, CLOCK_MONOTONIC;
 }

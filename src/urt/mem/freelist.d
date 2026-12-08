@@ -71,7 +71,7 @@ private:
 
 
 // Growing an empty list allocates, so an atomic list's alloc() from an ISR must not find it empty.
-struct FreeList(T, size_t blockSize = 1, bool atomic = false)
+struct FreeList(T, size_t blockSize = 1, bool atomic = false, MemFlags flags = MemFlags.fast)
 {
     static assert(blockSize > 0, "blockSize must be greater than 0");
 
@@ -110,7 +110,7 @@ struct FreeList(T, size_t blockSize = 1, bool atomic = false)
         if (!n)
         {
             void* rest, rest_last;
-            n = cast(Node*)alloc_nodes(Node.sizeof, Node.alignof, blockSize, rest, rest_last);
+            n = cast(Node*)alloc_nodes(Node.sizeof, Node.alignof, blockSize, rest, rest_last, flags);
             if (!n)
                 return null;
             if (rest)
@@ -253,9 +253,9 @@ uint atomic_length(ref AtomicStackCore core)
 }
 
 // one allocation of count nodes; the first is returned, the rest come back linked
-void* alloc_nodes(size_t node_size, size_t node_align, size_t count, out void* rest, out void* rest_last)
+void* alloc_nodes(size_t node_size, size_t node_align, size_t count, out void* rest, out void* rest_last, MemFlags flags)
 {
-    void* block = alloc(node_size * count, node_align, MemFlags.fast).ptr;
+    void* block = alloc(node_size * count, node_align, flags).ptr;
     if (!block || count == 1)
         return block;
     foreach (i; 1 .. count - 1)
@@ -344,7 +344,7 @@ unittest
     shared_list.free(d);
 
     void* rest, rest_last;
-    void* first = alloc_nodes(16, 8, 3, rest, rest_last);
+    void* first = alloc_nodes(16, 8, 3, rest, rest_last, MemFlags.fast);
     assert(rest is first + 16 && rest_last is first + 32 && *cast(void**)rest is rest_last, "a block links its nodes");
     free(first[0 .. 48]);
 }

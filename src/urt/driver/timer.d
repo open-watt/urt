@@ -2,12 +2,23 @@
 //
 // A backend with a hardware compare (has_timer_compare) exports timer_compare_arm(deadline), which raises the
 // timer interrupt once mtime reaches the deadline, at once if it already has, and disarms on ulong.max. Its
-// interrupt calls timer_compare_fired(). This module schedules the periodic tick, the one-shot and wakes on that compare.
-// A backend without one may provide its own timer_set_periodic.
+// interrupt calls timer_compare_fired(). This module schedules periodic ticks, one-shots and wakes on that compare.
+// Software backends dispatch the same schedule from a timer task or thread.
 module urt.driver.timer;
 
 import urt.driver.irq : has_wait_for_interrupt, irq_critical, irq_global_enable, irq_global_set, irq_wait;
-import urt.time : Duration, dur;
+import urt.driver.timer_queue : TimerQueue, next_periodic_deadline;
+import urt.time : Duration, dur, get_time;
+
+version (Espressif)
+    version = SoftwareOneShots;
+else version (Windows)
+    version = SoftwareOneShots;
+else version (linux)
+    version = SoftwareOneShots;
+
+version (SoftwareOneShots)
+    import urt.driver.soft_timer : soft_timer_init, soft_timer_ready, soft_timer_lock, soft_timer_rearm;
 
 version (BL808_M0)
     public import urt.driver.bl618.timer;
@@ -39,42 +50,27 @@ nothrow @nogc:
 
 alias TimerCallback = void function() nothrow @nogc;
 
-enum bool has_periodic_timer = has_timer_compare || __traits(compiles, timer_set_periodic(ulong.init, TimerCallback.init));
+struct TimerRequest
+{
+    @disable this(ref TimerRequest);
+    @disable this(TimerRequest);
+
+package(urt.driver):
+    TimerRequest* next;
+    TimerCallback callback;
+    ulong deadline;
+    ulong period;
+}
+
+version (SoftwareOneShots)
+    enum bool has_oneshot_timer = true;
+else
+    enum bool has_oneshot_timer = has_timer_compare;
+enum bool has_periodic_timer = has_oneshot_timer;
 
 // ====================================================================
 // Driver API
 // ====================================================================
-
-// Periodic tick
-
-// Call cb every interval, from interrupt context. A late tick keeps the phase; ticks missed outright are dropped.
-static if (has_periodic_timer)
-{
-    void periodic_set(Duration interval, TimerCallback cb)
-    {
-        static if (has_timer_compare)
-        {
-            auto guard = irq_critical();
-            _schedule.period = interval.ticks;
-            _schedule.tick = cb;
-            _schedule.next_tick = mtime_read() + _schedule.period;
-            rearm();
-        }
-        else
-            timer_set_periodic(interval.ticks, cb);
-    }
-}
-
-static if (has_timer_compare)
-{
-    void periodic_stop()
-    {
-        auto guard = irq_critical();
-        _schedule.period = 0;
-        _schedule.tick = null;
-        rearm();
-    }
-}
 
 // Waiting
 
@@ -86,7 +82,11 @@ static if (has_mtime)
     bool timer_wait(alias done)(ulong deadline)
     {
         static if (has_timer_compare && has_wait_for_interrupt)
-            return wait_until!(done, mtime_read, timer_wake_at, irq_wait, irq_critical)(deadline, spin_margin);
+        {
+            // The timer IRQ cannot be relied on to wake a wait in its own callback.
+            immutable margin = _dispatching ? ulong.max : spin_margin;
+            return wait_until!(done, mtime_read, timer_wake_at, irq_wait, irq_critical)(deadline, margin);
+        }
         else
             return wait_until!(done, mtime_read, (ulong) {}, () {}, no_guard)(deadline, ulong.max);
     }
@@ -94,25 +94,48 @@ static if (has_mtime)
     enum ulong spin_margin = mtime_freq_hz / 50_000;
 }
 
-// One-shot
+// Timer requests
+
+static if (has_oneshot_timer)
+{
+    // The deadline uses get_time().ticks. On compare targets the callback
+    // runs in IRQ context; the software backend requires task/thread context.
+    // Keep the request at a stable address until it fires or is cancelled.
+    // Equal deadlines fire in submission order. A callback may reuse its request.
+    // False means the platform could not initialize its timer service.
+    bool oneshot_set(ref TimerRequest request, ulong deadline, TimerCallback cb)
+        => arm_request(request, deadline, cb, 0);
+
+    // A late callback keeps its original phase and skips missed intervals.
+    // The next occurrence is queued before the callback runs.
+    bool periodic_set(ref TimerRequest request, Duration interval, TimerCallback cb)
+    {
+        if (interval <= Duration.zero || !cb)
+        {
+            timer_cancel(request);
+            return true;
+        }
+        immutable now = get_time().ticks;
+        immutable period = cast(ulong)interval.ticks;
+        return period < ulong.max - now && arm_request(request, now + period, cb, period);
+    }
+
+    // Removes a pending deadline. A callback already dispatched still runs.
+    bool timer_cancel(ref TimerRequest request)
+    {
+        if (!schedule_ready())
+            return false;
+        auto guard = schedule_lock();
+        immutable previous = _schedule.deadline();
+        immutable removed = _schedule.cancel(request);
+        if (!_dispatching && _schedule.deadline() != previous)
+            rearm();
+        return removed;
+    }
+}
 
 static if (has_timer_compare)
 {
-    // Call cb once, from interrupt context, when mtime reaches deadline; one already passed fires at once.
-    // Replaces any one-shot still pending.
-    void oneshot_set(ulong deadline, TimerCallback cb)
-    {
-        auto guard = irq_critical();
-        _schedule.oneshot_deadline = deadline;
-        _schedule.oneshot = cb;
-        rearm();
-    }
-
-    void oneshot_cancel()
-    {
-        oneshot_set(ulong.max, null);
-    }
-
     // Take a timer interrupt once mtime reaches deadline. An earlier wake already armed stands, so a waiter
     // may wake early and must re-arm.
     void timer_wake_at(ulong deadline)
@@ -121,20 +144,44 @@ static if (has_timer_compare)
         if (deadline < _schedule.wake)
         {
             _schedule.wake = deadline;
-            rearm();
+            if (!_dispatching)
+                rearm();
         }
     }
 
-    // Called by the backend's compare interrupt.
     void timer_compare_fired()
+        => dispatch_timer();
+}
+
+static if (has_oneshot_timer)
+{
+    private void dispatch_timer()
     {
-        TimerCallback tick, shot;
-        _schedule.fire(mtime_read(), tick, shot);
+        foreach (i; 0 .. dispatch_batch_limit)
+        {
+            TimerCallback callback;
+            {
+                auto guard = schedule_lock();
+                if (i == 0)
+                {
+                    if (_dispatching)
+                        return;
+                    _dispatching = true;
+                }
+                callback = _schedule.fire(get_time().ticks);
+                if (!callback)
+                {
+                    _dispatching = false;
+                    rearm();
+                    return;
+                }
+            }
+            callback();
+        }
+        auto guard = schedule_lock();
+        _dispatching = false;
+        // A due head after hitting the limit gets another dispatch.
         rearm();
-        if (tick)
-            tick();
-        if (shot)
-            shot();
     }
 }
 
@@ -169,7 +216,6 @@ unittest
     static assert(mtime_freq_hz > 0 || !has_mtime, "has_mtime requires a known mtime frequency");
     static assert(!has_mcycle || has_mtime, "mcycle without mtime makes no sense in this codebase");
     static assert(!has_timer_compare || has_mtime, "a compare needs an mtime to compare against");
-    static assert(!has_periodic_timer || has_mtime);
 
     static if (has_mtime)
     {{
@@ -208,36 +254,45 @@ unittest
     {
         static void a() {}
         static void b() {}
-        TimerCallback tick, shot;
-
+        static void c() {}
         Schedule s;
-        s.period = 10;
-        s.next_tick = 10;
-        s.tick = &a;
-        s.fire(35, tick, shot);
-        assert(tick is &a && s.next_tick == 40, "a late tick lost its phase");
-        s.fire(40, tick, shot);
-        assert(tick is &a && s.next_tick == 50);
-        s.fire(45, tick, shot);
-        assert(tick is null && s.next_tick == 50, "a tick fired before its deadline");
+        TimerRequest fast, slow;
+        s.set(fast, 10, &a, 10);
+        s.set(slow, 15, &b, 15);
+        assert(s.fire(35) is &a, "the oldest due request did not fire first");
+        assert(s.fire(35) is &b && s.deadline() == 40, "late periodic requests lost their phases");
+        assert(s.fire(40) is &a && s.deadline() == 45);
+        assert(s.fire(44) is null);
+        assert(s.fire(45) is &b && s.deadline() == 50);
+        assert(s.cancel(fast) && s.deadline() == 60);
+        assert(s.cancel(slow) && s.deadline() == ulong.max);
 
         s = Schedule();
-        s.oneshot_deadline = 100;
-        s.oneshot = &b;
+        TimerRequest first, second, third;
+        s.set(first, 100, &b);
         s.wake = 200;
         assert(s.deadline() == 100);
-        s.fire(100, tick, shot);
-        assert(shot is &b && s.oneshot is null && s.wake == 200, "a wait disturbed the pending one-shot");
+        assert(s.fire(100) is &b && s.requests.front() is null && s.wake == 200, "a wait disturbed the pending one-shot");
         assert(s.deadline() == 200);
-        s.fire(200, tick, shot);
-        assert(shot is null && s.wake == ulong.max && s.deadline() == ulong.max);
+        assert(s.fire(200) is null && s.wake == ulong.max && s.deadline() == ulong.max);
 
         s = Schedule();
         s.wake = 50;
-        s.oneshot_deadline = 100;
-        s.oneshot = &b;
-        s.fire(50, tick, shot);
-        assert(shot is null && s.oneshot is &b && s.deadline() == 100, "a wake consumed the one-shot");
+        s.set(first, 100, &b);
+        assert(s.fire(50) is null && s.deadline() == 100, "a wake consumed the one-shot");
+
+        s.set(second, 30, &a);
+        s.set(third, 30, &c);
+        assert(s.deadline() == 30, "an earlier one-shot did not replace the compare deadline");
+        assert(s.fire(30) is &a && s.deadline() == 30, "equal deadlines lost FIFO order");
+        assert(!s.cancel(second), "a dispatched request was cancelled");
+        assert(s.fire(30) is &c && s.deadline() == 100, "dispatch disturbed another request");
+
+        s.set(second, 60, &a);
+        s.set(first, 40, &b);
+        assert(s.deadline() == 40, "a pending request did not move to its new deadline");
+        assert(s.cancel(first) && s.deadline() == 60, "cancelling the head did not reveal the next request");
+        assert(s.fire(100) is &a && s.deadline() == ulong.max, "a cancelled request was still queued");
     }
 
     {
@@ -254,8 +309,7 @@ unittest
             immutable deadline = s.deadline();
             assert(deadline != ulong.max, "halted with no wake armed");
             clock = deadline;
-            TimerCallback tick, shot;
-            s.fire(clock, tick, shot);
+            s.fire(clock);
         }
 
         __gshared uint polls;
@@ -298,16 +352,12 @@ unittest
             {}
         }
 
-        ulong prior_period = _schedule.period;
-        TimerCallback prior_tick = _schedule.tick;
+        TimerRequest request, periodic;
         immutable was_global = irq_global_enable();
         scope (exit)
         {
-            oneshot_cancel();
-            if (prior_tick)
-                periodic_set(Duration(prior_period), prior_tick);
-            else
-                periodic_stop();
+            timer_cancel(request);
+            timer_cancel(periodic);
             irq_global_set(was_global);
         }
 
@@ -318,16 +368,16 @@ unittest
                 b = cast(ubyte)((i * 0x9Eu) ^ 0xA5u);
 
             ticks = 0;
-            periodic_set(dur!"usecs"(200), &on_tick);
+            periodic_set(periodic, dur!"usecs"(200), &on_tick);
             wait(2 * ms);
-            periodic_stop();
+            timer_cancel(periodic);
             immutable fired = volatileLoad(&ticks);
             assert(fired >= 5, "the periodic tick fired too few times");
             foreach (i, b; canary)
                 assert(b == cast(ubyte)((i * 0x9Eu) ^ 0xA5u), "stack clobbered across the timer interrupt");
 
             wait(ms);
-            assert(volatileLoad(&ticks) == fired, "the periodic tick fired after periodic_stop");
+            assert(volatileLoad(&ticks) == fired, "the periodic tick fired after cancellation");
         }
 
         static if (has_wait_for_interrupt)
@@ -342,20 +392,20 @@ unittest
 
         {
             shots = 0;
-            oneshot_set(mtime_read() + ms, &on_shot);
+            oneshot_set(request, mtime_read() + ms, &on_shot);
             wait(5 * ms);
             assert(volatileLoad(&shots) == 1, "the one-shot did not fire exactly once");
 
-            oneshot_set(mtime_read() - ms, &on_shot);
+            oneshot_set(request, mtime_read() - ms, &on_shot);
             wait(ms);
             assert(volatileLoad(&shots) == 2, "a one-shot deadline already passed did not fire");
 
-            oneshot_set(mtime_read() + ms, &on_shot);
-            oneshot_cancel();
+            oneshot_set(request, mtime_read() + ms, &on_shot);
+            timer_cancel(request);
             wait(2 * ms);
             assert(volatileLoad(&shots) == 2, "a cancelled one-shot fired");
 
-            oneshot_set(mtime_read() + 2 * ms, &on_shot);
+            oneshot_set(request, mtime_read() + 2 * ms, &on_shot);
             timer_wake_at(mtime_read() + ms);
             timer_wake_at(mtime_read() + 3 * ms);
             wait(4 * ms);
@@ -364,13 +414,114 @@ unittest
 
         {
             ticks = shots = 0;
-            periodic_set(dur!"usecs"(500), &on_tick);
-            oneshot_set(mtime_read() + 2 * ms, &on_shot);
+            periodic_set(periodic, dur!"usecs"(500), &on_tick);
+            oneshot_set(request, mtime_read() + 2 * ms, &on_shot);
             wait(5 * ms);
-            periodic_stop();
+            timer_cancel(periodic);
             assert(volatileLoad(&shots) == 1, "the one-shot was lost under a running periodic tick");
             assert(volatileLoad(&ticks) >= 5, "the one-shot disturbed the periodic tick");
         }
+
+        {
+            static bool never_ready()
+                => false;
+
+            static void wait_twice()
+            {
+                foreach (_; 0 .. 2)
+                    timer_wait!never_ready(mtime_read() + mtime_freq_hz / 5_000);
+                on_shot();
+            }
+
+            TimerRequest head;
+            TimerRequest[dispatch_batch_limit + 2] burst;
+            shots = 0;
+            {
+                auto guard = irq_critical();
+                immutable deadline = mtime_read();
+                oneshot_set(head, deadline, &wait_twice);
+                foreach (ref item; burst)
+                    oneshot_set(item, deadline, &on_shot);
+            }
+            wait(5 * ms);
+            assert(volatileLoad(&shots) == burst.length + 1, "the timer IRQ left due callbacks unserviced");
+        }
+    }
+
+    version (SoftwareOneShots)
+    {
+        import urt.atomic : atomicLoad, atomicStore;
+        import urt.system : sleep;
+        import urt.time : msecs, seconds;
+
+        static shared uint order;
+        static shared uint fast_ticks, slow_ticks;
+        static void first() { atomicStore(order, (atomicLoad(order) << 4) | 1u); }
+        static void second() { atomicStore(order, (atomicLoad(order) << 4) | 2u); }
+        static void cancelled() { atomicStore(order, (atomicLoad(order) << 4) | 3u); }
+        static void tick_fast() { atomicStore(fast_ticks, atomicLoad(fast_ticks) + 1); }
+        static void tick_slow() { atomicStore(slow_ticks, atomicLoad(slow_ticks) + 1); }
+
+        TimerRequest early, late, removed, fast, slow;
+        scope (exit)
+        {
+            timer_cancel(early);
+            timer_cancel(late);
+            timer_cancel(removed);
+            timer_cancel(fast);
+            timer_cancel(slow);
+        }
+        immutable now = get_time();
+        assert(periodic_set(fast, 5.msecs, &tick_fast));
+        assert(periodic_set(slow, 7.msecs, &tick_slow));
+        assert(oneshot_set(late, (now + 60.msecs).ticks, &second));
+        sleep(2.msecs);
+        assert(oneshot_set(early, (now + 20.msecs).ticks, &first));
+        assert(oneshot_set(removed, (now + 40.msecs).ticks, &cancelled));
+        assert(timer_cancel(removed));
+        while (atomicLoad(order) != 0x12 && get_time() < now + 2.seconds)
+            sleep(1.msecs);
+        assert(atomicLoad(order) == 0x12, "the OS timer lost, reordered or failed to cancel a request");
+        assert(atomicLoad(fast_ticks) > 1 && atomicLoad(slow_ticks) > 1, "a periodic request was lost");
+        timer_cancel(fast);
+        timer_cancel(slow);
+
+        enum uint burst_count = dispatch_batch_limit + 2;
+        static shared uint burst_fired, burst_finished;
+        static __gshared ulong burst_deadline;
+        static __gshared TimerRequest burst_cancelled, burst_added;
+
+        static void burst_callback()
+            => atomicStore(burst_fired, atomicLoad(burst_fired) + 1);
+
+        static void burst_last()
+            => atomicStore(burst_finished, atomicLoad(burst_fired));
+
+        static void burst_unexpected()
+            => assert(false, "a cancelled callback ran during the batch");
+
+        static void burst_first()
+        {
+            assert(timer_cancel(burst_cancelled));
+            assert(oneshot_set(burst_added, burst_deadline, &burst_last));
+        }
+
+        TimerRequest burst_head;
+        TimerRequest[burst_count] burst;
+        {
+            // Arm all equal deadlines together so the worker sees the whole burst on its first pass.
+            auto guard = schedule_lock();
+            burst_deadline = get_time().ticks;
+            _schedule.set(burst_head, burst_deadline, &burst_first);
+            _schedule.set(burst_cancelled, burst_deadline, &burst_unexpected);
+            foreach (ref request; burst)
+                _schedule.set(request, burst_deadline, &burst_callback);
+            rearm();
+        }
+        immutable timeout = get_time() + 2.seconds;
+        while (atomicLoad(burst_finished) == 0 && get_time() < timeout)
+            sleep(1.msecs);
+        assert(atomicLoad(burst_finished) == burst_count, "the timer batch lost or reordered due callbacks");
     }
 }
 
@@ -380,39 +531,58 @@ private:
 struct Schedule
 {
 nothrow @nogc:
-    ulong period;
-    ulong next_tick;
-    ulong oneshot_deadline = ulong.max;
     ulong wake = ulong.max;
-    TimerCallback tick;
-    TimerCallback oneshot;
+    TimerQueue!TimerRequest requests;
+
+    void set(ref TimerRequest request, ulong deadline, TimerCallback cb, ulong period = 0)
+    {
+        cancel(request);
+        if (cb && deadline != ulong.max)
+        {
+            request.period = period;
+            insert(request, deadline, cb);
+        }
+    }
+
+    bool cancel(ref TimerRequest request)
+    {
+        if (!request.callback || !requests.remove(request))
+            return false;
+        request.callback = null;
+        return true;
+    }
 
     ulong deadline() const
     {
-        ulong d = period != 0 ? next_tick : ulong.max;
-        if (oneshot_deadline < d)
-            d = oneshot_deadline;
-        return wake < d ? wake : d;
+        immutable next = requests.deadline();
+        return next < wake ? next : wake;
     }
 
-    // Retires everything due at now and hands back the callbacks to run.
-    void fire(ulong now, out TimerCallback tick_cb, out TimerCallback oneshot_cb)
+    TimerCallback fire(ulong now)
     {
-        if (period != 0 && now >= next_tick)
-        {
-            next_tick += period;
-            if (next_tick <= now)
-                next_tick += ((now - next_tick) / period + 1) * period;
-            tick_cb = tick;
-        }
-        if (now >= oneshot_deadline)
-        {
-            oneshot_cb = oneshot;
-            oneshot_deadline = ulong.max;
-            oneshot = null;
-        }
         if (now >= wake)
             wake = ulong.max;
+        auto request = requests.pop_due(now);
+        if (!request)
+            return null;
+
+        auto cb = request.callback;
+        request.callback = null;
+        if (request.period)
+        {
+            immutable next = next_periodic_deadline(request.deadline, request.period, now);
+            if (next != ulong.max)
+                insert(*request, next, cb);
+        }
+        return cb;
+    }
+
+private:
+    void insert(ref TimerRequest request, ulong deadline, TimerCallback cb)
+    {
+        request.deadline = deadline;
+        request.callback = cb;
+        requests.insert(request);
     }
 }
 
@@ -439,12 +609,50 @@ bool wait_until(alias done, alias now, alias wake_at, alias halt, alias critical
 struct NoGuard {}
 NoGuard no_guard() => NoGuard();
 
-static if (has_timer_compare)
+static if (has_oneshot_timer)
 {
+    enum uint dispatch_batch_limit = 4;
     __gshared Schedule _schedule;
+    __gshared bool _dispatching;
+
+    static if (has_timer_compare)
+        alias schedule_lock = irq_critical;
+    else
+        alias schedule_lock = soft_timer_lock;
+
+    bool schedule_init()
+    {
+        static if (has_timer_compare)
+            return true;
+        else
+            return soft_timer_init(&dispatch_timer);
+    }
+
+    bool schedule_ready()
+    {
+        static if (has_timer_compare)
+            return true;
+        else
+            return soft_timer_ready();
+    }
+
+    bool arm_request(ref TimerRequest request, ulong deadline, TimerCallback cb, ulong period)
+    {
+        if (!schedule_init())
+            return false;
+        auto guard = schedule_lock();
+        immutable previous = _schedule.deadline();
+        _schedule.set(request, deadline, cb, period);
+        if (!_dispatching && _schedule.deadline() != previous)
+            rearm();
+        return true;
+    }
 
     void rearm()
     {
-        timer_compare_arm(_schedule.deadline());
+        static if (has_timer_compare)
+            timer_compare_arm(_schedule.deadline());
+        else
+            soft_timer_rearm(_schedule.deadline());
     }
 }

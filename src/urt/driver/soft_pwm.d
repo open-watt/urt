@@ -13,7 +13,7 @@ static if (has_timer_compare):
 import urt.attribute : critical, isr_safe;
 import urt.driver.gpio : gpio_output_init, gpio_output_set, gpio_release;
 import urt.driver.irq : irq_critical;
-import urt.driver.timer : periodic_set, periodic_stop;
+import urt.driver.timer : TimerRequest, periodic_set, timer_cancel;
 import urt.time : dur;
 
 enum uint num_soft_pwm = 8;
@@ -59,6 +59,7 @@ struct Channel
 
 __gshared Channel[num_soft_pwm] _channels;
 __gshared ubyte _modulating;
+__gshared TimerRequest _timer;
 
 // interrupts off
 void set_duty(ref Channel c, uint duty)
@@ -71,13 +72,13 @@ void set_duty(ref Channel c, uint duty)
         if (!modulating)
         {
             if (--_modulating == 0)
-                periodic_stop();
+                timer_cancel(_timer);
         }
         else
         {
             c.accumulator = 0;
             if (_modulating++ == 0)
-                periodic_set(dur!"usecs"(1_000_000 / soft_pwm_tick_hz), &tick);
+                periodic_set(_timer, dur!"usecs"(1_000_000 / soft_pwm_tick_hz), &tick);
         }
     }
     if (!modulating)

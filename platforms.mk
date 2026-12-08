@@ -430,7 +430,7 @@ urt_d_files = $(foreach d,$(1),$(filter $(d)/%,$(URT_D_FILES)))
 
 URT_SOURCES := $(filter-out $(URT_SRCDIR)/urt/driver/%,$(URT_D_FILES))
 URT_SOURCES := $(URT_SOURCES) $(strip $(foreach f,$(call urt_d_files,$(URT_SRCDIR)/urt/driver),$(if $(findstring /,$(f:$(URT_SRCDIR)/urt/driver/%=%)),,$(f))))
-URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/baremetal)
+URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/baremetal $(URT_SRCDIR)/urt/driver/fs)
 
 URT_CONFIG_DIR ?= $(URT_ROOT)config
 URT_SOURCES := $(URT_SOURCES) $(URT_CONFIG_DIR)/urt_config.d

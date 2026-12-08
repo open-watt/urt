@@ -1,4 +1,4 @@
-module urt.fs.tuya_uf;
+module urt.driver.fs.tuya_uf;
 
 version (UseTuyaUF):
 

@@ -7,7 +7,17 @@
 module urt.driver.timer;
 
 import urt.driver.irq : has_wait_for_interrupt, irq_critical, irq_global_enable, irq_global_set, irq_wait;
-import urt.time : Duration, dur;
+import urt.time : Duration, dur, get_time;
+
+version (Espressif)
+    version = SoftwareOneShots;
+else version (Windows)
+    version = SoftwareOneShots;
+else version (linux)
+    version = SoftwareOneShots;
+
+version (SoftwareOneShots)
+    import urt.driver.soft_timer : soft_timer_init, soft_timer_ready, soft_timer_lock, soft_timer_rearm;
 
 version (BL808_M0)
     public import urt.driver.bl618.timer;
@@ -51,6 +61,10 @@ private:
 }
 
 enum bool has_periodic_timer = has_timer_compare || __traits(compiles, timer_set_periodic(ulong.init, TimerCallback.init));
+version (SoftwareOneShots)
+    enum bool has_oneshot_timer = true;
+else
+    enum bool has_oneshot_timer = has_timer_compare;
 
 // ====================================================================
 // Driver API
@@ -107,31 +121,53 @@ static if (has_mtime)
 
 // One-shot
 
-static if (has_timer_compare)
+static if (has_oneshot_timer)
 {
-    // The callback runs from the compare IRQ. Keep the request at a stable
-    // address until it fires or is cancelled. Setting it again reschedules it.
+    // The deadline uses get_time().ticks. On compare targets the callback
+    // runs in IRQ context; the software backend requires task/thread context.
+    // Keep the request at a stable address until it fires or is cancelled.
     // Equal deadlines fire in submission order. A callback may reuse its request.
-    void oneshot_set(ref TimerOneShot request, ulong deadline, TimerCallback cb)
+    // False means the platform could not initialize its timer service.
+    bool oneshot_set(ref TimerOneShot request, ulong deadline, TimerCallback cb)
     {
-        auto guard = irq_critical();
+        static if (has_timer_compare)
+            auto guard = irq_critical();
+        else
+        {
+            if (!soft_timer_init(&dispatch_timer))
+                return false;
+        }
+        static if (!has_timer_compare)
+            auto guard = soft_timer_lock();
         immutable previous = _schedule.deadline();
         _schedule.set(request, deadline, cb);
         if (_schedule.deadline() != previous)
             rearm();
+        return true;
     }
 
     // False means the request was idle or its callback already dispatched.
     bool oneshot_cancel(ref TimerOneShot request)
     {
-        auto guard = irq_critical();
+        static if (has_timer_compare)
+            auto guard = irq_critical();
+        else
+        {
+            if (!soft_timer_ready())
+                return false;
+        }
+        static if (!has_timer_compare)
+            auto guard = soft_timer_lock();
         immutable previous = _schedule.deadline();
         immutable removed = _schedule.cancel(request);
         if (_schedule.deadline() != previous)
             rearm();
         return removed;
     }
+}
 
+static if (has_timer_compare)
+{
     // Take a timer interrupt once mtime reaches deadline. An earlier wake already armed stands, so a waiter
     // may wake early and must re-arm.
     void timer_wake_at(ulong deadline)
@@ -144,13 +180,21 @@ static if (has_timer_compare)
         }
     }
 
-    // Called by the backend's compare interrupt.
     void timer_compare_fired()
+        => dispatch_timer();
+}
+
+static if (has_oneshot_timer)
+{
+    private void dispatch_timer()
     {
         TimerCallback tick, shot;
         {
-            auto guard = irq_critical();
-            _schedule.fire(mtime_read(), tick, shot);
+            static if (has_timer_compare)
+                auto guard = irq_critical();
+            else
+                auto guard = soft_timer_lock();
+            _schedule.fire(get_time().ticks, tick, shot);
             rearm();
         }
         if (shot)
@@ -411,6 +455,35 @@ unittest
             assert(volatileLoad(&ticks) >= 5, "the one-shot disturbed the periodic tick");
         }
     }
+
+    version (SoftwareOneShots)
+    {
+        import urt.atomic : atomicLoad, atomicStore;
+        import urt.system : sleep;
+        import urt.time : msecs, seconds;
+
+        static shared uint order;
+        static void first() { atomicStore(order, (atomicLoad(order) << 4) | 1u); }
+        static void second() { atomicStore(order, (atomicLoad(order) << 4) | 2u); }
+        static void cancelled() { atomicStore(order, (atomicLoad(order) << 4) | 3u); }
+
+        TimerOneShot early, late, removed;
+        scope (exit)
+        {
+            oneshot_cancel(early);
+            oneshot_cancel(late);
+            oneshot_cancel(removed);
+        }
+        immutable now = get_time();
+        assert(oneshot_set(late, (now + 60.msecs).ticks, &second));
+        sleep(2.msecs);
+        assert(oneshot_set(early, (now + 20.msecs).ticks, &first));
+        assert(oneshot_set(removed, (now + 40.msecs).ticks, &cancelled));
+        assert(oneshot_cancel(removed));
+        while (atomicLoad(order) != 0x12 && get_time() < now + 2.seconds)
+            sleep(1.msecs);
+        assert(atomicLoad(order) == 0x12, "the OS timer lost, reordered or failed to cancel a request");
+    }
 }
 
 
@@ -513,12 +586,15 @@ bool wait_until(alias done, alias now, alias wake_at, alias halt, alias critical
 struct NoGuard {}
 NoGuard no_guard() => NoGuard();
 
-static if (has_timer_compare)
+static if (has_oneshot_timer)
 {
     __gshared Schedule _schedule;
 
     void rearm()
     {
-        timer_compare_arm(_schedule.deadline());
+        static if (has_timer_compare)
+            timer_compare_arm(_schedule.deadline());
+        else
+            soft_timer_rearm(_schedule.deadline());
     }
 }

@@ -8,6 +8,7 @@
 #include "freertos/task.h"
 #include "driver/uart.h"
 #include "driver/ledc.h"
+#include "esp_timer.h"
 #include "esp_rom_serial_output.h"
 #include "soc/soc_caps.h"
 #include <stdbool.h>
@@ -31,6 +32,38 @@ void esp_rom_uart_putc(char c) { esp_rom_output_tx_one_char(c); }
 BaseType_t urt_task_create(TaskFunction_t code, const char *name, uint32_t stack_depth, void *params, UBaseType_t priority, TaskHandle_t *task)
 {
     return xTaskCreate(code, name, stack_depth, params, priority, task);
+}
+
+extern void urt_oneshot_timer_fired(void);
+static esp_timer_handle_t oneshot_timer;
+
+static void oneshot_timer_dispatch(void *unused)
+{
+    (void)unused;
+    urt_oneshot_timer_fired();
+}
+
+bool urt_oneshot_timer_create(void)
+{
+    const esp_timer_create_args_t args = {
+        .callback = oneshot_timer_dispatch,
+        .dispatch_method = ESP_TIMER_TASK,
+        .name = "urt-oneshots",
+    };
+    return esp_timer_create(&args, &oneshot_timer) == ESP_OK;
+}
+
+void urt_oneshot_timer_arm(uint64_t deadline)
+{
+    esp_err_t result = esp_timer_stop(oneshot_timer);
+    if (result != ESP_ERR_INVALID_STATE)
+        ESP_ERROR_CHECK(result);
+    if (deadline == UINT64_MAX)
+        return;
+
+    const uint64_t now = esp_timer_get_time();
+    const uint64_t target = deadline > INT64_MAX ? INT64_MAX : deadline;
+    ESP_ERROR_CHECK(esp_timer_start_once(oneshot_timer, target > now ? target - now : 1));
 }
 
 // -- errno accessor (picolibc uses _Thread_local errno, incompatible with emulated-TLS) --

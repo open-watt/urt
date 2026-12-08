@@ -83,6 +83,10 @@ void intc_service_register(ubyte, ubyte, void function() nothrow @nogc)
 {
 }
 
+void intc_service_change_handler(ubyte, void function() nothrow @nogc)
+{
+}
+
 void ke_evt_core_scheduler()
 {
 }

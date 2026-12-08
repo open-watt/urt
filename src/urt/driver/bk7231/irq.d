@@ -7,6 +7,8 @@ module urt.driver.bk7231.irq;
 import core.volatile;
 import ldc.attributes : target;
 
+import urt.driver.bk7231.timer : timer_irq_line;
+
 @nogc nothrow:
 
 enum bool has_per_irq_control = true;
@@ -63,15 +65,17 @@ bool irq_clear_enable(uint irq_num)
 
 
 
-// The Beken ICU has no vector table; the vendor intc_irq() decodes the status
-// register and calls handlers registered through intc_service_register, whose
-// ISR type takes no argument. A line is registered on its first handler, so
-// lines the vendor stack owns are never taken from it.
+// The vendor dispatcher registers Timer IRQ during bk_timer_init. Replace
+// that handler in place; registering the occupied IRQ again leaves it intact.
 void irq_hw_attach(uint irq)
 {
     if (!_registered[irq])
     {
-        intc_service_register(cast(ubyte)irq, irq_priority[irq], cast(VendorIsr)_trampolines[irq]);
+        auto handler = cast(VendorIsr)_trampolines[irq];
+        if (irq == timer_irq_line)
+            intc_service_change_handler(cast(ubyte)irq, handler);
+        else
+            intc_service_register(cast(ubyte)irq, irq_priority[irq], handler);
         _registered[irq] = true;
     }
 }
@@ -87,6 +91,7 @@ immutable ubyte[irq_max] irq_priority = [
 
 alias VendorIsr = extern(C) void function() nothrow @nogc;
 extern(C) void intc_service_register(ubyte int_num, ubyte int_pri, VendorIsr isr);
+extern(C) void intc_service_change_handler(ubyte int_num, VendorIsr isr);
 
 __gshared bool[irq_max] _registered;
 

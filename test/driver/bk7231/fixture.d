@@ -5,6 +5,7 @@ module fixture;
 
 import model.cpu : deliver;
 import model.line : Line, Registers;
+import urt.driver.bk7231.timer : timer_hw_init;
 import urt.driver.uart : UartError;
 
 nothrow @nogc:
@@ -32,6 +33,7 @@ void reset()
     line_on[] = false;
     irq_on = true;
     storms = 0;
+    timer_hw_init();
 }
 
 void rx(ubyte b, UartError err = UartError.none)

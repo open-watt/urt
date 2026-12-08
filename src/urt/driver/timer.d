@@ -36,6 +36,8 @@ else version (STM32)
     public import urt.driver.stm32.timer;
 else version (Espressif)
     public import urt.driver.esp32.timer;
+else version (AmebaD)
+    public import urt.driver.ameba.timer;
 else
 {
     enum uint mtime_freq_hz = 0;

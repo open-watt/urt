@@ -217,6 +217,8 @@ __gshared ubyte _clic_ctl_lsb = 0x10;
 
 extern(C) extern __gshared uint[irq_max] __clic_vectors;
 extern(C) extern void _clic_dispatch();
+version (BL808_M0)
+    extern(C) extern void _clic_timer_dispatch();
 
 
 // Delivery, masking and routing are urt.driver.irq's contract tests; these prove the CLIC trap path is wired.
@@ -236,9 +238,14 @@ unittest
         asm @nogc nothrow { "csrr %0, 0x7E1" : "=r" (mexstatus); }
         assert((mexstatus & 0x30000) == 0x30000, "mexstatus.SPUSHEN|SPSWAPEN not set -- nested IRQs will corrupt mepc");
 
-        uint expected = cast(uint)cast(size_t)&_clic_dispatch;
         foreach (uint i; 0 .. irq_max)
-            assert(__clic_vectors[i] == expected, "__clic_vectors entry doesn't point at _clic_dispatch");
+        {
+            auto expected = &_clic_dispatch;
+            version (BL808_M0)
+                if (i == timer_irq)
+                    expected = &_clic_timer_dispatch;
+            assert(__clic_vectors[i] == cast(uint)cast(size_t)expected, "unexpected CLIC vector");
+        }
     }
 
     {

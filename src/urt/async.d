@@ -182,7 +182,6 @@ nothrow @nogc:
         ++_slice;
         if (_slice == 0)
             ++_slice;
-        atomicStore!(MemoryOrder.release)(_state, State.running);
         _port.resume(_port.context, this, *_fibre, quantum, _slice);
         _port.disarm(_port.context);
 
@@ -266,9 +265,16 @@ private:
     State state() const
         => atomicLoad!(MemoryOrder.acquire)(_state);
 
+    // Only the fibre publishes running, so a timer IRQ during the switch in cannot park it.
+    void enter()
+    {
+        atomicStore!(MemoryOrder.release)(_state, State.running);
+    }
+
     static void run(void* context)
     {
         auto self = cast(PreemptibleWorker*)context;
+        self.enter();
         self._handler(self._user_data);
         atomicStore!(MemoryOrder.release)(self._state, State.parking);
     }
@@ -282,7 +288,7 @@ private:
             self._wait = event;
             self._pause = event is null ? WorkerPause.voluntary : WorkerPause.waiting;
         }
-        return null;
+        return &self.enter;
     }
 }
 

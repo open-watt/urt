@@ -4,6 +4,14 @@ import urt.file : DirEntry, FileAttributes, FileOpenFlags, FileOpenMode, file_re
 import urt.mem : alloc, free;
 import urt.result;
 
+import urt.file : FileQueueSupported;
+static if (FileQueueSupported)
+{
+    import urt.file : FileAdmission, FileBackend, FileBackendCall, FileCallbackContext,
+        FileOperation, FileRequest, file_backends, file_mounts;
+    import urt.sync.semaphore : Semaphore;
+}
+
 version (Windows) version = NativeFilesystem;
 else version (Posix) version = NativeFilesystem;
 
@@ -25,18 +33,18 @@ alias SystemTime = void;
 nothrow @nogc:
 
 bool file_exists(const(char)[] path)
-    => storage.file_exists(path);
+    => wait_for_storage(() => storage.file_exists(path));
 
 Result delete_file(const(char)[] path)
-    => storage.delete_file(path);
+    => wait_for_storage(() => storage.delete_file(path));
 
 Result rename_file(const(char)[] oldPath, const(char)[] newPath)
-    => storage.rename_file(oldPath, newPath);
+    => wait_for_storage(() => storage.rename_file(oldPath, newPath));
 
 Result copy_file(const(char)[] oldPath, const(char)[] newPath, bool overwriteExisting = false)
 {
     version (Windows)
-        return storage.copy_file(oldPath, newPath, overwriteExisting);
+        return wait_for_storage(() => storage.copy_file(oldPath, newPath, overwriteExisting));
     else
     {
         // byte-copy through this module's own File API, which covers every
@@ -81,16 +89,16 @@ Result copy_file(const(char)[] oldPath, const(char)[] newPath, bool overwriteExi
 }
 
 Result get_path(ref const File file, ref char[] buffer)
-    => storage.get_path(file, buffer);
+    => wait_for_storage(() => storage.get_path(file, buffer));
 
 Result set_file_times(ref File file, const SystemTime* createTime,
                       const SystemTime* accessTime, const SystemTime* writeTime);
 
 Result get_file_attributes(const(char)[] path, out FileAttributes outAttributes)
-    => storage.get_file_attributes(path, outAttributes);
+    => wait_for_storage(() => storage.get_file_attributes(path, outAttributes));
 
 Result get_attributes(ref const File file, out FileAttributes outAttributes)
-    => storage.get_attributes(file, outAttributes);
+    => wait_for_storage(() => storage.get_attributes(file, outAttributes));
 
 void[] load_file(const(char)[] path)
 {
@@ -121,23 +129,23 @@ void[] load_file(const(char)[] path)
 }
 
 Result save_file(const(char)[] path, const(void)[] data)
-    => save_file_data(path, data);
+    => wait_for_storage(() => save_file_data(path, data));
 
 Result create_directory(const(char)[] path)
-    => storage.create_directory(path);
+    => wait_for_storage(() => storage.create_directory(path));
 
 Result remove_directory(const(char)[] path)
-    => storage.remove_directory(path);
+    => wait_for_storage(() => storage.remove_directory(path));
 
 Result sync_directory(const(char)[] path)
-    => storage.sync_directory(path);
+    => wait_for_storage(() => storage.sync_directory(path));
 
 Result open(ref Directory dir, const(char)[] path)
-    => storage.open(dir, path);
+    => wait_for_storage(() => storage.open(dir, path));
 
 // A flat backend can scan a directory prefix before its first file exists.
 Result open_for_create(ref Directory dir, const(char)[] path)
-    => storage.open_for_create(dir, path);
+    => wait_for_storage(() => storage.open_for_create(dir, path));
 
 bool read(ref Directory dir, out DirEntry entry)
 {
@@ -146,61 +154,67 @@ bool read(ref Directory dir, out DirEntry entry)
 }
 
 Result read(ref Directory dir, out DirEntry entry, out bool at_end)
-    => storage.read(dir, entry, at_end);
+    => wait_for_storage(() => storage.read(dir, entry, at_end));
 
 void close(ref Directory dir)
 {
-    storage.close(dir);
+    wait_for_storage(()
+    {
+        storage.close(dir);
+    });
 }
 
 bool is_open(ref const Directory dir)
     => storage.is_open(dir);
 
 Result open(ref File file, const(char)[] path, FileOpenMode mode, FileOpenFlags openFlags = FileOpenFlags.None)
-    => storage.open(file, path, mode, openFlags);
+    => wait_for_storage(() => storage.open(file, path, mode, openFlags));
 
 bool is_open(ref const File file)
     => storage.is_open(file);
 
 void close(ref File file)
 {
-    storage.close(file);
+    wait_for_storage(()
+    {
+        storage.close(file);
+    });
 }
 
 ulong get_size(ref const File file)
 {
     ulong size;
-    storage.get_size(file, size);
+    wait_for_storage(() => storage.get_size(file, size));
     return size;
 }
 
 
 Result set_size(ref File file, ulong size)
-    => storage.set_size(file, size);
+    => wait_for_storage(() => storage.set_size(file, size));
 
 ulong get_pos(ref const File file)
-    => storage.get_pos(file);
+    => wait_for_storage(() => storage.get_pos(file));
 
 Result set_pos(ref File file, ulong offset)
-    => storage.set_pos(file, offset);
+    => wait_for_storage(() => storage.set_pos(file, offset));
 
 Result read(ref File file, void[] buffer, out size_t bytesRead)
-    => storage.read(file, buffer, bytesRead);
+    => wait_for_storage(() => storage.read(file, buffer, bytesRead));
 
 Result read_at(ref File file, void[] buffer, ulong offset, out size_t bytesRead)
-    => storage.read_at(file, buffer, offset, bytesRead);
+    => wait_for_storage(() => storage.read_at(file, buffer, offset, bytesRead));
 
 Result write(ref File file, const(void)[] data, out size_t bytesWritten)
-    => storage.write(file, data, bytesWritten);
+    => wait_for_storage(() => storage.write(file, data, bytesWritten));
 
 Result write_at(ref File file, const(void)[] data, ulong offset, out size_t bytesWritten)
-    => storage.write_at(file, data, offset, bytesWritten);
+    => wait_for_storage(() => storage.write_at(file, data, offset, bytesWritten));
 
 Result flush(ref File file)
-    => storage.flush(file);
+    => wait_for_storage(() => storage.flush(file));
 
 Result get_temp_filename(ref char[] buffer, const(char)[] dstDir, const(char)[] prefix)
-    => storage.get_temp_filename(buffer, dstDir, prefix);
+    => wait_for_storage(() => storage.get_temp_filename(buffer, dstDir, prefix));
 
 package(urt) Result save_file_data(const(char)[] path, const(void)[] data)
 {
@@ -216,4 +230,76 @@ package(urt) Result save_file_data(const(char)[] path, const(void)[] data)
     if (written != data.length)
         return InternalResult.failed;
     return Result.success;
+}
+
+
+private:
+
+T wait_for_storage(T)(scope T delegate() nothrow @nogc work)
+{
+    static if (FileQueueSupported)
+    {
+        auto backend = file_backends.find("native");
+        if (file_mounts.has_root() && backend.available())
+        {
+            static if (!is(T == void))
+                T result;
+
+            scope FileBackendCall call = ()
+            {
+                static if (is(T == void))
+                    work();
+                else
+                    result = work();
+            };
+
+            auto admission = wait_for_native_callback(backend, &call);
+            if (admission == FileAdmission.accepted)
+            {
+                static if (is(T == void))
+                    return;
+                else
+                    return result;
+            }
+            if (admission == FileAdmission.busy)
+            {
+                static if (is(T == Result))
+                    return InternalResult.failed;
+                else static if (is(T == void))
+                    return work();
+                else
+                    return T.init;
+            }
+        }
+    }
+
+    // Applications can use the legacy API before configuring a filesystem.
+    return work();
+}
+
+static if (FileQueueSupported)
+{
+    package(urt) FileAdmission wait_for_native_callback(FileBackend backend, FileBackendCall* call)
+    {
+        Semaphore done;
+        if (!done.init())
+            return FileAdmission.unsupported;
+        scope(exit) done.destroy();
+
+        FileOperation operation;
+        operation.user_data = &done;
+        operation.callback = &notify_waiter;
+        auto admission = backend.submit(operation, FileRequest.backend_call(call));
+        if (admission != FileAdmission.accepted)
+            return admission;
+
+        done.wait();
+        return admission;
+    }
+
+    bool notify_waiter(ref FileOperation operation, FileCallbackContext context)
+    {
+        (cast(Semaphore*)operation.user_data).signal();
+        return false;
+    }
 }

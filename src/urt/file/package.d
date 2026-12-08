@@ -251,7 +251,7 @@ enum FileRequestKind : ubyte
 {
     invalid, open, read_at, write_at, get_size, sync, close, stat, rename, replace, remove,
     create_directory, remove_directory, sync_directory, open_directory,
-    read_directory, close_directory,
+    read_directory, close_directory, backend_call,
 }
 
 // The backend owns user_data while the handle is open. It can use a pointer
@@ -320,6 +320,8 @@ package(urt) struct FileHandleBinding
 
 // Submission copies the descriptor. Its paths, buffers, and output objects
 // remain borrowed. Only one queue may own a file or directory at a time.
+package(urt) alias FileBackendCall = void delegate() nothrow @nogc;
+
 struct FileRequest
 {
 nothrow @nogc:
@@ -467,6 +469,17 @@ nothrow @nogc:
 
 
 package(urt):
+    static FileRequest backend_call(FileBackendCall* call)
+    {
+        auto request = FileRequest(FileRequestKind.backend_call);
+        request._call = call;
+        return request;
+    }
+
+    FileBackendCall* callback_work()
+        => _call;
+
+
     bool is_mounted() const
         => _mount !is null;
 
@@ -534,6 +547,7 @@ private:
         const(void)[] _write_buffer;
         DirEntry* _entry;
         ulong* _size;
+        FileBackendCall* _call;
     }
     ulong _offset;
     FileOpenMode _mode;
@@ -631,7 +645,8 @@ nothrow @nogc:
 
     FileAdmission submit(ref FileOperation operation, FileRequest request)
     {
-        if (request.kind() == FileRequestKind.invalid || !operation.callback ||
+        if (request.kind() == FileRequestKind.invalid || request.kind() == FileRequestKind.backend_call ||
+            !operation.callback ||
             operation.state() != FileOperationState.idle)
             return FileAdmission.invalid;
 
@@ -819,6 +834,7 @@ unittest
             final switch (request.kind())
             {
                 case FileRequestKind.invalid:
+                case FileRequestKind.backend_call:
                     assert(0);
                 case FileRequestKind.open:
                     if (request.path() == "missing")

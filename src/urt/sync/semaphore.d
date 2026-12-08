@@ -116,7 +116,12 @@ nothrow @nogc:
             WaitForSingleObject(_internal, INFINITE);
         }
         else version (linux)
-            sem_wait(cast(sem_t*)_internal);
+        {
+            import urt.internal.stdc.errno : EINTR, errno;
+            while (sem_wait(cast(sem_t*)_internal) != 0 && errno == EINTR)
+            {
+            }
+        }
         else version (FreeRTOS)
         {
             import urt.internal.sys.freertos;

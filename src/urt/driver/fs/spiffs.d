@@ -2,22 +2,15 @@ module urt.driver.fs.spiffs;
 
 version (UseSpiffs):
 
+import urt.result : Result;
+
 nothrow @nogc:
 
-
-enum SpiffsFormatState : ubyte
+bool register_spiffs_filesystem()
 {
-    idle,
-    running,
-    complete,
-    failed,
+    import urt.driver.fs.preempt_worker : register_embedded_filesystem;
+    return register_embedded_filesystem!SpiffsBackend(SpiffsBackend.name);
 }
-
-bool format_begin()
-    => urt_spiffs_format_begin() == 0;
-
-SpiffsFormatState format_state()
-    => cast(SpiffsFormatState)urt_spiffs_format_status();
 
 
 // Flat namespace: the whole path is the object name, so paths round trip but
@@ -37,6 +30,9 @@ static nothrow @nogc:
     bool available()
         => urt_spiffs_available() != 0;
 
+    Result format()
+        => Result(urt_spiffs_format());
+
     int last_error()
         => urt_spiffs_last_error();
 
@@ -52,9 +48,6 @@ static nothrow @nogc:
     bool info(out ulong total, out ulong used)
         => urt_spiffs_info(&total, &used) == 0;
 
-    bool exists(const(char)[] path)
-        => urt_spiffs_exists(path.ptr, path.length) != 0;
-
     bool stat(const(char)[] path, out ulong size)
         => urt_spiffs_stat(path.ptr, path.length, &size) == 0;
 
@@ -64,8 +57,8 @@ static nothrow @nogc:
     bool rename(const(char)[] from, const(char)[] to)
         => urt_spiffs_rename(from.ptr, from.length, to.ptr, to.length) == 0;
 
-    int open(const(char)[] path, bool write, bool truncate)
-        => urt_spiffs_open(path.ptr, path.length, write, truncate);
+    int open(const(char)[] path, bool write, bool create, bool truncate)
+        => urt_spiffs_open(path.ptr, path.length, write, create, truncate);
 
     ptrdiff_t read(int fd, void[] buffer)
         => urt_spiffs_read(fd, buffer.ptr, buffer.length);
@@ -92,19 +85,17 @@ static nothrow @nogc:
 
 private extern(C)
 {
-    int urt_spiffs_format_begin();
-    int urt_spiffs_format_status();
+    int urt_spiffs_format();
     int urt_spiffs_available();
     int urt_spiffs_last_error();
     int urt_spiffs_scan_open();
     ptrdiff_t urt_spiffs_scan_read(int fd, char* name, size_t name_len, ulong* size);
     void urt_spiffs_scan_close(int fd);
     int urt_spiffs_info(ulong* total, ulong* used);
-    int urt_spiffs_exists(const(char)* path, size_t path_len);
     int urt_spiffs_stat(const(char)* path, size_t path_len, ulong* size);
     int urt_spiffs_unlink(const(char)* path, size_t path_len);
     int urt_spiffs_rename(const(char)* from, size_t from_len, const(char)* to, size_t to_len);
-    int urt_spiffs_open(const(char)* path, size_t path_len, bool write, bool truncate);
+    int urt_spiffs_open(const(char)* path, size_t path_len, bool write, bool create, bool truncate);
     ptrdiff_t urt_spiffs_read(int fd, void* buffer, size_t length);
     ptrdiff_t urt_spiffs_write(int fd, const(void)* data, size_t length);
     void urt_spiffs_close(int fd);

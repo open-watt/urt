@@ -1,11 +1,11 @@
 // littlefs glue shared by every platform -- urt.file backend.
 //
-// The platform supplies the block device (urt_littlefs_bd_init) and the format
-// entry points; everything that maps urt.file onto littlefs lives here.
+// The platform supplies the block device (urt_littlefs_bd_init).
 //
 // littlefs has no notion of a file descriptor, so the handle table below maps
 // the small integers urt.file passes around onto lfs_file_t.
 
+#include <errno.h>
 #include <stddef.h>
 #include <string.h>
 
@@ -163,15 +163,6 @@ int urt_littlefs_info(uint64_t *total, uint64_t *used)
     return 0;
 }
 
-int urt_littlefs_exists(const char *path, size_t path_len)
-{
-    char buffer[OW_LFS_NAME_MAX + 1];
-    if (!urt_lfs_ready() || !urt_lfs_path(path, path_len, buffer, sizeof(buffer)))
-        return 0;
-    struct lfs_info info;
-    return lfs_stat(&urt_lfs, buffer, &info) == 0 && info.type == LFS_TYPE_REG;
-}
-
 int urt_littlefs_stat(const char *path, size_t path_len, uint64_t *size)
 {
     char buffer[OW_LFS_NAME_MAX + 1];
@@ -211,7 +202,7 @@ int urt_littlefs_rename(const char *from, size_t from_len, const char *to, size_
     return lfs_rename(&urt_lfs, a, b) == 0 ? 0 : -1;
 }
 
-int urt_littlefs_open(const char *path, size_t path_len, bool write, bool truncate)
+int urt_littlefs_open(const char *path, size_t path_len, bool write, bool create, bool truncate)
 {
     char buffer[OW_LFS_NAME_MAX + 1];
     if (!urt_lfs_ready() || !urt_lfs_path(path, path_len, buffer, sizeof(buffer)))
@@ -224,11 +215,13 @@ int urt_littlefs_open(const char *path, size_t path_len, bool write, bool trunca
         return -1;
     }
 
-    int flags = write ? (LFS_O_RDWR | LFS_O_CREAT) : LFS_O_RDONLY;
+    int flags = write ? LFS_O_RDWR : LFS_O_RDONLY;
+    if (create)
+        flags |= LFS_O_CREAT;
     if (write && truncate)
         flags |= LFS_O_TRUNC;
 
-    if (write)
+    if (create)
         urt_lfs_make_parents(buffer);
 
     memset(&urt_lfs_files[h].config, 0, sizeof(urt_lfs_files[h].config));
@@ -374,20 +367,23 @@ void urt_littlefs_dir_close(int h)
 }
 
 
-// Blocking; the platform's urt_littlefs_format_begin decides where it runs.
-int urt_littlefs_format_run(void)
+int urt_littlefs_format(void)
 {
+    if (urt_littlefs_open_handles())
+        return EBUSY;
+    for (int i = 0; i < OW_LFS_MAX_DIRS; ++i)
+        if (urt_lfs_dirs[i].used)
+            return EBUSY;
+
     if (!urt_lfs_configure())
-        return -1;
+        return EIO;
     if (urt_lfs_mounted)
     {
         lfs_unmount(&urt_lfs);
         urt_lfs_mounted = false;
     }
     int err = lfs_format(&urt_lfs, &urt_lfs_config);
-    if (err == 0)
-        urt_lfs_mount_state = 0;     // the partition is usable now; allow a mount retry
-    else
-        urt_lfs_last_error = err;
-    return err;
+    urt_lfs_last_error = err;
+    urt_lfs_mount_state = err == 0 ? 0 : -1;
+    return err == 0 ? 0 : EIO;
 }

@@ -699,6 +699,11 @@ ifeq ($(USE_LITTLEFS),)
     USE_LITTLEFS := 0
   endif
 endif
+ifneq ($(filter 1,$(USE_LITTLEFS) $(USE_SPIFFS)),)
+  ifeq ($(filter freertos,$(OS))$(filter bk7231n bk7231t bl808,$(PLATFORM)),)
+    $(error $(PLATFORM): an enabled embedded filesystem requires a storage worker port)
+  endif
+endif
 ifeq ($(USE_SPIFFS),1)
     DFLAGS := $(DFLAGS) $(VERSION_FLAG)UseSpiffs
 endif

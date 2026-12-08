@@ -1,6 +1,5 @@
 // littlefs block device for bare-metal parts: a region of the part's own flash,
-// through the flash driver the chip exports. Format runs inline; littlefs only
-// erases the superblock pair, so there is nothing long enough to hand off.
+// through the flash driver the chip exports.
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -11,7 +10,6 @@ extern bool urt_flash_fs_region(uint32_t *address, uint32_t *size, uint32_t *era
 extern bool urt_flash_read(uint32_t address, void *buffer, uint32_t size);
 extern bool urt_flash_program(uint32_t address, const void *data, uint32_t size);
 extern bool urt_flash_erase(uint32_t address, uint32_t size);
-extern int urt_littlefs_format_run(void);
 
 static uint32_t urt_lfs_base;
 
@@ -51,20 +49,4 @@ bool urt_littlefs_bd_init(struct lfs_config *config)
     config->block_size  = erase_size;
     config->block_count = size / erase_size;
     return true;
-}
-
-
-enum { OW_LFS_FORMAT_IDLE = 0, OW_LFS_FORMAT_RUNNING, OW_LFS_FORMAT_COMPLETE, OW_LFS_FORMAT_FAILED };
-
-static int urt_lfs_format_state = OW_LFS_FORMAT_IDLE;
-
-int urt_littlefs_format_begin(void)
-{
-    urt_lfs_format_state = urt_littlefs_format_run() == 0 ? OW_LFS_FORMAT_COMPLETE : OW_LFS_FORMAT_FAILED;
-    return 0;
-}
-
-int urt_littlefs_format_status(void)
-{
-    return urt_lfs_format_state;
 }

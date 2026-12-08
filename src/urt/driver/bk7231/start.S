@@ -159,6 +159,6 @@ Reset_Handler:
     .global __aeabi_read_tp
     .type __aeabi_read_tp, %function
 __aeabi_read_tp:
-    ldr     r0, =_tdata_start
+    ldr     r0, =_tls_base
     bx      lr
     .size __aeabi_read_tp, . - __aeabi_read_tp

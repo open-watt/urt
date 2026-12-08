@@ -203,6 +203,10 @@ else ifeq ($(PLATFORM),mt7621)
     BUILDNAME := mt7621
     PROCESSOR := 1004kc
     OS = baremetal
+else ifeq ($(PLATFORM),ipq6010)
+    BUILDNAME := ipq6010
+    PROCESSOR := cortex-a53
+    OS := baremetal
 else ifeq ($(PLATFORM),routeros)
     # MikroTik RouterOS container (ARM64 Linux). Packaging is consumer-side.
     BUILDNAME := routeros
@@ -273,6 +277,9 @@ endif
 ifdef PROCESSOR
   ifeq ($(PROCESSOR),aarch64-generic)
       ARCH = arm64
+  else ifeq ($(PROCESSOR),cortex-a53)
+      ARCH = arm64
+      MARCH = cortex-a53
   else ifeq ($(PROCESSOR),cortex-a7)
       ARCH = arm
       MARCH = cortex-a7
@@ -492,6 +499,9 @@ endif
 ifeq ($(PLATFORM),mt7621)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/mt7621)
 endif
+ifeq ($(PLATFORM),ipq6010)
+    URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/ipq6010 $(URT_SRCDIR)/urt/driver/arm64)
+endif
 ifeq ($(OS),windows)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/windows)
 endif
@@ -561,6 +571,9 @@ ifeq ($(PLATFORM),rp2350)
 endif
 ifeq ($(PLATFORM),mt7621)
     DFLAGS := $(DFLAGS) -d-version=MT7621 -d-version=CRuntime_Picolibc
+endif
+ifeq ($(PLATFORM),ipq6010)
+    DFLAGS := $(DFLAGS) -d-version=IPQ6010
 endif
 ifdef STM32_VARIANT
     DFLAGS := $(DFLAGS) -d-version=STM32 -d-version=CRuntime_Picolibc
@@ -717,7 +730,10 @@ ifeq ($(COMPILER),ldc)
             DFLAGS := $(DFLAGS) -mtriple=i686-linux-gnu -gcc=gcc
         endif
     else ifeq ($(ARCH),arm64)
-        ifeq ($(OS),freertos)
+        ifdef MARCH
+            DFLAGS := $(DFLAGS) -mcpu=$(MARCH)
+        endif
+        ifneq ($(filter freertos baremetal,$(OS)),)
             DFLAGS := $(DFLAGS) -mtriple=aarch64-none-elf
         else ifeq ($(OS),windows)
             DFLAGS := $(DFLAGS) -mtriple=aarch64-windows-msvc
@@ -853,7 +869,8 @@ ifeq ($(COMPILER),ldc)
         BAREMETAL_SRCS := start.S
       endif
 
-      ifdef BAREMETAL_DIR
+      # ARM64 builds vendor C objects even when the caller owns startup and linking.
+      ifneq ($(strip $(BAREMETAL_DIR) $(filter arm64,$(ARCH))),)
         ifeq ($(ARCH),arm)
           BAREMETAL_GCC    := arm-none-eabi-gcc
           BAREMETAL_NM     := arm-none-eabi-nm
@@ -863,6 +880,9 @@ ifeq ($(COMPILER),ldc)
           BAREMETAL_NM     := arm-none-eabi-nm
           MFPU ?= fpv5-sp-d16
           BAREMETAL_CFLAGS := -mcpu=$(MARCH) -mthumb -mfloat-abi=hard -mfpu=$(MFPU)
+        else ifeq ($(ARCH),arm64)
+          BAREMETAL_GCC    ?= aarch64-none-elf-gcc
+          BAREMETAL_CFLAGS := $(if $(MARCH),-mcpu=$(MARCH))
         else ifeq ($(ARCH),mipsel)
           BAREMETAL_GCC    := $(MIPSEL_GCC)
           BAREMETAL_NM     := $(MIPSEL_GCC:-gcc=-nm)
@@ -875,6 +895,9 @@ ifeq ($(COMPILER),ldc)
           BAREMETAL_NM     := riscv64-unknown-elf-nm
           BAREMETAL_CFLAGS := -march=$(MARCH) -mabi=$(MABI)
         endif
+      endif
+
+      ifdef BAREMETAL_DIR
         ifneq ($(URT_BUILDING),)
         BAREMETAL_LIBGCC ?= $(shell $(BAREMETAL_GCC) $(BAREMETAL_CFLAGS) --print-libgcc-file-name)
         PICOLIBC_SPECS_FILE := $(filter /%,$(shell $(BAREMETAL_GCC) --print-file-name=picolibc.specs 2>/dev/null))

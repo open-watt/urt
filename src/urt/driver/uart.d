@@ -21,7 +21,15 @@ else version (linux)
 else version (Windows)
     public import urt.driver.windows.uart;
 else
+{
     enum uint num_uarts = 0;
+    enum bool uart_has_pin_select = false;
+    enum bool uart_has_rs485 = false;
+    enum uint uart_data_bits = 0;
+    enum uint uart_parities = 0;
+    enum uint uart_stop_bits = 0;
+    enum uint uart_flow_controls = 0;
+}
 
 // Platforms that number their ports from the datasheet's UART1 declare their own.
 static if (!__traits(compiles, first_uart))

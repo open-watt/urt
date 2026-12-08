@@ -108,8 +108,13 @@ nothrow @nogc:
         finished = false;
     }
 
+    package bool valid() const
+        => fibre !is null;
+
     ~this()
     {
+        if (fibre is null)
+            return;
         assert(co_active() != fibre, "Can't delete the current fibre!");
 
         if (!finished)
@@ -408,7 +413,9 @@ else
 
     cothread_t co_create(size_t stack_size, coentry_t entry, void* data)
     {
-        assert(stack_size <= uint.max, "Stack size too large");
+        if (stack_size < save_state_len * size_t.sizeof + 16 ||
+            stack_size > uint.max - co_fibre_data.sizeof - guard_band || (stack_size & 15))
+            return null;
 
         // TODO: (chatgpt suggestions...)
 

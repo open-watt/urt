@@ -60,7 +60,8 @@ cothread_t co_derive(void[] memory, coentry_t entry, void* data)
 
 cothread_t co_create(size_t stack_size, coentry_t entry, void* data)
 {
-    assert(stack_size <= uint.max, "Stack size too large");
+    if (stack_size > uint.max)
+        return null;
 
     co_active();
 
@@ -71,10 +72,17 @@ cothread_t co_create(size_t stack_size, coentry_t entry, void* data)
     }
 
     auto fdata = alloc!co_fibre_data(MemFlags.fast);
+    if (fdata is null)
+        return null;
     fdata.user_data = data;
     fdata.coentry = entry;
     fdata.stack_size = cast(uint)stack_size;
     fdata.fiber = CreateFiber(stack_size, &co_thunk, fdata);
+    if (!fdata.fiber)
+    {
+        free(fdata);
+        return null;
+    }
     return fdata;
 }
 

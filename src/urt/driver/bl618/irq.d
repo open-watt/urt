@@ -242,14 +242,15 @@ unittest
     }
 
     {
-        import urt.driver.timer : mtime_read, oneshot_cancel, oneshot_set;
+        import urt.driver.timer : mtime_read, oneshot_cancel, oneshot_set, TimerOneShot;
 
         __gshared uint magic;
         static void probe() { magic = 0xCAFE_F00D; }
         magic = 0;
 
         immutable was_global = irq_enable();
-        oneshot_set(mtime_read() + 1_000, &probe);
+        TimerOneShot shot;
+        oneshot_set(shot, mtime_read() + 1_000, &probe);
 
         // Nothing at D level can hold a value in a specific caller-saved register across the trap.
         uint t0_after;
@@ -271,7 +272,7 @@ unittest
             : "m" (magic)
             : "t0", "t1", "t2", "t4", "memory";
         }
-        oneshot_cancel();
+        oneshot_cancel(shot);
         if (!was_global)
             irq_disable();
 

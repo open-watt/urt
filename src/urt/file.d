@@ -19,7 +19,7 @@ version (HasFileBackend)
 
     version (UseLittleFS)
     {
-        import urt.fs.littlefs;
+        import urt.driver.fs.littlefs;
         private alias LittleFsBackends = AliasSeq!(LittleFsBackend);
     }
     else
@@ -27,7 +27,7 @@ version (HasFileBackend)
 
     version (UseSpiffs)
     {
-        import urt.fs.spiffs;
+        import urt.driver.fs.spiffs;
         private alias SpiffsBackends = AliasSeq!(SpiffsBackend);
     }
     else
@@ -35,7 +35,7 @@ version (HasFileBackend)
 
     version (UseTuyaUF)
     {
-        import urt.fs.tuya_uf : TuyaUfBackend;
+        import urt.driver.fs.tuya_uf : TuyaUfBackend;
         private alias TuyaUfBackends = AliasSeq!(TuyaUfBackend);
     }
     else
@@ -51,7 +51,7 @@ version (HasFileBackend)
         return flat;
     }();
     static if (has_flat_backend)
-        private import urt.fs.flat_directory : FlatDirectory;
+        private import urt.driver.fs.flat_directory : FlatDirectory;
 
     private enum : int { seek_set = 0, seek_cur = 1, seek_end = 2 }
 }

@@ -2,8 +2,18 @@ module urt.fs.spiffs;
 
 version (UseSpiffs):
 
+import urt.file.types : EmbeddedFileWorkerSupported;
+
 nothrow @nogc:
 
+static if (EmbeddedFileWorkerSupported)
+{
+    bool register_spiffs_filesystem()
+    {
+        import urt.driver.fs.preempt_worker : register_embedded_filesystem;
+        return register_embedded_filesystem!SpiffsBackend(SpiffsBackend.name);
+    }
+}
 
 enum SpiffsFormatState : ubyte
 {

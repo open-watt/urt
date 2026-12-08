@@ -2,10 +2,10 @@ module urt.file;
 
 import urt.atomic : MemoryOrder, atomicLoad, atomicStore, cas;
 import urt.string : MaxStringLen, String, make_string;
-import urt.time : SysTime;
 
 static import native = urt.driver.fs.native;
 
+public import urt.file.types;
 public import urt.result;
 // Existing callers can keep importing urt.file while they migrate to requests.
 public import urt.file.sync;
@@ -16,70 +16,6 @@ else version (Posix)
     import urt.internal.stdc.errno;
 
 nothrow @nogc:
-
-enum FileResult
-{
-    Success,
-    Failure,
-    AccessDenied,
-    AlreadyExists,
-    DiskFull,
-    NotFound,
-    NoData
-}
-
-enum FileOpenMode
-{
-    Write,
-    ReadWrite,
-    ReadExisting,
-    ReadWriteExisting,
-    WriteTruncate,
-    ReadWriteTruncate,
-    WriteAppend,
-    ReadWriteAppend
-}
-
-enum FileOpenFlags
-{
-    None            = 0,
-    NoBuffering     = (1 << 1), // The file or device is being opened with no system caching for data reads and writes.
-    RandomAccess    = (1 << 2), // Access is intended to be random. The system can use this as a hint to optimize file caching. Mutually exclusive with `SequentialScan`.
-    Sequential      = (1 << 3), // Access is intended to be sequential from beginning to end. The system can use this as a hint to optimize file caching. Mutually exclusive with `RandomAccess`.
-}
-
-enum FileAttributeFlag
-{
-    None            = 0,
-    Directory       = (1 << 0),
-    Hidden          = (1 << 1),
-    ReadOnly        = (1 << 2),
-    Symlink         = (1 << 3),
-}
-
-struct FileAttributes
-{
-    FileAttributeFlag attributes;
-    ulong size;
-
-    SysTime createTime;
-    SysTime accessTime;
-    SysTime writeTime;
-}
-
-// One entry from a Directory walk. `name` points at storage owned by the
-// Directory, so it lives only until the next read or the close.
-struct DirEntry
-{
-    const(char)[] name;
-    ulong size;
-    FileAttributeFlag attributes;
-
-    bool is_directory() const pure nothrow @nogc
-        => (attributes & FileAttributeFlag.Directory) != 0;
-    bool is_symlink() const pure nothrow @nogc
-        => (attributes & FileAttributeFlag.Symlink) != 0;
-}
 
 FileResult file_result(Result result)
 {

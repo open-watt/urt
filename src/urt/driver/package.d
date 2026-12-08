@@ -19,13 +19,36 @@ extern(C) void urt_standard_init()
     wifi_ap_init();
     i2c_init();
 
-    import urt.file : FileQueueSupported;
+    import urt.file : EmbeddedFileWorkerSupported, FileQueueSupported;
+    import urt.file : mount_file_backend;
     static if (FileQueueSupported)
     {
         import urt.driver.fs.host : register_native_filesystem;
-        import urt.file : mount_file_backend;
         if (register_native_filesystem())
             mount_file_backend("", "native");
+    }
+    static if (EmbeddedFileWorkerSupported)
+    {
+        import urt.file : file_mounts;
+
+        version (UseLittleFS)
+        {
+            import urt.fs.littlefs : register_littlefs_filesystem;
+            if (register_littlefs_filesystem())
+                mount_file_backend("", "littlefs");
+        }
+        version (UseSpiffs)
+        {
+            import urt.fs.spiffs : register_spiffs_filesystem;
+            if (register_spiffs_filesystem() && !file_mounts.has_root())
+                mount_file_backend("", "spiffs");
+        }
+        version (UseTuyaUF)
+        {
+            import urt.fs.tuya_uf : register_tuya_uf_filesystem;
+            if (register_tuya_uf_filesystem() && !file_mounts.has_root())
+                mount_file_backend("", "uf");
+        }
     }
 }
 

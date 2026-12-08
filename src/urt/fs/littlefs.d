@@ -2,8 +2,18 @@ module urt.fs.littlefs;
 
 version (UseLittleFS):
 
+import urt.file.types : EmbeddedFileWorkerSupported;
+
 nothrow @nogc:
 
+static if (EmbeddedFileWorkerSupported)
+{
+    bool register_littlefs_filesystem()
+    {
+        import urt.driver.fs.preempt_worker : register_embedded_filesystem;
+        return register_embedded_filesystem!LittleFsBackend(LittleFsBackend.name);
+    }
+}
 
 enum LittleFsFormatState : ubyte
 {

@@ -116,6 +116,9 @@ struct PreemptibleWorkerPort
     void* context;
 }
 
+version (FreeRTOS)
+    public import urt.driver.freertos.preempt_worker : PreemptibleWorker;
+else
 // The owner reactor and timer IRQ must run on the same execution context.
 struct PreemptibleWorker
 {
@@ -199,6 +202,9 @@ nothrow @nogc:
         atomicStore!(MemoryOrder.release)(_state, State.paused);
         return true;
     }
+
+    bool submit(FibreEntryFunc handler, void* user_data, Completion on_completion)
+        => start(handler, user_data, null, on_completion);
 
     // An accepted timer IRQ must switch back to the main fibre at IRQ exit.
     bool preempt_from_interrupt(uint slice)
@@ -518,7 +524,8 @@ ResumeHandler do_yield(ref Fibre yielding, AwakenEvent awaken_event)
 }
 
 
-unittest
+version (FreeRTOS) {}
+else unittest
 {
     import urt.time : usecs;
 

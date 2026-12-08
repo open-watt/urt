@@ -75,7 +75,8 @@ static if (FileQueueSupported)
                 operation.state() != FileOperationState.idle)
                 return FileAdmission.invalid;
 
-            if (request.kind() == FileRequestKind.replace && !FileRenameReplaces)
+            if (request.kind() == FileRequestKind.format ||
+                (request.kind() == FileRequestKind.replace && !FileRenameReplaces))
                 return FileAdmission.unsupported;
 
             const reserved = _jobs.free_space() == 0;
@@ -200,6 +201,8 @@ private:
         {
             case FileRequestKind.invalid:
                 return InternalResult.invalid_parameter;
+            case FileRequestKind.format:
+                return InternalResult.unsupported;
             case FileRequestKind.backend_call:
                 (*request.callback_work())();
                 return Result.success;

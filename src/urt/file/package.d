@@ -251,7 +251,7 @@ enum FileRequestKind : ubyte
 {
     invalid, open, read_at, write_at, get_size, sync, close, stat, rename, replace, remove,
     create_directory, remove_directory, sync_directory, open_directory,
-    read_directory, close_directory, backend_call,
+    read_directory, close_directory, backend_call, format,
 }
 
 // The backend owns user_data while the handle is open. It can use a pointer
@@ -404,6 +404,10 @@ nothrow @nogc:
 
     static FileRequest sync_directory(const(char)[] path)
         => FileRequest(FileRequestKind.sync_directory, path);
+
+    // Format the volume at an exact mount point. An empty path selects the root.
+    static FileRequest format(const(char)[] mount_path = null)
+        => FileRequest(FileRequestKind.format, mount_path);
 
     static FileRequest open_directory(ref DirectoryHandle directory, const(char)[] path)
     {
@@ -661,6 +665,8 @@ nothrow @nogc:
             if (!canonical(source))
                 return FileAdmission.invalid;
             backend = resolve(source, path);
+            if (request.kind() == FileRequestKind.format && path.length)
+                return FileAdmission.invalid;
 
             if (request.kind() == FileRequestKind.rename || request.kind() == FileRequestKind.replace)
             {
@@ -879,6 +885,9 @@ unittest
                 case FileRequestKind.remove_directory:
                 case FileRequestKind.sync_directory:
                     break;
+                case FileRequestKind.format:
+                    assert(request.path().length == 0);
+                    break;
             }
             operation.complete(result, FileCallbackContext.thread, count, at_end);
         }
@@ -931,6 +940,12 @@ unittest
         target.dispatch();
         assert(completions == before + 1);
     }
+
+    assert(table.submit(operation, FileRequest.format("/share/child")) == FileAdmission.invalid);
+    run(network, FileRequest.format("/share"));
+    operation.reset();
+    run(local, FileRequest.format());
+    operation.reset();
 
     FileAttributes attributes;
     run(local, FileRequest.stat("", attributes));

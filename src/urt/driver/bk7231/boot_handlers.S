@@ -277,6 +277,12 @@ do_irq:
     sub     lr, lr, #4
     stmfd   sp!, {r0-r3, r12, lr}
     bl      intc_irq
+#ifdef URT_BEKEN_PREEMPT_WORKER
+    ldr     r0, =arm_worker_irq_pending
+    ldr     r0, [r0]
+    cmp     r0, #0
+    bne     arm_worker_irq_tail
+#endif
     ldmfd   sp!, {r0-r3, r12, pc}^
     .size do_irq, . - do_irq
 

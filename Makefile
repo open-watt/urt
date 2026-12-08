@@ -151,6 +151,10 @@ endif
 # breakage before downstream projects update.
 # =======================================================================
 
+ifneq ($(filter boot_handlers_preempt.S,$(BAREMETAL_SRCS)),)
+$(OBJDIR)/boot_handlers_preempt.o: $(BAREMETAL_DIR)/boot_handlers.S
+endif
+
 CI_PLATFORMS := \
     esp32 esp32-s2 esp32-s3 esp32-c2 esp32-c3 esp32-c5 esp32-c6 esp32-h2 esp32-p4 \
     bl618 bk7231n bk7231t rp2350 stm32f4 stm32f7 stm32h7 bl808 bl808_d0

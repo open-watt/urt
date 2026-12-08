@@ -270,6 +270,15 @@ fiq_handler:
     .size fiq_handler, . - fiq_handler
 
     .balign 32
+    .pushsection .bss.arm_worker_irq_target, "aw", %nobits
+    .balign 4
+    .global arm_worker_irq_target
+    .type arm_worker_irq_target, %object
+arm_worker_irq_target:
+    .space 4
+    .size arm_worker_irq_target, . - arm_worker_irq_target
+    .popsection
+
     .global do_irq
     .type do_irq, %function
 do_irq:
@@ -277,6 +286,11 @@ do_irq:
     sub     lr, lr, #4
     stmfd   sp!, {r0-r3, r12, lr}
     bl      intc_irq
+    @ The worker publishes a target only when preemption is pending.
+    ldr     r0, =arm_worker_irq_target
+    ldr     r0, [r0]
+    cmp     r0, #0
+    bxne    r0
     ldmfd   sp!, {r0-r3, r12, pc}^
     .size do_irq, . - do_irq
 

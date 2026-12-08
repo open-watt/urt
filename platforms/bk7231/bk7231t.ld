@@ -139,6 +139,8 @@ SECTIONS
     } > SRAM AT > FLASH
 
     _tdata_load = LOADADDR(.tdata);
+    /* ARM EABI thread pointer precedes the aligned static TLS block. */
+    _tls_base = ((SIZEOF(.tdata) ? ADDR(.tdata) : ADDR(.tbss)) - 8) & ~(MAX(ALIGNOF(.tdata), ALIGNOF(.tbss)) - 1);
 
     .data : ALIGN(4)
     {

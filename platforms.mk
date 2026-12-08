@@ -615,6 +615,12 @@ ifdef STM32_VARIANT
 endif
 ifneq ($(filter bk7231n bk7231t,$(PLATFORM)),)
     DFLAGS := $(DFLAGS) -d-version=Beken -d-version=CRuntime_Picolibc
+    ifeq ($(BEKEN_PREEMPT_WORKER),1)
+        ifneq ($(OS),baremetal)
+            $(error BEKEN_PREEMPT_WORKER requires bare metal)
+        endif
+        DFLAGS += $(VERSION_FLAG)BekenPreemptibleWorker
+    endif
     ifeq ($(PLATFORM),bk7231n)
         DFLAGS := $(DFLAGS) -d-version=BK7231N -L--wrap=ke_mgmt_packet_tx
     else
@@ -868,7 +874,11 @@ ifeq ($(COMPILER),ldc)
         BAREMETAL_SRCS := start.S
       else ifneq ($(filter bk7231n bk7231t,$(PLATFORM)),)
         BAREMETAL_DIR  := $(URT_SRCDIR)/urt/driver/bk7231
-        BAREMETAL_SRCS := start.S boot_handlers.S portasm.s
+        ifeq ($(BEKEN_PREEMPT_WORKER),1)
+          BAREMETAL_SRCS := start.S boot_handlers_preempt.S portasm.s
+        else
+          BAREMETAL_SRCS := start.S boot_handlers.S portasm.s
+        endif
       else ifeq ($(PLATFORM),rp2350)
         BAREMETAL_DIR  := $(URT_SRCDIR)/urt/driver/rp2350
         BAREMETAL_SRCS := start.S

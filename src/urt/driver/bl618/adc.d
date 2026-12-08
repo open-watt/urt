@@ -7,7 +7,7 @@ import core.volatile : volatileLoad, volatileStore;
 
 import urt.attribute : critical;
 import urt.driver.adc;
-import urt.driver.bl618.timer : mtime_read;
+import urt.driver.bl618.timer : mtime_freq_hz, mtime_read;
 import urt.result : InternalResult, Result;
 
 nothrow @nogc:
@@ -20,13 +20,7 @@ Result adc_hw_open(ref Adc adc, ref const AdcConfig config)
     if (_open)
         return InternalResult.already_exists;
 
-    _clock_before = read(adc_clock);
-    write(clock_gates, read(clock_gates) | adc_dac_gate);
-    write(adc_clock, _clock_before & ~adc_clock_enable);
-    uint clock = (_clock_before & ~adc_clock_fields) | adc_clock_xclk | 1;
-    write(adc_clock, clock);
-    write(adc_clock, clock | adc_clock_enable);
-
+    enable_adc_clock();
     write(command, global_enable | soft_reset);
     wait_us(2);
     write(command, global_enable);
@@ -37,18 +31,9 @@ Result adc_hw_open(ref Adc adc, ref const AdcConfig config)
     wait_us(1_000);
     write(command, global_enable);
 
-    write(config1, 2u << 29 | 1u << 27 | 5u << 18); // 1.82 V, 1.1 V, /20, 12-bit one-shot
-    wait_us(2);
-    write(config2, 2u << 28 | 1u << 25 | 1u << 22 | 2u << 15 | 1u << 13 | 8u << 9 | 1u << 7);
-    write(command, global_enable | negative_ground | mic2_differential);
-    write(calibration, read(calibration) & ~0xFFFFu);
-    write(saturation, read(saturation) | (3u << 8));
+    configure_analog();
     clear_fifo();
-
-    uint trim = 0;
-    if ((read(efuse_control) & (efuse_loaded | efuse_busy)) == efuse_loaded)
-        trim = read(efuse_adc_trim);
-    _gain = trim_gain(trim);
+    _gain = factory_gain();
 
     _open = true;
     adc.handle = &_open;
@@ -98,7 +83,7 @@ Result adc_hw_read_raw(ref Adc adc, ref const AdcInput input, out uint value)
     ulong started = mtime_read();
     while (!(read(fifo_config) & fifo_count_mask))
     {
-        if (mtime_read() - started >= 1_000)
+        if (mtime_read() - started >= ticks_for_us(1_000))
             return InternalResult.timeout;
     }
 
@@ -138,20 +123,13 @@ void adc_hw_close(ref Adc adc)
 
     write(command, 0);
     clear_fifo();
-    write(adc_clock, (read(adc_clock) & ~adc_clock_fields) | (_clock_before & adc_clock_fields));
-    // The bus gate is shared with DAC.
+    restore_adc_clock();
     _open = false;
 }
 
 
 private:
 
-enum uint adc_clock = 0x2000_0110;
-enum uint clock_gates = 0x2000_0584;
-enum uint adc_dac_gate = 1u << 2;
-enum uint adc_clock_enable = 1u << 8;
-enum uint adc_clock_xclk = 1u << 7;
-enum uint adc_clock_fields = adc_clock_enable | adc_clock_xclk | 0x3F;
 enum uint command = 0x2000_F90C;
 enum uint config1 = 0x2000_F910;
 enum uint config2 = 0x2000_F914;
@@ -169,6 +147,14 @@ enum uint fifo_clear = 1u << 1;
 enum uint fifo_status_clear = 7u << 8;
 enum uint fifo_interrupt_mask = 7u << 12;
 enum uint fifo_count_mask = 0x3Fu << 16;
+
+// BL618 integration: ADC clock, analog pad routing and factory trim.
+enum uint adc_clock = 0x2000_0110;
+enum uint clock_gates = 0x2000_0584;
+enum uint adc_dac_gate = 1u << 2;
+enum uint adc_clock_enable = 1u << 8;
+enum uint adc_clock_xclk = 1u << 7;
+enum uint adc_clock_fields = adc_clock_enable | adc_clock_xclk | 0x3F;
 enum uint gpio_config = 0x2000_08C4;
 enum uint gpio_analog = 10u << 8;
 enum uint gpio_interrupt_clear = 1u << 20;
@@ -197,9 +183,19 @@ void write(uint reg, uint value)
 
 void wait_us(uint duration)
 {
-    // The BL618 machine timer runs at 1 MHz.
+    const ticks = ticks_for_us(duration);
     ulong started = mtime_read();
-    while (mtime_read() - started < duration) {}
+    while (mtime_read() - started < ticks) {}
+}
+
+pragma(inline, true)
+ulong ticks_for_us(uint duration)
+{
+    enum timer_units = 1_000_000;
+    static if (mtime_freq_hz % timer_units == 0)
+        return ulong(duration) * (mtime_freq_hz / timer_units);
+    else
+        return (ulong(duration) * mtime_freq_hz + timer_units - 1) / timer_units;
 }
 
 void clear_fifo()
@@ -213,6 +209,32 @@ void start_conversion(uint cmd)
     write(command, cmd);
     wait_us(100);
     write(command, cmd | conversion_start);
+}
+
+void enable_adc_clock()
+{
+    _clock_before = read(adc_clock);
+    write(clock_gates, read(clock_gates) | adc_dac_gate);
+    write(adc_clock, _clock_before & ~adc_clock_enable);
+    const clock = (_clock_before & ~adc_clock_fields) | adc_clock_xclk | 1;
+    write(adc_clock, clock);
+    write(adc_clock, clock | adc_clock_enable);
+}
+
+void restore_adc_clock()
+{
+    write(adc_clock, (read(adc_clock) & ~adc_clock_fields) | (_clock_before & adc_clock_fields));
+    // The bus gate is shared with DAC.
+}
+
+void configure_analog()
+{
+    write(config1, 2u << 29 | 1u << 27 | 5u << 18); // 1.82 V, 1.1 V, /20, 12-bit one-shot
+    wait_us(2);
+    write(config2, 2u << 28 | 1u << 25 | 1u << 22 | 2u << 15 | 1u << 13 | 8u << 9 | 1u << 7);
+    write(command, global_enable | negative_ground | mic2_differential);
+    write(calibration, read(calibration) & ~0xFFFFu);
+    write(saturation, read(saturation) | (3u << 8));
 }
 
 uint pin_register(ubyte channel)
@@ -238,7 +260,14 @@ uint reference_mv(AdcAttenuation attenuation)
     return 0;
 }
 
-// Use the ROM-loaded eFuse shadow. A missing or invalid trim falls back to nominal gain.
+uint factory_gain()
+{
+    // A missing or busy ROM-loaded eFuse shadow falls back to nominal gain.
+    if ((read(efuse_control) & (efuse_loaded | efuse_busy)) != efuse_loaded)
+        return 0;
+    return trim_gain(read(efuse_adc_trim));
+}
+
 uint trim_gain(uint word)
 {
     uint trim = (word >> 14) & 0xFFF;

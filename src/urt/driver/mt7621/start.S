@@ -23,8 +23,13 @@ __vectors:
     nop
 
 /* The o32 caller-saved set plus HI/LO; _irq_dispatch preserves the rest. */
+#ifdef URT_MT7621_PREEMPT_WORKER
+    .equ    irq_frame_size, 104
+#else
+    .equ    irq_frame_size, 96
+#endif
 irq_entry:
-    addiu   $sp, $sp, -96
+    addiu   $sp, $sp, -irq_frame_size
     sw      $at, 16($sp)
     sw      $v0, 20($sp)
     sw      $v1, 24($sp)
@@ -48,6 +53,23 @@ irq_entry:
     mflo    $k0
     jal     _irq_dispatch
     sw      $k0, 92($sp)
+#ifdef URT_MT7621_PREEMPT_WORKER
+    la      $k0, mips_worker_irq_pending
+    lw      $k0, 0($k0)
+    beqz    $k0, irq_restore
+    nop
+    jal     mips_worker_should_park
+    addiu   $a0, $sp, irq_frame_size
+    beqz    $v0, irq_restore
+    nop
+    mfc0    $k0, $14
+    sw      $k0, 96($sp)
+    la      $k0, mips_worker_trampoline
+    mtc0    $k0, $14
+    ehb
+    eret
+irq_restore:
+#endif
     lw      $k0, 88($sp)
     mthi    $k0
     lw      $k0, 92($sp)
@@ -70,8 +92,25 @@ irq_entry:
     lw      $t8, 76($sp)
     lw      $t9, 80($sp)
     lw      $ra, 84($sp)
-    addiu   $sp, $sp, 96
+    addiu   $sp, $sp, irq_frame_size
     eret
+
+#ifdef URT_MT7621_PREEMPT_WORKER
+/* Preserve the IRQ frame across the normal fibre switch. EPC names the branch
+ * itself on an interrupted delay slot, so eret also handles that case. */
+mips_worker_trampoline:
+    jal     mips_worker_yield
+    nop
+    mfc0    $k0, $12
+    ori     $k0, $k0, 2            /* EXL: protect EPC from an intervening IRQ */
+    mtc0    $k0, $12
+    ehb
+    lw      $k0, 96($sp)
+    mtc0    $k0, $14
+    ehb
+    b       irq_restore
+    nop
+#endif
 
 /* Faults run on their own stack: the one that faulted may be the problem. */
 exc_entry:

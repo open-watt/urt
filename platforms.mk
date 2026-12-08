@@ -517,6 +517,9 @@ ifdef STM32_VARIANT
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/stm32)
 endif
 ifeq ($(PLATFORM),mt7621)
+    ifeq ($(MT7621_PREEMPT_WORKER),1)
+        DFLAGS += $(VERSION_FLAG)MT7621PreemptibleWorker
+    endif
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/mt7621)
 endif
 ifeq ($(OS),windows)
@@ -887,7 +890,11 @@ ifeq ($(COMPILER),ldc)
         BAREMETAL_SRCS := start.S
       else ifeq ($(PLATFORM),mt7621)
         BAREMETAL_DIR  := $(URT_SRCDIR)/urt/driver/mt7621
-        BAREMETAL_SRCS := start.S
+        ifeq ($(MT7621_PREEMPT_WORKER),1)
+          BAREMETAL_SRCS := start_preempt.S
+        else
+          BAREMETAL_SRCS := start.S
+        endif
       endif
 
       ifdef BAREMETAL_DIR

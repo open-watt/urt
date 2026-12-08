@@ -1,4 +1,4 @@
-module urt.fs.spiffs;
+module urt.driver.fs.spiffs;
 
 version (UseSpiffs):
 

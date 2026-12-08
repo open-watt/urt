@@ -1,10 +1,10 @@
-module urt.fs.flat_directory;
+module urt.driver.fs.flat_directory;
 
 nothrow @nogc:
 
 // Synthesize directory entries from slash-separated names in a flat backend.
 // Backend supplies scan_open, scan_read and scan_close.
-struct FlatDirectory
+package(urt) struct FlatDirectory
 {
 nothrow @nogc:
 

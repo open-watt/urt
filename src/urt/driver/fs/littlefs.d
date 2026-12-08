@@ -1,4 +1,4 @@
-module urt.fs.littlefs;
+module urt.driver.fs.littlefs;
 
 version (UseLittleFS):
 

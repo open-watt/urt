@@ -5,6 +5,8 @@ import urt.result : InternalResult, Result;
 
 version (Espressif)
     public import urt.driver.esp32.adc;
+else version (BL618)
+    public import urt.driver.bl618.adc;
 else
     enum uint num_adc = 0;
 

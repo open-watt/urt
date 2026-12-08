@@ -1,6 +1,6 @@
 module urt.driver.fs.host;
 
-import urt.atomic : MemoryOrder, atomicLoad, atomicStore;
+import urt.atomic : MemoryOrder, atomicExchange, atomicLoad, atomicStore;
 import urt.file;
 import urt.result : InternalResult, Result;
 
@@ -78,14 +78,21 @@ static if (FileQueueSupported)
             if (request.kind() == FileRequestKind.replace && !FileRenameReplaces)
                 return FileAdmission.unsupported;
 
-            if (_jobs.free_space() == 0)
+            const reserved = _jobs.free_space() == 0;
+            if (reserved && (request.kind() != FileRequestKind.backend_call ||
+                             atomicLoad!(MemoryOrder.acquire)(_reserved) != 0))
                 return FileAdmission.busy;
 
             if (!operation.accept(request))
                 return FileAdmission.invalid;
 
-            *_jobs.reserve() = cast(size_t)&operation;
-            _jobs.commit();
+            if (reserved)
+                atomicStore!(MemoryOrder.release)(_reserved, cast(size_t)&operation);
+            else
+            {
+                *_jobs.reserve() = cast(size_t)&operation;
+                _jobs.commit();
+            }
             _wake.signal();
             return FileAdmission.accepted;
         }
@@ -109,6 +116,8 @@ static if (FileQueueSupported)
         Thread _worker;
         ThreadId _owner;
         shared bool _stopping;
+        // The submitter can issue one blocking request even when the async ring is full.
+        shared size_t _reserved;
         Semaphore _wake;
         // The ring's bulk methods require value-copyable elements.
         SPSCRing!(size_t, capacity + 1) _jobs;
@@ -119,15 +128,17 @@ static if (FileQueueSupported)
             {
                 _wake.wait();
                 auto slot = _jobs.peek();
-                if (!slot)
+                auto next = slot ? *slot : atomicExchange!(MemoryOrder.acquire)(&_reserved, cast(size_t)0);
+                if (slot)
+                    _jobs.pop(1);
+                if (next == 0)
                 {
                     if (atomicLoad!(MemoryOrder.acquire)(_stopping))
                         return;
                     continue;
                 }
 
-                auto operation = cast(FileOperation*)*slot;
-                _jobs.pop(1);
+                auto operation = cast(FileOperation*)next;
                 bool wake;
                 if (!operation.begin_execution(FileCallbackContext.thread, wake))
                     continue;
@@ -189,6 +200,9 @@ private:
         {
             case FileRequestKind.invalid:
                 return InternalResult.invalid_parameter;
+            case FileRequestKind.backend_call:
+                (*request.callback_work())();
+                return Result.success;
             case FileRequestKind.open:
                 return native.open(request.file()._native, path, request.mode(), request.flags());
             case FileRequestKind.read_at:
@@ -233,6 +247,7 @@ unittest
     import urt.fibre : AwakenEvent, YieldResult;
     import urt.driver.fs.native : file_exists, get_temp_filename;
     import urt.mem.temp : tconcat;
+    import urt.file.sync : wait_for_native_callback;
     import urt.system : sleep;
     import urt.time : Timer, msecs, seconds;
     import urt.util : InPlace;
@@ -293,6 +308,14 @@ unittest
     FileQueue queue;
     assert(queue.start());
     scope(exit) queue.stop();
+
+    ThreadId completion_thread;
+    scope FileBackendCall work = ()
+    {
+        completion_thread = current_thread_id();
+    };
+    assert(wait_for_native_callback(queue.backend(), &work) == FileAdmission.accepted);
+    assert(completion_thread != current_thread_id());
 
     Notify notify;
     notify.owner = current_thread_id();
@@ -446,6 +469,13 @@ unittest
             assert(request.state() == FileOperationState.idle);
     }
     assert(!pending[0].cancel());
+    bool reserved_ran;
+    scope FileBackendCall reserved_work = ()
+    {
+        reserved_ran = true;
+    };
+    auto reserved = &pending[$ - 1];
+    assert(queue.submit(*reserved, FileRequest.backend_call(&reserved_work)) == FileAdmission.accepted);
     notify.gate.signal();
     assert(notify.done.wait(10.seconds));
     queue.stop();
@@ -457,6 +487,8 @@ unittest
         assert(request.result() == InternalResult.aborted);
         assert(request.bytes_transferred() == 0);
     }
+    assert(pending_notify.done.try_wait());
+    assert(reserved_ran && reserved.state() == FileOperationState.complete);
     assert(!pending_notify.done.try_wait());
     assert(file_exists(active));
 

@@ -1,10 +1,12 @@
 module urt.async;
 
+import urt.atomic : MemoryOrder, atomicLoad, atomicStore;
 import urt.fibre;
 import urt.lifetime;
 import urt.mem;
 import urt.mem.freelist;
 import urt.meta.tuple;
+import urt.time : Duration, msecs;
 import urt.traits;
 
 public import urt.fibre : yield, sleep, aborting, YieldResult;
@@ -95,6 +97,194 @@ void async_update()
     }
 }
 
+
+// One tick on the 1 kHz OpenWatt FreeRTOS configurations.
+enum default_worker_quantum = 1.msecs;
+
+enum WorkerPause : ubyte
+{
+    timeslice,
+    voluntary,
+    waiting,
+}
+
+struct PreemptibleWorkerPort
+{
+    // Arm the timer as part of entering the worker context.
+    void function(void* context, ref PreemptibleWorker worker, ref Fibre fibre, Duration quantum, uint slice) nothrow @nogc resume;
+    void function(void* context) nothrow @nogc disarm;
+    void* context;
+}
+
+version (FreeRTOS)
+    public import urt.driver.freertos.preempt_worker : PreemptibleWorker;
+else
+// The owner reactor and timer IRQ must run on the same execution context.
+struct PreemptibleWorker
+{
+nothrow @nogc:
+    @disable this(ref PreemptibleWorker);
+    @disable this(PreemptibleWorker);
+
+    alias Pause = void function(ref PreemptibleWorker, WorkerPause, void*) nothrow @nogc;
+    alias Completion = void function(ref PreemptibleWorker, void*) nothrow @nogc;
+
+    bool init(PreemptibleWorkerPort port, size_t stack_size)
+    {
+        if (_port.resume || !port.resume || !port.disarm || stack_size == 0)
+            return false;
+        _port = port;
+        _stack_size = stack_size;
+        return true;
+    }
+
+    // The timeslice callback runs in IRQ context before the port parks the worker.
+    bool start(FibreEntryFunc handler, void* user_data, Pause on_pause, Completion on_completion, Duration quantum = default_worker_quantum)
+    {
+        if (!_port.resume || !handler || pending() || is_in_fibre() || quantum <= Duration.zero)
+            return false;
+        if (_fibre is null)
+        {
+            auto fibre = alloc!Fibre(&run, &on_fibre_yield, cast(void*)&this, _stack_size);
+            if (fibre is null)
+                return false;
+            if (!fibre.valid())
+            {
+                free(fibre);
+                return false;
+            }
+            _fibre = fibre;
+        }
+        else
+            _fibre.recycle(&run, cast(void*)&this);
+
+        _handler = handler;
+        _user_data = user_data;
+        _on_pause = on_pause;
+        _on_completion = on_completion;
+        atomicStore!(MemoryOrder.release)(_state, State.paused);
+        return resume(quantum);
+    }
+
+    bool resume(Duration quantum = default_worker_quantum)
+    {
+        if (state() != State.paused || is_in_fibre() || quantum <= Duration.zero)
+            return false;
+
+        if (_wait !is null)
+        {
+            _wait.update();
+            if (!_wait.ready())
+                return false;
+            _wait = null;
+        }
+
+        ++_slice;
+        if (_slice == 0)
+            ++_slice;
+        atomicStore!(MemoryOrder.release)(_state, State.running);
+        _port.resume(_port.context, this, *_fibre, quantum, _slice);
+        _port.disarm(_port.context);
+
+        assert(state() == State.parking);
+        if (_fibre.is_finished())
+        {
+            auto completion = _on_completion;
+            auto data = _user_data;
+            atomicStore!(MemoryOrder.release)(_state, State.idle);
+            if (completion)
+                completion(this, data);
+            return true;
+        }
+
+        if (_pause != WorkerPause.timeslice && _on_pause)
+            _on_pause(this, _pause, _user_data);
+        atomicStore!(MemoryOrder.release)(_state, State.paused);
+        return true;
+    }
+
+    bool submit(FibreEntryFunc handler, void* user_data, Completion on_completion)
+        => start(handler, user_data, null, on_completion);
+
+    // An accepted timer IRQ must switch back to the main fibre at IRQ exit.
+    bool preempt_from_interrupt(uint slice)
+    {
+        if (state() != State.running || slice != _slice || !is_in_fibre() || &get_fibre() !is _fibre)
+            return false;
+
+        _pause = WorkerPause.timeslice;
+        atomicStore!(MemoryOrder.release)(_state, State.parking);
+        if (_on_pause)
+            _on_pause(this, _pause, _user_data);
+        return true;
+    }
+
+    bool pending() const
+        => state() != State.idle;
+
+    // A parked call still owns its stack and resources.
+    bool deinit()
+    {
+        if (pending())
+            return false;
+        if (_fibre !is null)
+        {
+            free(_fibre);
+            _fibre = null;
+        }
+        _port = PreemptibleWorkerPort.init;
+        return true;
+    }
+
+    ~this()
+    {
+        if (!deinit())
+            assert(0, "Preemptible worker still owns a running call");
+    }
+
+private:
+    enum State : uint
+    {
+        idle,
+        paused,
+        running,
+        parking,
+    }
+
+    PreemptibleWorkerPort _port;
+    Fibre* _fibre;
+    size_t _stack_size;
+    FibreEntryFunc _handler;
+    void* _user_data;
+    Pause _on_pause;
+    Completion _on_completion;
+    AwakenEvent _wait;
+    shared State _state;
+    uint _slice;
+    WorkerPause _pause;
+
+    State state() const
+        => atomicLoad!(MemoryOrder.acquire)(_state);
+
+    static void run(void* context)
+    {
+        auto self = cast(PreemptibleWorker*)context;
+        self._handler(self._user_data);
+        atomicStore!(MemoryOrder.release)(self._state, State.parking);
+    }
+
+    static ResumeHandler on_fibre_yield(ref Fibre fibre, AwakenEvent event)
+    {
+        auto self = cast(PreemptibleWorker*)fibre.user_data;
+        if (self.state() == State.running)
+        {
+            atomicStore!(MemoryOrder.release)(self._state, State.parking);
+            self._wait = event;
+            self._pause = event is null ? WorkerPause.voluntary : WorkerPause.waiting;
+        }
+        return null;
+    }
+}
 
 enum PromiseState
 {
@@ -331,4 +521,130 @@ ResumeHandler do_yield(ref Fibre yielding, AwakenEvent awaken_event)
     waiting = wait;
 
     return &wait.resume;
+}
+
+
+version (FreeRTOS) {}
+else unittest
+{
+    import urt.time : usecs;
+
+    static class TestEvent : AwakenEvent
+    {
+    nothrow @nogc:
+        bool signaled;
+
+        override bool ready()
+            => signaled;
+    }
+
+    static struct TestPort
+    {
+    nothrow @nogc:
+        PreemptibleWorker* worker;
+        TestEvent event;
+        WorkerPause[3] pauses;
+        Duration quantum;
+        uint slice;
+        size_t enters, disarms, notifications, completions, progress;
+        bool armed;
+
+        static void enter(void* context, ref PreemptibleWorker worker, ref Fibre fibre, Duration quantum, uint slice)
+        {
+            auto test = cast(TestPort*)context;
+            assert(!test.armed);
+            assert(!worker.preempt_from_interrupt(slice));
+            test.armed = true;
+            test.quantum = quantum;
+            test.slice = slice;
+            ++test.enters;
+            fibre.resume();
+        }
+
+        static void disarm(void* context)
+        {
+            auto test = cast(TestPort*)context;
+            assert(test.armed);
+            test.armed = false;
+            ++test.disarms;
+        }
+
+        static void paused(ref PreemptibleWorker worker, WorkerPause reason, void* context)
+        {
+            auto test = cast(TestPort*)context;
+            assert(test.armed == (reason == WorkerPause.timeslice));
+            assert(!worker.resume());
+            test.pauses[test.notifications++] = reason;
+        }
+
+        static void completed(ref PreemptibleWorker worker, void* context)
+        {
+            auto test = cast(TestPort*)context;
+            assert(!worker.pending() && !test.armed);
+            ++test.completions;
+        }
+
+        static void run(void* context)
+        {
+            auto test = cast(TestPort*)context;
+            ++test.progress;
+            yield();
+            ++test.progress;
+
+            assert(!test.worker.preempt_from_interrupt(test.slice - 1));
+            assert(test.worker.preempt_from_interrupt(test.slice));
+            assert(!test.worker.preempt_from_interrupt(test.slice));
+            // Simulate the port's handoff after the accepted interrupt.
+            yield();
+            ++test.progress;
+
+            yield(test.event);
+            ++test.progress;
+        }
+
+        static void finish_now(void* context)
+        {
+            ++(cast(TestPort*)context).progress;
+        }
+    }
+
+    auto event = InPlace!TestEvent(Default);
+    PreemptibleWorker worker;
+    TestPort test;
+    test.worker = &worker;
+    test.event = event;
+
+    auto port = PreemptibleWorkerPort(&TestPort.enter, &TestPort.disarm, &test);
+    assert(worker.init(port, size_t.max));
+    assert(!worker.start(&TestPort.run, &test, &TestPort.paused, &TestPort.completed));
+    assert(!worker.pending() && test.enters == 0);
+    assert(worker.deinit());
+
+    assert(worker.init(port, default_stack_size));
+    assert(!worker.resume());
+    assert(!worker.start(&TestPort.run, &test, &TestPort.paused, &TestPort.completed, Duration.zero));
+
+    assert(worker.start(&TestPort.run, &test, &TestPort.paused, &TestPort.completed));
+    assert(test.progress == 1 && test.quantum == 1.msecs);
+    assert(test.notifications == 1 && test.pauses[0] == WorkerPause.voluntary);
+    assert(!worker.deinit() && !worker.preempt_from_interrupt(test.slice));
+
+    assert(worker.resume(250.usecs));
+    assert(test.progress == 2 && test.quantum == 250.usecs);
+    assert(test.notifications == 2 && test.pauses[1] == WorkerPause.timeslice);
+
+    assert(worker.resume());
+    assert(test.progress == 3 && test.quantum == 1.msecs);
+    assert(test.notifications == 3 && test.pauses[2] == WorkerPause.waiting);
+    assert(!worker.resume() && test.enters == 3);
+
+    test.event.signaled = true;
+    assert(worker.resume(2.msecs));
+    assert(test.progress == 4 && test.completions == 1);
+    assert(!worker.pending() && !worker.resume());
+
+    assert(worker.start(&TestPort.finish_now, &test, null, &TestPort.completed, 3.msecs));
+    assert(test.progress == 5 && test.completions == 2 && test.quantum == 3.msecs);
+    assert(test.enters == 5 && test.disarms == 5);
+    assert(worker.deinit());
 }

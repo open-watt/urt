@@ -470,10 +470,37 @@ ifeq ($(PLATFORM),bl618)
 endif
 ifneq ($(filter cortex-m%,$(PROCESSOR)),)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/cortex_m)
+    ifeq ($(CORTEX_M_PREEMPTIBLE_WORKER),1)
+        ifneq ($(OS),baremetal)
+            $(error CORTEX_M_PREEMPTIBLE_WORKER requires bare metal)
+        endif
+        DFLAGS := $(DFLAGS) -d-version=CortexMPreemptibleWorker
+    endif
+endif
+ifneq ($(filter arm thumb,$(ARCH)),)
+    URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/arm)
+endif
+ifeq ($(ARCH),arm64)
+    URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/aarch64)
+endif
+ifneq ($(filter x86 x86_64,$(ARCH)),)
+  ifneq ($(OS),windows)
+    URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/x86)
+  endif
 endif
 ifneq ($(filter riscv riscv64,$(ARCH)),)
   ifeq ($(OS),baremetal)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/riscv)
+  else ifneq ($(OS),freertos)
+    URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/riscv/fibre.d
+  endif
+endif
+ifeq ($(ARCH),mipsel)
+    URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/mips)
+endif
+ifeq ($(ARCH),xtensa)
+  ifneq ($(OS),freertos)
+    URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/xtensa)
   endif
 endif
 ifeq ($(PLATFORM),rp2350)

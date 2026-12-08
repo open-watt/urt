@@ -13,8 +13,8 @@ else version (RP2350)
     public import urt.driver.rp2350.pwm;
 else version (STM32)
     public import urt.driver.stm32.pwm;
-else version (BL808)
-    public import urt.driver.bl808.pwm;
+else version (Bouffalo)
+    public import urt.driver.bl_common.pwm;
 else
     enum uint num_hw_pwm = 0;
 

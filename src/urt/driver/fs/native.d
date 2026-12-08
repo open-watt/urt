@@ -1,67 +1,16 @@
-module urt.file;
+module urt.driver.fs.native;
 
+version (Windows) version = NativeFilesystem;
+else version (Posix) version = NativeFilesystem;
+version (NativeFilesystem):
+
+import urt.file : DirEntry, FileAttributes, FileAttributeFlag,
+    FileOpenFlags, FileOpenMode, FileQueueSupported;
 import urt.mem;
 import urt.platform;
 import urt.result;
 import urt.string.uni;
 import urt.time;
-
-public import urt.result;
-
-// Backend selection is additive: each enabled backend is consulted in turn.
-version (UseSpiffs)   version = HasFileBackend;
-version (UseLittleFS) version = HasFileBackend;
-version (UseTuyaUF)   version = HasFileBackend;
-
-version (HasFileBackend)
-{
-    import urt.meta : AliasSeq;
-
-    version (UseLittleFS)
-    {
-        import urt.driver.fs.littlefs;
-        private alias LittleFsBackends = AliasSeq!(LittleFsBackend);
-    }
-    else
-        private alias LittleFsBackends = AliasSeq!();
-
-    version (UseSpiffs)
-    {
-        import urt.driver.fs.spiffs;
-        private alias SpiffsBackends = AliasSeq!(SpiffsBackend);
-    }
-    else
-        private alias SpiffsBackends = AliasSeq!();
-
-    version (UseTuyaUF)
-    {
-        import urt.driver.fs.tuya_uf : TuyaUfBackend;
-        private alias TuyaUfBackends = AliasSeq!(TuyaUfBackend);
-    }
-    else
-        private alias TuyaUfBackends = AliasSeq!();
-
-    // The first backend is the default for new files.
-    private alias FileBackends = AliasSeq!(LittleFsBackends, SpiffsBackends, TuyaUfBackends);
-
-    private enum has_flat_backend = {
-        bool flat;
-        static foreach (B; FileBackends)
-            flat |= B.flat;
-        return flat;
-    }();
-    static if (has_flat_backend)
-        private import urt.driver.fs.flat_directory : FlatDirectory;
-
-    private enum : int { seek_set = 0, seek_cur = 1, seek_end = 2 }
-}
-
-alias SystemTime = void;
-
-version (Windows)             enum bool file_supports_rename = true;
-else version (Posix)          enum bool file_supports_rename = true;
-else version (HasFileBackend) enum bool file_supports_rename = FileBackends[0].supports_rename;
-else                          enum bool file_supports_rename = false;
 
 version(Windows)
 {
@@ -94,66 +43,21 @@ else version (Posix)
     extern(C) int posix_fadvise(int fd, off_t offset, off_t len, int advice) nothrow @nogc;
     extern(C) int rename(scope const char*, scope const char*) nothrow @nogc;
 }
-else version (FreeStanding)
-{
-    // No filesystem on bare-metal
-}
-else
-{
-    static assert(0, "Not implemented");
-}
 
 nothrow @nogc:
 
-
-enum FileResult
+static if (FileQueueSupported)
 {
-    Success,
-    Failure,
-    AccessDenied,
-    AlreadyExists,
-    DiskFull,
-    NotFound,
-    NoData
-}
+    import urt.atomic : MemoryOrder, atomicExchange, atomicLoad, atomicStore;
+    import urt.file : FileAdmission, FileBackend, FileBackendCall, FileBackendOps, FileCallbackContext, FileHandle,
+        FileOperation, FileOperationState, FileRequest, FileRequestKind, DirectoryHandle, file_backends, file_mounts,
+        file_result, FileResult;
+    import urt.sync.semaphore : Semaphore;
+    import urt.sync.spsc : SPSCRing;
+    import urt.thread : Thread, ThreadId, current_thread_id, thread_join, thread_spawn;
 
-enum FileOpenMode
-{
-    Write,
-    ReadWrite,
-    ReadExisting,
-    ReadWriteExisting,
-    WriteTruncate,
-    ReadWriteTruncate,
-    WriteAppend,
-    ReadWriteAppend
-}
-
-enum FileOpenFlags
-{
-    None            = 0,
-    NoBuffering     = (1 << 1), // The file or device is being opened with no system caching for data reads and writes.
-    RandomAccess    = (1 << 2), // Access is intended to be random. The system can use this as a hint to optimize file caching. Mutually exclusive with `SequentialScan`.
-    Sequential      = (1 << 3), // Access is intended to be sequential from beginning to end. The system can use this as a hint to optimize file caching. Mutually exclusive with `RandomAccess`.
-}
-
-enum FileAttributeFlag
-{
-    None            = 0,
-    Directory       = (1 << 0),
-    Hidden          = (1 << 1),
-    ReadOnly        = (1 << 2),
-    Symlink         = (1 << 3),
-}
-
-struct FileAttributes
-{
-    FileAttributeFlag attributes;
-    ulong size;
-
-    SysTime createTime;
-    SysTime accessTime;
-    SysTime writeTime;
+    bool register_native_filesystem()
+        => file_backends.register("native", _worker.backend());
 }
 
 struct File
@@ -162,28 +66,6 @@ struct File
         void* handle = INVALID_HANDLE_VALUE;
     else version (Posix)
         int fd = -1;
-    else version (FreeStanding)
-    {
-        int fd = -1;
-        version (HasFileBackend)
-            ubyte backend = ubyte.max;
-    }
-    else
-        static assert(0, "File: not implemented for this platform");
-}
-
-// One entry from a Directory walk. `name` points at storage owned by the
-// Directory, so it lives only until the next read or the close.
-struct DirEntry
-{
-    const(char)[] name;
-    ulong size;
-    FileAttributeFlag attributes;
-
-    bool is_directory() const pure nothrow @nogc
-        => (attributes & FileAttributeFlag.Directory) != 0;
-    bool is_symlink() const pure nothrow @nogc
-        => (attributes & FileAttributeFlag.Symlink) != 0;
 }
 
 struct Directory
@@ -197,20 +79,9 @@ struct Directory
     }
     else version (Posix)
         DIR* dir;
-    else version (FreeStanding)
-    {
-        int fd = -1;
-        version (HasFileBackend)
-        {
-            ubyte backend = ubyte.max;
-            char[256] name_buffer = void;
-            static if (has_flat_backend)
-                private FlatDirectory flat_directory;
-        }
-    }
-    else
-        static assert(0, "Directory: not implemented for this platform");
 }
+
+package(urt):
 
 bool file_exists(const(char)[] path)
 {
@@ -224,15 +95,6 @@ bool file_exists(const(char)[] path)
         stat_t st;
         return stat(path.tstringz, &st) == 0 && S_ISREG(st.st_mode);
     }
-    else version (HasFileBackend)
-    {
-        static foreach (B; FileBackends)
-            if (B.exists(path))
-                return true;
-        return false;
-    }
-    else
-        return false;
 }
 
 Result delete_file(const(char)[] path)
@@ -247,17 +109,6 @@ Result delete_file(const(char)[] path)
         if (unlink(path.tstringz) == -1)
             return errno_result();
     }
-    else version (HasFileBackend)
-    {
-        static foreach (B; FileBackends)
-        {
-            if (B.exists(path))
-                return B.remove(path) ? Result.success : InternalResult.failed;
-        }
-        return InternalResult.failed;
-    }
-    else
-        return InternalResult.unsupported; // no filesystem on this platform
 
     return Result.success;
 }
@@ -271,73 +122,19 @@ Result rename_file(const(char)[] oldPath, const(char)[] newPath)
     }
     else version (Posix)
     {
-        if (int result = rename(oldPath.tstringz, newPath.tstringz) != 0)
-           return posix_result(result);
+        if (rename(oldPath.tstringz, newPath.tstringz) != 0)
+            return errno_result();
     }
-    else version (HasFileBackend)
-    {
-        static foreach (B; FileBackends)
-        {
-            if (B.exists(oldPath))
-                return B.rename(oldPath, newPath) ? Result.success : InternalResult.failed;
-        }
-        return InternalResult.failed;
-    }
-    else
-        return InternalResult.unsupported; // no filesystem on this platform
 
     return Result.success;
 }
 
+version (Windows)
 Result copy_file(const(char)[] oldPath, const(char)[] newPath, bool overwriteExisting = false)
 {
-    version (Windows)
-    {
-        if (!CopyFileW(oldPath.twstringz, newPath.twstringz, !overwriteExisting))
-            return getlasterror_result();
-        return Result.success;
-    }
-    else
-    {
-        // byte-copy through this module's own File API, which covers every
-        // backend alike; only Windows has a native copy worth preferring
-        if (!overwriteExisting && file_exists(newPath))
-            return InternalResult.already_exists;
-
-        File src, dst;
-        Result r = src.open(oldPath, FileOpenMode.ReadExisting, FileOpenFlags.Sequential);
-        if (!r)
-            return r;
-        r = dst.open(newPath, FileOpenMode.WriteTruncate);
-        if (!r)
-        {
-            src.close();
-            return r;
-        }
-
-        ubyte[4096] buffer = void;
-        for (;;)
-        {
-            size_t got;
-            r = src.read(buffer[], got);
-            if (!r || got == 0)
-                break;
-            size_t written;
-            r = dst.write(buffer[0 .. got], written);
-            if (!r)
-                break;
-            if (written != got)
-            {
-                r = InternalResult.failed;
-                break;
-            }
-        }
-        src.close();
-        dst.close();
-        if (!r)
-            delete_file(newPath); // don't leave a half-written target behind
-        return r;
-    }
+    if (!CopyFileW(oldPath.twstringz, newPath.twstringz, !overwriteExisting))
+        return getlasterror_result();
+    return Result.success;
 }
 
 Result get_path(ref const File file, ref char[] buffer)
@@ -387,12 +184,8 @@ Result get_path(ref const File file, ref char[] buffer)
         }
         buffer = buffer[0..r];
     }
-    else
-        return InternalResult.unsupported; // no filesystem on this platform
     return Result.success;
 }
-
-Result set_file_times(ref File file, const SystemTime* createTime, const SystemTime* accessTime, const SystemTime* writeTime);
 
 Result get_file_attributes(const(char)[] path, out FileAttributes outAttributes)
 {
@@ -439,24 +232,6 @@ Result get_file_attributes(const(char)[] path, out FileAttributes outAttributes)
         outAttributes.accessTime = from_unix_time_ns(st.st_atim.tv_sec * 1_000_000_000UL + st.st_atim.tv_nsec);
         outAttributes.writeTime = from_unix_time_ns(st.st_mtim.tv_sec * 1_000_000_000UL + st.st_mtim.tv_nsec);
     }
-    else version (HasFileBackend)
-    {
-        static foreach (B; FileBackends)
-        {
-            if (B.exists(path))
-            {
-                ulong size;
-                if (!B.stat(path, size))
-                    return InternalResult.failed;
-                outAttributes.attributes = FileAttributeFlag.None;
-                outAttributes.size = size;
-                return Result.success;
-            }
-        }
-        return InternalResult.failed;
-    }
-    else
-        return InternalResult.unsupported; // no filesystem on this platform
 
     return Result.success;
 }
@@ -499,62 +274,8 @@ Result get_attributes(ref const File file, out FileAttributes outAttributes)
         // TODO
         assert(false);
     }
-    else version (HasFileBackend)
-    {
-        if (file.fd < 0)
-            return InternalResult.invalid_parameter;
-        outAttributes.attributes = FileAttributeFlag.None;
-        outAttributes.size = file.get_size();
-        return Result.success;
-    }
-    else
-        return InternalResult.unsupported; // no filesystem on this platform
 
     return InternalResult.unsupported;
-}
-
-void[] load_file(const(char)[] path)
-{
-    File f;
-    Result r = f.open(path, FileOpenMode.ReadExisting);
-    if (!r)
-    {
-        if (r.file_result == FileResult.NotFound)
-            return null;
-        return null; // TODO: are there any errors we can handle?
-    }
-    ulong size = f.get_size();
-    if (size > size_t.max)
-    {
-        f.close();
-        return null;
-    }
-    void[] buffer = alloc(cast(size_t)size);
-    size_t bytesRead;
-    r = f.read(buffer[], bytesRead);
-    f.close();
-    if (!r)
-    {
-        free(buffer);
-        return null;
-    }
-    return buffer[0..bytesRead];
-}
-
-Result save_file(const(char)[] path, const(void)[] data)
-{
-    File f;
-    Result r = f.open(path, FileOpenMode.WriteTruncate);
-    if (!r)
-        return r;
-    size_t written;
-    r = f.write(data, written);
-    f.close();
-    if (!r)
-        return r;
-    if (written != data.length)
-        return InternalResult.failed;
-    return Result.success;
 }
 
 Result create_directory(const(char)[] path)
@@ -572,27 +293,12 @@ Result create_directory(const(char)[] path)
             return Result.success;
         r = errno_result();
     }
-    else version (HasFileBackend)
-    {
-        // create in the backend new files land in (the first); a flat
-        // namespace has no directories, the name simply works as a prefix
-        alias B = FileBackends[0];
-        static if (is(typeof(B.mkdir)))
-            return B.mkdir(path) ? Result.success : InternalResult.failed;
-        else
-            return Result.success;
-    }
-    else
-    {
-        return InternalResult.unsupported; // no filesystem on this platform
-    }
 
     if (r == InternalResult.already_exists)
         return Result.success;
     return r;
 }
 
-// Removes an empty directory; a populated one is refused by the filesystem.
 Result remove_directory(const(char)[] path)
 {
     version (Windows)
@@ -605,17 +311,6 @@ Result remove_directory(const(char)[] path)
         if (urt.internal.sys.posix.rmdir(tconcat(path, "\0").ptr) != 0)
             return errno_result();
     }
-    else version (HasFileBackend)
-    {
-        static foreach (B; FileBackends)
-        {
-            if (B.exists(path))
-                return B.remove(path) ? Result.success : InternalResult.failed;
-        }
-        return InternalResult.failed;
-    }
-    else
-        return InternalResult.unsupported; // no filesystem on this platform
 
     return Result.success;
 }
@@ -625,7 +320,7 @@ Result sync_directory(const(char)[] path)
     version (Windows)
     {
         HANDLE h = CreateFileW(path.twstringz, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                               null, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, null);
+            null, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, null);
         if (h == INVALID_HANDLE_VALUE)
             return getlasterror_result();
         Result r = FlushFileBuffers(h) ? Result.success : getlasterror_result();
@@ -641,11 +336,10 @@ Result sync_directory(const(char)[] path)
         urt.internal.sys.posix.close(fd);
         return r;
     }
-    else version (HasFileBackend)
-        return Result.success; // backend operations commit atomically, entries included
-    else
-        return InternalResult.unsupported; // no filesystem on this platform
 }
+
+Result open_for_create(ref Directory dir, const(char)[] path)
+    => open(dir, path);
 
 Result open(ref Directory dir, const(char)[] path)
 {
@@ -667,76 +361,24 @@ Result open(ref Directory dir, const(char)[] path)
         if (dir.dir is null)
             return errno_result();
     }
-    else version (HasFileBackend)
-    {
-        static foreach (i, B; FileBackends)
-        {
-            if (dir.fd < 0)
-            {
-                static if (B.flat)
-                {
-                    dir.fd = dir.flat_directory.open!B(path);
-                    if (dir.fd >= 0)
-                        dir.backend = i;
-                }
-                else
-                {
-                    int fd = B.dir_open(path);
-                    if (fd >= 0)
-                    {
-                        dir.fd = fd;
-                        dir.backend = i;
-                    }
-                }
-            }
-        }
-        if (dir.fd < 0)
-        {
-            static foreach (B; FileBackends)
-            {
-                if (B.available())
-                    return InternalResult.failed;
-            }
-            return InternalResult.unsupported;
-        }
-    }
-    else
-        return InternalResult.unsupported; // no filesystem on this platform
 
     return Result.success;
 }
 
-// A flat backend can scan a directory prefix before its first file exists.
-Result open_for_create(ref Directory dir, const(char)[] path)
+Result read(ref Directory dir, out DirEntry entry, out bool at_end)
 {
-    version (Windows)             enum flat = false;
-    else version (Posix)          enum flat = false;
-    else version (HasFileBackend) enum flat = FileBackends[0].flat;
-    else                          enum flat = false;
-    static if (flat)
-    {
-        dir.fd = dir.flat_directory.open!(FileBackends[0], true)(path);
-        if (dir.fd < 0)
-            return InternalResult.failed;
-        dir.backend = 0;
-        return Result.success;
-    }
-    else
-        return dir.open(path);
-}
-
-// Returns false at the end of the directory, so a failure to open and an
-// exhausted walk read the same way at the call site.
-bool read(ref Directory dir, out DirEntry entry)
-{
+    at_end = true;
     version (Windows)
     {
         if (dir.handle == INVALID_HANDLE_VALUE)
-            return false;
+            return InternalResult.invalid_parameter;
         for (;;)
         {
             if (!dir.pending && !FindNextFileW(cast(HANDLE)dir.handle, &dir.find_data))
-                return false;
+            {
+                auto result = getlasterror_result();
+                return result.system_code == ERROR_NO_MORE_FILES ? Result.success : result;
+            }
             dir.pending = false;
 
             size_t wlen = 0;
@@ -760,20 +402,23 @@ bool read(ref Directory dir, out DirEntry entry)
                 entry.attributes |= FileAttributeFlag.ReadOnly;
             if (dir.find_data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
                 entry.attributes |= FileAttributeFlag.Symlink;
-            return true;
+            at_end = false;
+            return Result.success;
         }
     }
     else version (Posix)
     {
+        import urt.internal.stdc.errno : errno;
         import urt.mem : strlen;
 
         if (dir.dir is null)
-            return false;
+            return InternalResult.invalid_parameter;
         for (;;)
         {
+            errno = 0;
             dirent* e = readdir(dir.dir);
             if (e is null)
-                return false;
+                return errno_result();
 
             const(char)[] name = e.d_name.ptr[0 .. strlen(e.d_name.ptr)];
             if (name == "." || name == "..")
@@ -805,49 +450,10 @@ bool read(ref Directory dir, out DirEntry entry)
             if (name.length && name[0] == '.')
                 entry.attributes |= FileAttributeFlag.Hidden;
             entry.name = name;
-            return true;
+            at_end = false;
+            return Result.success;
         }
     }
-    else version (HasFileBackend)
-    {
-        if (dir.fd < 0)
-            return false;
-        static foreach (i, B; FileBackends)
-        {
-            if (dir.backend == i)
-            {
-                static if (B.flat)
-                {
-                    bool is_dir;
-                    if (!dir.flat_directory.read!B(dir.fd, dir.name_buffer[], entry.name, entry.size, is_dir))
-                        return false;
-                    if (is_dir)
-                        entry.attributes |= FileAttributeFlag.Directory;
-                    return true;
-                }
-                else
-                for (;;)
-                {
-                    bool is_dir;
-                    ulong size;
-                    ptrdiff_t len = B.dir_read(dir.fd, dir.name_buffer[], size, is_dir);
-                    if (len <= 0)
-                        return false;
-                    const(char)[] name = dir.name_buffer[0 .. len];
-                    if (name == "." || name == "..")
-                        continue;
-                    entry.name = name;
-                    entry.size = size;
-                    if (is_dir)
-                        entry.attributes |= FileAttributeFlag.Directory;
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-    else
-        return false;
 }
 
 void close(ref Directory dir)
@@ -867,23 +473,6 @@ void close(ref Directory dir)
         closedir(dir.dir);
         dir.dir = null;
     }
-    else version (HasFileBackend)
-    {
-        if (dir.fd < 0)
-            return;
-        static foreach (i, B; FileBackends)
-        {
-            if (dir.backend == i)
-            {
-                static if (B.flat)
-                    B.scan_close(dir.fd);
-                else
-                    B.dir_close(dir.fd);
-            }
-        }
-        dir.fd = -1;
-        dir.backend = ubyte.max;
-    }
 }
 
 bool is_open(ref const Directory dir)
@@ -892,10 +481,6 @@ bool is_open(ref const Directory dir)
         return dir.handle != INVALID_HANDLE_VALUE;
     else version (Posix)
         return dir.dir !is null;
-    else version (HasFileBackend)
-        return dir.fd >= 0;
-    else
-        return false;
 }
 
 Result open(ref File file, const(char)[] path, FileOpenMode mode, FileOpenFlags openFlags = FileOpenFlags.None)
@@ -1028,47 +613,6 @@ Result open(ref File file, const(char)[] path, FileOpenMode mode, FileOpenFlags 
         if (mode == FileOpenMode.WriteAppend || mode == FileOpenMode.ReadWriteAppend)
             lseek(file.fd, 0, SEEK_END);
     }
-    else version (HasFileBackend)
-    {
-        const bool write = mode != FileOpenMode.ReadExisting;
-        const bool truncate = mode == FileOpenMode.WriteTruncate || mode == FileOpenMode.ReadWriteTruncate;
-        const bool create = mode != FileOpenMode.ReadExisting && mode != FileOpenMode.ReadWriteExisting;
-
-        // Prefer the backend already holding it, so writes land on the copy
-        // that reads will find.
-        static foreach (i, B; FileBackends)
-        {
-            if (file.fd < 0 && B.exists(path))
-            {
-                int fd = B.open(path, write, truncate);
-                if (fd >= 0)
-                {
-                    file.fd = fd;
-                    file.backend = i;
-                }
-            }
-        }
-        if (file.fd < 0 && create)
-        {
-            int fd = FileBackends[0].open(path, true, truncate);
-            if (fd >= 0)
-            {
-                file.fd = fd;
-                file.backend = 0;
-            }
-        }
-        if (file.fd < 0)
-        {
-            static foreach (B; FileBackends)
-            {
-                if (B.available())
-                    return InternalResult.failed;
-            }
-            return InternalResult.unsupported;
-        }
-    }
-    else
-        return InternalResult.unsupported; // no filesystem on this platform
 
     return Result.success;
 }
@@ -1079,10 +623,6 @@ bool is_open(ref const File file)
         return file.handle != INVALID_HANDLE_VALUE;
     else version (Posix)
         return file.fd != -1;
-    else version (HasFileBackend)
-        return file.fd >= 0;
-    else
-        return false;
 }
 
 void close(ref File file)
@@ -1101,49 +641,33 @@ void close(ref File file)
         urt.internal.sys.posix.close(file.fd);
         file.fd = -1;
     }
-    else version (HasFileBackend)
-    {
-        if (file.fd < 0)
-            return;
-        static foreach (i, B; FileBackends)
-        {
-            if (file.backend == i)
-                B.close(file.fd);
-        }
-        file.fd = -1;
-        file.backend = ubyte.max;
-    }
 }
 
 ulong get_size(ref const File file)
+{
+    ulong size;
+    get_size(file, size);
+    return size;
+}
+
+Result get_size(ref const File file, out ulong size)
 {
     version (Windows)
     {
         LARGE_INTEGER fileSize;
         if (!GetFileSizeEx(cast(void*)file.handle, &fileSize))
-            return 0;
-        return fileSize.QuadPart;
+            return getlasterror_result();
+        size = fileSize.QuadPart;
+        return Result.success;
     }
     else version (Posix)
     {
         stat_t fs;
         if (fstat(file.fd, &fs))
-            return 0;
-        return fs.st_size;
+            return errno_result();
+        size = fs.st_size;
+        return Result.success;
     }
-    else version (HasFileBackend)
-    {
-        if (file.fd < 0)
-            return 0;
-        static foreach (i, B; FileBackends)
-        {
-            if (file.backend == i)
-                return B.size(file.fd);
-        }
-        return 0;
-    }
-    else
-        return 0;
 }
 
 Result set_size(ref File file, ulong size)
@@ -1191,50 +715,33 @@ Result set_size(ref File file, ulong size)
         if (ftruncate(file.fd, size))
             return errno_result();
     }
-    else version (HasFileBackend)
-    {
-        if (file.fd < 0)
-            return InternalResult.invalid_parameter;
-        static foreach (i, B; FileBackends)
-        {
-            if (file.backend == i && !B.set_size(file.fd, size))
-                return InternalResult.failed;
-        }
-    }
-    else
-        return InternalResult.unsupported; // no filesystem on this platform
     return Result.success;
 }
 
 ulong get_pos(ref const File file)
 {
+    ulong offset;
+    return get_pos(file, offset).succeeded() ? offset : ulong.max;
+}
+
+Result get_pos(ref const File file, out ulong offset)
+{
     version (Windows)
     {
-        LARGE_INTEGER liDistanceToMove = void;
-        LARGE_INTEGER liResult = void;
-        liDistanceToMove.QuadPart = 0;
-        SetFilePointerEx(cast(HANDLE)file.handle, liDistanceToMove, &liResult, FILE_CURRENT);
-        return liResult.QuadPart;
+        LARGE_INTEGER zero;
+        LARGE_INTEGER position = void;
+        if (!SetFilePointerEx(cast(HANDLE)file.handle, zero, &position, FILE_CURRENT))
+            return getlasterror_result();
+        offset = position.QuadPart;
     }
     else version (Posix)
-        return lseek(file.fd, 0, SEEK_CUR);
-    else version (HasFileBackend)
     {
-        if (file.fd >= 0)
-        {
-            static foreach (i, B; FileBackends)
-            {
-                if (file.backend == i)
-                {
-                    long pos = B.seek(file.fd, 0, seek_cur);
-                    return pos < 0 ? 0 : cast(ulong)pos;
-                }
-            }
-        }
-        return 0;
+        auto position = lseek(file.fd, 0, SEEK_CUR);
+        if (position < 0)
+            return errno_result();
+        offset = position;
     }
-    else
-        return 0;
+    return Result.success;
 }
 
 Result set_pos(ref File file, ulong offset)
@@ -1252,18 +759,6 @@ Result set_pos(ref File file, ulong offset)
         if (rc < 0)
             return errno_result();
     }
-    else version (HasFileBackend)
-    {
-        if (file.fd < 0)
-            return InternalResult.invalid_parameter;
-        static foreach (i, B; FileBackends)
-        {
-            if (file.backend == i && B.seek(file.fd, cast(long)offset, seek_set) < 0)
-                return InternalResult.failed;
-        }
-    }
-    else
-        return InternalResult.unsupported; // no filesystem on this platform
     return Result.success;
 }
 
@@ -1288,23 +783,6 @@ Result read(ref File file, void[] buffer, out size_t bytesRead)
             return errno_result();
         bytesRead = n;
     }
-    else version (HasFileBackend)
-    {
-        if (file.fd < 0)
-            return InternalResult.invalid_parameter;
-        static foreach (i, B; FileBackends)
-        {
-            if (file.backend == i)
-            {
-                ptrdiff_t n = B.read(file.fd, buffer);
-                if (n < 0)
-                    return InternalResult.failed;
-                bytesRead = n;
-            }
-        }
-    }
-    else
-        return InternalResult.unsupported; // no filesystem on this platform
     return Result.success;
 }
 
@@ -1335,28 +813,6 @@ Result read_at(ref File file, void[] buffer, ulong offset, out size_t bytesRead)
             return errno_result();
         bytesRead = n;
     }
-    else version (HasFileBackend)
-    {
-        if (file.fd < 0)
-            return InternalResult.invalid_parameter;
-        static foreach (i, B; FileBackends)
-        {
-            if (file.backend == i)
-            {
-                // no pread; emulate it and put the position back
-                long restore = B.seek(file.fd, 0, seek_cur);
-                if (restore < 0 || B.seek(file.fd, cast(long)offset, seek_set) < 0)
-                    return InternalResult.failed;
-                ptrdiff_t n = B.read(file.fd, buffer);
-                B.seek(file.fd, restore, seek_set);
-                if (n < 0)
-                    return InternalResult.failed;
-                bytesRead = n;
-            }
-        }
-    }
-    else
-        return InternalResult.unsupported; // no filesystem on this platform
     return Result.success;
 }
 
@@ -1376,23 +832,6 @@ Result write(ref File file, const(void)[] data, out size_t bytesWritten)
             return errno_result();
         bytesWritten = n;
     }
-    else version (HasFileBackend)
-    {
-        if (file.fd < 0)
-            return InternalResult.invalid_parameter;
-        static foreach (i, B; FileBackends)
-        {
-            if (file.backend == i)
-            {
-                ptrdiff_t n = B.write(file.fd, data);
-                if (n < 0)
-                    return InternalResult.failed;
-                bytesWritten = n;
-            }
-        }
-    }
-    else
-        return InternalResult.unsupported; // no filesystem on this platform
     return Result.success;
 }
 
@@ -1419,28 +858,6 @@ Result write_at(ref File file, const(void)[] data, ulong offset, out size_t byte
             return errno_result();
         bytesWritten = n;
     }
-    else version (HasFileBackend)
-    {
-        if (file.fd < 0)
-            return InternalResult.invalid_parameter;
-        static foreach (i, B; FileBackends)
-        {
-            if (file.backend == i)
-            {
-                // no pwrite; emulate it and put the position back
-                long restore = B.seek(file.fd, 0, seek_cur);
-                if (restore < 0 || B.seek(file.fd, cast(long)offset, seek_set) < 0)
-                    return InternalResult.failed;
-                ptrdiff_t n = B.write(file.fd, data);
-                B.seek(file.fd, restore, seek_set);
-                if (n < 0)
-                    return InternalResult.failed;
-                bytesWritten = n;
-            }
-        }
-    }
-    else
-        return InternalResult.unsupported; // no filesystem on this platform
     return Result.success;
 }
 
@@ -1456,53 +873,7 @@ Result flush(ref File file)
         if (fsync(file.fd))
             return errno_result();
     }
-    else version (HasFileBackend)
-    {
-        if (file.fd < 0)
-            return InternalResult.invalid_parameter;
-        static foreach (i, B; FileBackends)
-        {
-            if (file.backend == i && !B.sync(file.fd))
-                return InternalResult.failed;
-        }
-    }
-    else
-        return InternalResult.unsupported; // no filesystem on this platform
     return Result.success;
-}
-
-FileResult file_result(Result result)
-{
-    version (Windows)
-    {
-        switch (result.system_code)
-        {
-            case ERROR_SUCCESS:         return FileResult.Success;
-            case ERROR_DISK_FULL:       return FileResult.DiskFull;
-            case ERROR_ACCESS_DENIED:   return FileResult.AccessDenied;
-            case ERROR_ALREADY_EXISTS:  return FileResult.AlreadyExists;
-            case ERROR_FILE_NOT_FOUND:  return FileResult.NotFound;
-            case ERROR_PATH_NOT_FOUND:  return FileResult.NotFound;
-            case ERROR_NO_DATA:         return FileResult.NoData;
-            default:                    return FileResult.Failure;
-        }
-    }
-    else version (Posix)
-    {
-        static assert(EAGAIN == EWOULDBLOCK, "Expect EGAIN and EWOULDBLOCK are the same value");
-        switch (result.system_code)
-        {
-            case 0:         return FileResult.Success;
-            case ENOSPC:    return FileResult.DiskFull;
-            case EACCES:    return FileResult.AccessDenied;
-            case EEXIST:    return FileResult.AlreadyExists;
-            case ENOENT:    return FileResult.NotFound;
-            case EAGAIN:    return FileResult.NoData;
-            default:        return FileResult.Failure;
-        }
-    }
-    else
-        return FileResult.Failure; // no filesystem on this platform
 }
 
 Result get_temp_filename(ref char[] buffer, const(char)[] dstDir, const(char)[] prefix)
@@ -1548,14 +919,293 @@ Result get_temp_filename(ref char[] buffer, const(char)[] dstDir, const(char)[] 
         urt.internal.sys.posix.close(file.fd);
         return r;
     }
-    else
-        return InternalResult.unsupported; // no filesystem on this platform
     return Result.success;
 }
 
 
-version (FreeStanding) {}
-else unittest
+static if (FileQueueSupported)
+{
+    FileAdmission wait_for_file_call(FileBackendCall* call)
+    {
+        auto backend = file_backends.find("native");
+        if (file_mounts.has_root() && backend.available())
+        {
+            auto admission = wait_for_native_callback(backend, call);
+            if (admission != FileAdmission.unsupported && admission != FileAdmission.invalid)
+                return admission;
+        }
+
+        // Legacy callers may run before runtime initialization.
+        (*call)();
+        return FileAdmission.accepted;
+    }
+
+private:
+
+    // POSIX rename provides atomic namespace replacement on a supporting
+    // filesystem when both paths are on that filesystem. Windows MoveFile does
+    // not replace an existing destination.
+    version (linux) enum FileRenameReplaces = true;
+    else enum FileRenameReplaces = false;
+
+    FileAdmission wait_for_native_callback(FileBackend backend, FileBackendCall* call)
+    {
+        Semaphore done;
+        if (!done.init())
+            return FileAdmission.unsupported;
+        scope(exit) done.destroy();
+
+        FileOperation operation;
+        operation.user_data = &done;
+        operation.callback = &notify_waiter;
+        auto admission = backend.submit(operation, FileRequest.backend_call(call));
+        if (admission != FileAdmission.accepted)
+            return admission;
+
+        done.wait();
+        return admission;
+    }
+
+    bool notify_waiter(ref FileOperation operation, FileCallbackContext context)
+    {
+        (cast(Semaphore*)operation.user_data).signal();
+        return false;
+    }
+
+    // One submitter owns this queue. Keep it at a stable address from start
+    // through stop. Callbacks run on the worker and can signal a reactor or
+    // fibre scheduler. They must not submit to or stop this queue.
+    struct FileQueue
+    {
+    nothrow @nogc:
+        @disable this(this);
+
+        enum capacity = 7;
+
+        FileBackend backend()
+            => FileBackend(&this, &_backend_ops);
+
+        bool start()
+        {
+            if (_worker)
+                return true;
+            if (!_wake.init())
+                return false;
+            _jobs.init();
+            _owner = current_thread_id();
+            atomicStore!(MemoryOrder.relaxed)(_stopping, false);
+            _worker = thread_spawn(&run);
+            if (!_worker)
+                _wake.destroy();
+            return _worker !is null;
+        }
+
+        // Drains accepted requests and joins the worker. Call during teardown,
+        // outside of the reactor. A stopped queue can be restarted.
+        void stop()
+        {
+            if (!_worker)
+                return;
+            assert(current_thread_id() == _owner);
+            atomicStore!(MemoryOrder.release)(_stopping, true);
+            _wake.signal();
+            thread_join(_worker);
+            _worker = null;
+            _wake.destroy();
+        }
+
+        // No storage calls, memory allocations or wait for queue space.
+        // The callback can be delivered before submit returns. From interrupt
+        // context the callback return value is the scheduler wake indication.
+        FileAdmission submit(ref FileOperation operation, FileRequest request)
+        {
+            if (!_worker || current_thread_id() != _owner ||
+                request.kind() == FileRequestKind.invalid || !operation.callback ||
+                operation.state() != FileOperationState.idle)
+                return FileAdmission.invalid;
+
+            if (request.kind() == FileRequestKind.format ||
+                (request.kind() == FileRequestKind.replace && !FileRenameReplaces))
+                return FileAdmission.unsupported;
+
+            const reserved = _jobs.free_space() == 0;
+            if (reserved && (request.kind() != FileRequestKind.backend_call ||
+                atomicLoad!(MemoryOrder.acquire)(_reserved) != 0))
+                return FileAdmission.busy;
+
+            if (!operation.accept(request))
+                return FileAdmission.invalid;
+
+            if (reserved)
+                atomicStore!(MemoryOrder.release)(_reserved, cast(size_t)&operation);
+            else
+            {
+                *_jobs.reserve() = cast(size_t)&operation;
+                _jobs.commit();
+            }
+            _wake.signal();
+            return FileAdmission.accepted;
+        }
+
+    private:
+        static immutable FileBackendOps _backend_ops =
+            FileBackendOps(&submit_backend, &start_backend, &stop_backend, FileRenameReplaces);
+
+        static FileAdmission submit_backend(void* context, ref FileOperation operation, FileRequest request)
+            => (cast(FileQueue*)context).submit(operation, request);
+
+        static bool start_backend(void* context)
+            => (cast(FileQueue*)context).start();
+
+        static void stop_backend(void* context)
+        {
+            (cast(FileQueue*)context).stop();
+        }
+
+
+        Thread _worker;
+        ThreadId _owner;
+        shared bool _stopping;
+        // The submitter can issue one blocking request even when the async ring is full.
+        shared size_t _reserved;
+        Semaphore _wake;
+        // The ring's bulk methods require value-copyable elements.
+        SPSCRing!(size_t, capacity + 1) _jobs;
+
+        void run()
+        {
+            for (;;)
+            {
+                _wake.wait();
+                auto slot = _jobs.peek();
+                auto next = slot ? *slot : atomicExchange!(MemoryOrder.acquire)(&_reserved, cast(size_t)0);
+                if (slot)
+                    _jobs.pop(1);
+                if (next == 0)
+                {
+                    if (atomicLoad!(MemoryOrder.acquire)(_stopping))
+                        return;
+                    continue;
+                }
+
+                auto operation = cast(FileOperation*)next;
+                bool wake;
+                if (!operation.begin_execution(FileCallbackContext.thread, wake))
+                    continue;
+
+                auto request = operation.request();
+                size_t bytes;
+                bool end_of_directory;
+                auto result = execute(request, bytes, end_of_directory);
+                operation.complete(result, FileCallbackContext.thread, bytes, end_of_directory);
+            }
+        }
+    }
+
+
+    __gshared FileQueue _worker;
+
+    bool native_paths_fit(ref const FileRequest request)
+    {
+        import urt.mem.temp : TempMemSize;
+
+        // The native wrappers convert paths in the thread-local temp arena.
+        // Keep both path conversions within half the arena so a wrap cannot
+        // overwrite the first path. Leave room for terminators and alignment.
+        enum scratch = TempMemSize / 2 - 16;
+        version (Windows)
+        {
+            // Directory enumeration first appends a wildcard to the UTF-8
+            // path, then converts that temporary string to UTF-16.
+            if (request.kind() == FileRequestKind.open_directory ||
+                request.kind() == FileRequestKind.open_directory_for_create)
+                return request.path().length <= scratch / (1 + wchar.sizeof);
+            enum limit = scratch / wchar.sizeof;
+        }
+        else
+            enum limit = scratch;
+
+        return request.path().length <= limit &&
+            request.destination().length <= limit - request.path().length;
+    }
+
+    Result execute(ref FileRequest request, out size_t bytes, out bool end_of_directory)
+    {
+        if (!native_paths_fit(request))
+            return InternalResult.out_of_range;
+
+        // The native mount starts at the working directory.
+        auto path = request.path();
+        auto destination = request.destination();
+        if (request.is_mounted())
+        {
+            if (path.length == 0)
+                path = ".";
+            if (destination.length == 0 &&
+                (request.kind() == FileRequestKind.rename || request.kind() == FileRequestKind.replace))
+                destination = ".";
+        }
+
+        final switch (request.kind())
+        {
+            case FileRequestKind.invalid:
+                return InternalResult.invalid_parameter;
+            case FileRequestKind.format:
+            case FileRequestKind.volume_info:
+                return InternalResult.unsupported;
+            case FileRequestKind.backend_call:
+                (*request.callback_work())();
+                return Result.success;
+            case FileRequestKind.open:
+                return open(request.file()._native, path, request.mode(), request.flags());
+            case FileRequestKind.read_at:
+                return read_at(request.file()._native, request.read_buffer(), request.offset(), bytes);
+            case FileRequestKind.write_at:
+                return write_at(request.file()._native, request.write_buffer(), request.offset(), bytes);
+            case FileRequestKind.read:
+                return read(request.file()._native, request.read_buffer(), bytes);
+            case FileRequestKind.write:
+                return write(request.file()._native, request.write_buffer(), bytes);
+            case FileRequestKind.set_size:
+                return set_size(request.file()._native, request.offset());
+            case FileRequestKind.get_pos:
+                return get_pos(request.file()._native, *request.size_output());
+            case FileRequestKind.set_pos:
+                return set_pos(request.file()._native, request.offset());
+            case FileRequestKind.get_size:
+                return get_size(request.file()._native, *request.size_output());
+            case FileRequestKind.sync:
+                return flush(request.file()._native);
+            case FileRequestKind.close:
+                close(request.file()._native);
+                return Result.success;
+            case FileRequestKind.stat:
+                return get_file_attributes(path, *request.attributes());
+            case FileRequestKind.rename:
+            case FileRequestKind.replace:
+                return rename_file(path, destination);
+            case FileRequestKind.remove:
+                return delete_file(path);
+            case FileRequestKind.create_directory:
+                return create_directory(path);
+            case FileRequestKind.remove_directory:
+                return remove_directory(path);
+            case FileRequestKind.sync_directory:
+                return sync_directory(path);
+            case FileRequestKind.open_directory_for_create:
+                return open_for_create(request.directory()._native, path);
+            case FileRequestKind.open_directory:
+                return open(request.directory()._native, path);
+            case FileRequestKind.read_directory:
+                return read(request.directory()._native, *request.entry(), end_of_directory);
+            case FileRequestKind.close_directory:
+                close(request.directory()._native);
+                return Result.success;
+        }
+    }
+}
+
+unittest
 {
     import urt.string;
 
@@ -1606,9 +1256,9 @@ else unittest
     assert(!file_exists(filename));
 }
 
-version (FreeStanding) {}
-else unittest
+unittest
 {
+    import urt.file : read_next = read, save_file_data;
     import urt.mem.temp : tconcat;
     import urt.string;
 
@@ -1620,8 +1270,8 @@ else unittest
     const(char)[] dir_path = tconcat(temp_name, ".dir");
     assert(create_directory(dir_path));
 
-    assert(save_file(tconcat(dir_path, "/one.txt"), cast(const(void)[])"12345"));
-    assert(save_file(tconcat(dir_path, "/two.txt"), cast(const(void)[])"12345678"));
+    assert(save_file_data(tconcat(dir_path, "/one.txt"), cast(const(void)[])"12345"));
+    assert(save_file_data(tconcat(dir_path, "/two.txt"), cast(const(void)[])"12345678"));
     assert(create_directory(tconcat(dir_path, "/sub")));
 
     Directory dir;
@@ -1634,7 +1284,7 @@ else unittest
     size_t files, dirs;
     bool saw_one, saw_two, saw_sub;
     DirEntry entry;
-    while (dir.read(entry))
+    while (read_next(dir, entry))
     {
         // "." and ".." are the walker's business, never the caller's
         assert(entry.name != "." && entry.name != "..");
@@ -1666,14 +1316,289 @@ else unittest
 
     // Reading a closed walk ends rather than faulting, and so does a walk that
     // never opened.
-    assert(!dir.read(entry));
+    assert(!read_next(dir, entry));
     Directory missing;
     assert(!missing.open(tconcat(dir_path, "/nope")));
-    assert(!missing.read(entry));
+    assert(!read_next(missing, entry));
 
     assert(tconcat(dir_path, "/one.txt").delete_file());
     assert(tconcat(dir_path, "/two.txt").delete_file());
     assert(remove_directory(tconcat(dir_path, "/sub")));
     assert(remove_directory(dir_path));
     assert(temp_name.delete_file());
+}
+
+static if (FileQueueSupported)
+unittest
+{
+    import urt.async : PromiseState, async, async_update, free_promise, yield;
+    import urt.fibre : AwakenEvent, YieldResult;
+    import urt.file : FileBackendRegistry, FileMountTable;
+    import urt.mem.temp : tconcat;
+    import urt.system : sleep;
+    import urt.time : Timer, msecs, seconds;
+    import urt.util : InPlace;
+
+    static struct Notify
+    {
+        Semaphore done;
+        Semaphore entered;
+        Semaphore gate;
+        ThreadId owner;
+        FileOperationState state;
+        Result result;
+        size_t bytes;
+        bool block;
+
+        static bool callback(ref FileOperation operation, FileCallbackContext context) nothrow @nogc
+        {
+            auto notify = cast(Notify*)operation.user_data;
+            assert(context == FileCallbackContext.thread);
+            assert(current_thread_id() != notify.owner);
+            assert(operation.is_done());
+            if (notify.block)
+            {
+                notify.entered.signal();
+                assert(notify.gate.wait(10.seconds));
+            }
+            notify.state = operation.state();
+            notify.result = operation.result();
+            notify.bytes = operation.bytes_transferred();
+            notify.done.signal();
+            return false;
+        }
+    }
+
+    static class CompletionEvent : AwakenEvent
+    {
+    nothrow @nogc:
+        Semaphore* done;
+
+        this(Semaphore* done)
+        {
+            this.done = done;
+        }
+
+        override bool ready()
+            => done.try_wait();
+    }
+
+    static size_t await_write(FileOperation* operation, Semaphore* done) nothrow @nogc
+    {
+        auto event = InPlace!CompletionEvent(done);
+        if (!event.ready())
+            assert(yield(event) == YieldResult.resumed);
+        assert(operation.is_done() && operation.result().succeeded());
+        return operation.bytes_transferred();
+    }
+
+    FileQueue queue;
+    assert(queue.start());
+    scope(exit) queue.stop();
+
+    ThreadId completion_thread;
+    scope FileBackendCall work = () { completion_thread = current_thread_id(); };
+    assert(wait_for_native_callback(queue.backend(), &work) == FileAdmission.accepted);
+    assert(completion_thread != current_thread_id());
+
+    Notify notify;
+    notify.owner = current_thread_id();
+    assert(notify.done.init());
+    assert(notify.entered.init());
+    assert(notify.gate.init());
+    scope(exit)
+    {
+        queue.stop();
+        notify.gate.destroy();
+        notify.entered.destroy();
+        notify.done.destroy();
+    }
+
+    FileOperation operation;
+    operation.callback = &Notify.callback;
+    operation.user_data = &notify;
+
+    void complete(FileRequest request, size_t bytes = 0) nothrow @nogc
+    {
+        assert(queue.submit(operation, request) == FileAdmission.accepted);
+        assert(notify.done.wait(10.seconds));
+        assert(notify.state == FileOperationState.complete && notify.result.succeeded());
+        assert(notify.bytes == bytes);
+        assert(operation.bytes_transferred() == bytes);
+        operation.reset();
+    }
+
+    char[512] path_buffer;
+    char[] temp = path_buffer[];
+    assert(get_temp_filename(temp, "", "urt_async"));
+    FileBackendRegistry!1 backends;
+    assert(backends.register("native", queue.backend()));
+    FileMountTable!1 mounts;
+    assert(mounts.mount("", backends.find("native")));
+    assert(mounts.mount("host", backends.find("native")));
+
+    FileAttributes mounted_attributes;
+    assert(mounts.submit(operation, FileRequest.stat("host", mounted_attributes)) == FileAdmission.accepted);
+    assert(notify.done.wait(10.seconds));
+    assert(operation.result().succeeded());
+    assert((mounted_attributes.attributes & FileAttributeFlag.Directory) != 0);
+    operation.reset();
+
+    auto folder = tconcat(temp, ".d");
+    auto stage = tconcat(folder, "/stage");
+    auto active = tconcat(folder, "/active");
+
+    FileHandle staged_file;
+    complete(FileRequest.create_directory(folder));
+    complete(FileRequest.open(staged_file, stage, FileOpenMode.ReadWriteTruncate));
+    notify.block = true;
+    assert(queue.submit(operation, FileRequest.write_at(staged_file, "new ", 0)) == FileAdmission.accepted);
+    assert(notify.entered.wait(10.seconds));
+    auto first_write = async(&await_write, &operation, &notify.done);
+    async_update();
+    assert(first_write.state() == PromiseState.pending);
+    notify.gate.signal();
+
+    auto timeout = Timer(10.seconds);
+    while (first_write.state() == PromiseState.pending)
+    {
+        assert(!timeout.expired());
+        sleep(1.msecs);
+        async_update();
+    }
+    assert(first_write.result() == 4);
+    free_promise(first_write);
+    operation.reset();
+    notify.block = false;
+
+    assert(queue.submit(operation, FileRequest.write_at(staged_file, "image", 4)) == FileAdmission.accepted);
+    assert(notify.done.wait(10.seconds));
+    notify.done.signal();
+    auto second_write = async(&await_write, &operation, &notify.done);
+    assert(second_write.state() == PromiseState.ready && second_write.result() == 5);
+    free_promise(second_write);
+    operation.reset();
+    complete(FileRequest.sync(staged_file));
+    complete(FileRequest.close(staged_file));
+
+    static if (FileRenameReplaces)
+    {
+        FileHandle old_file;
+        complete(FileRequest.open(old_file, active, FileOpenMode.WriteTruncate));
+        complete(FileRequest.write_at(old_file, "old", 0), 3);
+        complete(FileRequest.close(old_file));
+        complete(FileRequest.replace(stage, active));
+        complete(FileRequest.sync_directory(folder));
+    }
+    else
+    {
+        assert(queue.submit(operation, FileRequest.replace(stage, active)) == FileAdmission.unsupported);
+        assert(operation.state() == FileOperationState.idle);
+        complete(FileRequest.rename(stage, active));
+    }
+
+    FileAttributes attributes;
+    complete(FileRequest.stat(active, attributes));
+    assert(attributes.size == 9);
+    FileHandle active_file;
+    complete(FileRequest.open(active_file, active, FileOpenMode.ReadExisting));
+    ulong opened_size;
+    complete(FileRequest.get_size(active_file, opened_size));
+    assert(opened_size == 9);
+    ubyte[16] contents;
+    complete(FileRequest.read_at(active_file, contents[], 0), 9);
+    assert(contents[0 .. 9] == cast(const(ubyte)[])"new image");
+    complete(FileRequest.read_at(active_file, contents[], 9));
+    complete(FileRequest.close(active_file));
+
+    DirectoryHandle directory;
+    DirEntry entry;
+    complete(FileRequest.open_directory(directory, folder));
+    bool found;
+    do
+    {
+        assert(queue.submit(operation, FileRequest.read_directory(directory, entry)) == FileAdmission.accepted);
+        assert(notify.done.wait(10.seconds));
+        assert(operation.result().succeeded());
+        if (operation.end_of_directory())
+            break;
+        found |= entry.name == "active";
+        operation.reset();
+    } while (true);
+    assert(found);
+    operation.reset();
+    complete(FileRequest.close_directory(directory));
+
+    // Stop the worker at the callback so queue occupancy and cancellation are
+    // deterministic regardless of filesystem latency.
+    notify.block = true;
+    assert(queue.submit(operation, FileRequest.stat(active, attributes)) == FileAdmission.accepted);
+    assert(notify.entered.wait(10.seconds));
+    assert(!operation.cancel());
+
+    Notify pending_notify;
+    pending_notify.owner = current_thread_id();
+    assert(pending_notify.done.init());
+    scope(exit) pending_notify.done.destroy();
+    FileOperation[FileQueue.capacity + 1] pending;
+    foreach (i, ref request; pending)
+    {
+        request.callback = &Notify.callback;
+        request.user_data = &pending_notify;
+        auto admission = queue.submit(request, FileRequest.remove(active));
+        assert(admission == (i == FileQueue.capacity ? FileAdmission.busy : FileAdmission.accepted));
+        if (admission == FileAdmission.accepted)
+            assert(request.cancel());
+        else
+            assert(request.state() == FileOperationState.idle);
+    }
+    assert(!pending[0].cancel());
+    bool reserved_ran;
+    scope FileBackendCall reserved_work = () { reserved_ran = true; };
+    auto reserved = &pending[$ - 1];
+    assert(queue.submit(*reserved, FileRequest.backend_call(&reserved_work)) == FileAdmission.accepted);
+    notify.gate.signal();
+    assert(notify.done.wait(10.seconds));
+    queue.stop();
+
+    foreach (ref request; pending[0 .. FileQueue.capacity])
+    {
+        assert(pending_notify.done.try_wait());
+        assert(request.state() == FileOperationState.cancelled);
+        assert(request.result() == InternalResult.aborted);
+        assert(request.bytes_transferred() == 0);
+    }
+    assert(pending_notify.done.try_wait());
+    assert(reserved_ran && reserved.state() == FileOperationState.complete);
+    assert(!pending_notify.done.try_wait());
+    assert(file_exists(active));
+
+    assert(queue.start());
+    operation.reset();
+    notify.block = false;
+    complete(FileRequest.remove(active));
+    complete(FileRequest.remove_directory(folder));
+    complete(FileRequest.remove(temp));
+    assert(queue.submit(operation, FileRequest.rename(stage, active)) == FileAdmission.accepted);
+    assert(notify.done.wait(10.seconds));
+    assert(operation.result().failed());
+    assert(file_result(operation.result()) == FileResult.NotFound);
+    operation.reset();
+
+    char[2050] long_path;
+    long_path[] = 'a';
+    assert(queue.submit(operation, FileRequest.stat(long_path[], attributes)) == FileAdmission.accepted);
+    assert(notify.done.wait(10.seconds));
+    assert(operation.result() == InternalResult.out_of_range);
+    operation.reset();
+
+    version (Windows)
+    {
+        char[710] mounted_long;
+        mounted_long[] = 'a';
+        mounted_long[0 .. "host/".length] = "host/";
+        assert(mounts.submit(operation, FileRequest.open_directory(directory, mounted_long[])) == FileAdmission.accepted);
+        assert(notify.done.wait(10.seconds));
+        assert(operation.result() == InternalResult.out_of_range);
+    }
 }

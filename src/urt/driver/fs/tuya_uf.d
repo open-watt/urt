@@ -3,11 +3,20 @@ module urt.driver.fs.tuya_uf;
 version (UseTuyaUF):
 
 import urt.driver.bk7231.alloc : malloc, free;
+import urt.file : EmbeddedFileWorkerSupported;
 import urt.log : log_warning;
 import urt.sync.mutex : Mutex;
 
 nothrow @nogc:
 
+static if (EmbeddedFileWorkerSupported)
+{
+    bool register_tuya_uf_filesystem()
+    {
+        import urt.driver.fs.preempt_worker : register_embedded_filesystem;
+        return register_embedded_filesystem!TuyaUfBackend("uf");
+    }
+}
 
 struct TuyaUfBackend
 {
@@ -19,12 +28,6 @@ static nothrow @nogc:
     {
         auto lock = _mutex.acquire();
         return mount();
-    }
-
-    bool exists(const(char)[] path)
-    {
-        ulong size;
-        return stat(path, size);
     }
 
     bool stat(const(char)[] path, out ulong size)
@@ -52,7 +55,7 @@ static nothrow @nogc:
     bool mkdir(const(char)[] path) => available();
     bool rename(const(char)[] from, const(char)[] to) => false;
 
-    int open(const(char)[] path, bool write, bool truncate)
+    int open(const(char)[] path, bool write, bool create, bool truncate)
     {
         char[name_capacity] name = void;
         if (!copy_name(path, name[]))
@@ -61,15 +64,12 @@ static nothrow @nogc:
         if (!mount())
             return -1;
 
-        auto mode = Mode.read;
-        if (write)
-        {
-            uint length;
-            mode = !truncate && uf_get_size(_volume, name.ptr, &length) == 0
-                ? Mode.update : Mode.create;
-        }
+        const mode = write ? (truncate ? Mode.create : Mode.update) : Mode.read;
         Handle* file;
-        return uf_open(_volume, name.ptr, mode, &file) == 0 ? descriptor(file) : -1;
+        auto result = uf_open(_volume, name.ptr, mode, &file);
+        if (result == uf_not_found && create && mode == Mode.update)
+            result = uf_open(_volume, name.ptr, Mode.create, &file);
+        return result == 0 ? descriptor(file) : -1;
     }
 
     ptrdiff_t read(int fd, void[] buffer)
@@ -175,6 +175,7 @@ enum uf_end = 0x1EA000;
 enum name_capacity = 32;
 enum directory_magic = 0x98764321;
 enum Mode : ubyte { create = 1, read = 2, update = 3 }
+enum uf_not_found = 8;
 
 // ABI of the UF core shipped in the Tuya BK7231N SDK.
 struct Entry

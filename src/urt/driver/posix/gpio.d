@@ -14,7 +14,8 @@
 module urt.driver.posix.gpio;
 
 import urt.driver.gpio : Pull, DriveMode, GpioDrainStatus, GpioEdge;
-import urt.file : File, FileOpenMode, save_file, open, close, read;
+import urt.file : File, FileOpenMode, save_file = save_file_data;
+import urt.driver.fs.native : close, open, read;
 import urt.internal.stdc.errno : EAGAIN, EWOULDBLOCK, EINTR;
 import urt.mem.temp : tconcat;
 import urt.result : Result, errno_result;

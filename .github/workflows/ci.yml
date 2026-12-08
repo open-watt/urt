@@ -150,11 +150,11 @@ jobs:
             bin/*/urt_test
             bin/*/urt_test.bin
 
-  # ─── Cross-ESP: pre-link artifacts only (no ESP-IDF on build slave) ───
+  # ─── Cross-SDK: pre-link artifacts only (no vendor SDK on build slave) ───
   # esp32, esp32-s3 (Xtensa): emit LLVM bitcode (.bc) for downstream Espressif
   #   llc / ESP-IDF link. Requires LDC with Xtensa target enabled.
   # esp32-p4 (RISC-V): plain compile to object (.o); link needs ESP-IDF.
-  cross-esp:
+  cross-sdk:
     name: cross ${{ matrix.target.name }}
     runs-on: ubuntu-latest
     strategy:
@@ -177,6 +177,13 @@ jobs:
         with:
           key: riscv64-unknown-elf
           packages: gcc-riscv64-unknown-elf picolibc-riscv64-unknown-elf
+
+      - name: Install ARM toolchain
+        if: matrix.target.arch == 'arm'
+        uses: ./.github/actions/apt-install
+        with:
+          key: arm-none-eabi
+          packages: gcc-arm-none-eabi picolibc-arm-none-eabi
 
       # TODO: Xtensa needs LDC built with Xtensa target. Recent upstream LDC
       # has experimental support; if dlang-community/setup-dlang's LDC build

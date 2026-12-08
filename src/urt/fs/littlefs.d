@@ -2,26 +2,20 @@ module urt.fs.littlefs;
 
 version (UseLittleFS):
 
+import urt.file.types : EmbeddedFileWorkerSupported;
+import urt.result : Result;
+
 nothrow @nogc:
 
-
-enum LittleFsFormatState : ubyte
+static if (EmbeddedFileWorkerSupported)
 {
-    idle,
-    running,
-    complete,
-    failed,
+    bool register_littlefs_filesystem()
+    {
+        import urt.driver.fs.preempt_worker : register_embedded_filesystem;
+        return register_embedded_filesystem!LittleFsBackend(LittleFsBackend.name);
+    }
 }
 
-bool format_begin()
-    => urt_littlefs_format_begin() == 0;
-
-LittleFsFormatState format_state()
-    => cast(LittleFsFormatState)urt_littlefs_format_status();
-
-
-// Real directories and atomic rename-over, so unlike the SPIFFS backend paths
-// are not flattened and a swap does not need a delete first.
 struct LittleFsBackend
 {
 static nothrow @nogc:
@@ -33,6 +27,9 @@ static nothrow @nogc:
 
     bool available()
         => urt_littlefs_available() != 0;
+
+    Result format()
+        => Result(urt_littlefs_format());
 
     int last_error()
         => urt_littlefs_last_error();
@@ -100,8 +97,7 @@ static nothrow @nogc:
 
 private extern(C)
 {
-    int urt_littlefs_format_begin();
-    int urt_littlefs_format_status();
+    int urt_littlefs_format();
     int urt_littlefs_available();
     int urt_littlefs_last_error();
     int urt_littlefs_open_handles();

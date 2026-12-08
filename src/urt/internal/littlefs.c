@@ -1,11 +1,11 @@
 // littlefs glue shared by every platform -- urt.file backend.
 //
-// The platform supplies the block device (urt_littlefs_bd_init) and the format
-// entry points; everything that maps urt.file onto littlefs lives here.
+// The platform supplies the block device (urt_littlefs_bd_init).
 //
 // littlefs has no notion of a file descriptor, so the handle table below maps
 // the small integers urt.file passes around onto lfs_file_t.
 
+#include <errno.h>
 #include <stddef.h>
 #include <string.h>
 
@@ -374,20 +374,23 @@ void urt_littlefs_dir_close(int h)
 }
 
 
-// Blocking; the platform's urt_littlefs_format_begin decides where it runs.
-int urt_littlefs_format_run(void)
+int urt_littlefs_format(void)
 {
+    if (urt_littlefs_open_handles())
+        return EBUSY;
+    for (int i = 0; i < OW_LFS_MAX_DIRS; ++i)
+        if (urt_lfs_dirs[i].used)
+            return EBUSY;
+
     if (!urt_lfs_configure())
-        return -1;
+        return EIO;
     if (urt_lfs_mounted)
     {
         lfs_unmount(&urt_lfs);
         urt_lfs_mounted = false;
     }
     int err = lfs_format(&urt_lfs, &urt_lfs_config);
-    if (err == 0)
-        urt_lfs_mount_state = 0;     // the partition is usable now; allow a mount retry
-    else
-        urt_lfs_last_error = err;
-    return err;
+    urt_lfs_last_error = err;
+    urt_lfs_mount_state = err == 0 ? 0 : -1;
+    return err == 0 ? 0 : EIO;
 }

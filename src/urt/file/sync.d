@@ -1,11 +1,12 @@
 module urt.file.sync;
 
-import urt.file : DirEntry, FileAttributes, FileOpenFlags, FileOpenMode, file_result, FileResult;
+import urt.file : file_result, FileQueueSupported;
+import urt.file.types : DirEntry, EmbeddedFileWorkerSupported, FileAttributes,
+    FileOpenFlags, FileOpenMode, FileResult;
 import urt.mem : alloc, free;
 import urt.result;
 
-import urt.file : FileQueueSupported;
-static if (FileQueueSupported)
+static if (FileQueueSupported || EmbeddedFileWorkerSupported)
 {
     import urt.file : FileAdmission, FileBackend, FileBackendCall, FileCallbackContext,
         FileOperation, FileRequest, file_backends, file_mounts;
@@ -22,7 +23,8 @@ version (NativeFilesystem)
 }
 else
 {
-    static import storage = urt.file.embedded_compat;
+    import urt.file.embedded_compat : EmbeddedLegacyStorage;
+    alias storage = EmbeddedLegacyStorage;
     enum file_supports_rename = storage.file_supports_rename;
 }
 
@@ -237,10 +239,22 @@ private:
 
 T wait_for_storage(T)(scope T delegate() nothrow @nogc work)
 {
-    static if (FileQueueSupported)
+    static if (FileQueueSupported || EmbeddedFileWorkerSupported)
     {
-        auto backend = file_backends.find("native");
-        if (file_mounts.has_root() && backend.available())
+        static if (FileQueueSupported)
+        {
+            auto backend = file_backends.find("native");
+            immutable available = file_mounts.has_root() && backend.available();
+        }
+        else
+        {
+            import urt.driver.fs.preempt_worker : embedded_file_worker_running, on_embedded_file_worker;
+            // A callback already runs in the only task allowed to touch storage.
+            if (on_embedded_file_worker())
+                return work();
+            immutable available = embedded_file_worker_running();
+        }
+        if (available)
         {
             static if (!is(T == void))
                 T result;
@@ -253,13 +267,25 @@ T wait_for_storage(T)(scope T delegate() nothrow @nogc work)
                     result = work();
             };
 
-            auto admission = wait_for_native_callback(backend, &call);
+            static if (FileQueueSupported)
+                immutable admission = wait_for_native_callback(backend, &call);
+            else
+                immutable admission = wait_for_embedded_callback(&call);
             if (admission == FileAdmission.accepted)
             {
                 static if (is(T == void))
                     return;
                 else
                     return result;
+            }
+            static if (EmbeddedFileWorkerSupported)
+            {
+                static if (is(T == Result))
+                    return InternalResult.failed;
+                else static if (is(T == void))
+                    return;
+                else
+                    return T.init;
             }
             if (admission == FileAdmission.busy)
             {
@@ -275,6 +301,51 @@ T wait_for_storage(T)(scope T delegate() nothrow @nogc work)
 
     // Applications can use the legacy API before configuring a filesystem.
     return work();
+}
+
+static if (EmbeddedFileWorkerSupported)
+{
+    import urt.atomic : MemoryOrder, atomicLoad, atomicStore;
+    import urt.driver.fs.preempt_worker : submit_storage_call;
+
+    struct StorageCompletion
+    {
+        Semaphore done;
+        shared bool returned;
+    }
+
+    extern(C) void vTaskDelay(uint ticks);
+
+    FileAdmission wait_for_embedded_callback(FileBackendCall* call)
+    {
+        StorageCompletion completion;
+        if (!completion.done.init())
+            return FileAdmission.unsupported;
+        scope(exit) completion.done.destroy();
+
+        FileOperation operation;
+        operation.user_data = &completion;
+        operation.callback = &notify_embedded_waiter;
+        FileAdmission admission;
+        while ((admission = submit_storage_call(operation, call)) == FileAdmission.busy)
+            vTaskDelay(1);
+        if (admission == FileAdmission.accepted)
+        {
+            completion.done.wait();
+            // A higher-priority waiter can wake before the semaphore give returns.
+            while (!atomicLoad!(MemoryOrder.acquire)(completion.returned))
+                vTaskDelay(1);
+        }
+        return admission;
+    }
+
+    bool notify_embedded_waiter(ref FileOperation operation, FileCallbackContext)
+    {
+        auto completion = cast(StorageCompletion*)operation.user_data;
+        completion.done.signal();
+        atomicStore!(MemoryOrder.release)(completion.returned, true);
+        return false;
+    }
 }
 
 static if (FileQueueSupported)

@@ -2,22 +2,19 @@ module urt.fs.spiffs;
 
 version (UseSpiffs):
 
+import urt.file.types : EmbeddedFileWorkerSupported;
+import urt.result : Result;
+
 nothrow @nogc:
 
-
-enum SpiffsFormatState : ubyte
+static if (EmbeddedFileWorkerSupported)
 {
-    idle,
-    running,
-    complete,
-    failed,
+    bool register_spiffs_filesystem()
+    {
+        import urt.driver.fs.preempt_worker : register_embedded_filesystem;
+        return register_embedded_filesystem!SpiffsBackend(SpiffsBackend.name);
+    }
 }
-
-bool format_begin()
-    => urt_spiffs_format_begin() == 0;
-
-SpiffsFormatState format_state()
-    => cast(SpiffsFormatState)urt_spiffs_format_status();
 
 
 // Flat namespace: the whole path is the object name, so paths round trip but
@@ -36,6 +33,9 @@ static nothrow @nogc:
     // separate "no filesystem" from "the operation failed".
     bool available()
         => urt_spiffs_available() != 0;
+
+    Result format()
+        => Result(urt_spiffs_format());
 
     int last_error()
         => urt_spiffs_last_error();
@@ -92,8 +92,7 @@ static nothrow @nogc:
 
 private extern(C)
 {
-    int urt_spiffs_format_begin();
-    int urt_spiffs_format_status();
+    int urt_spiffs_format();
     int urt_spiffs_available();
     int urt_spiffs_last_error();
     int urt_spiffs_scan_open();

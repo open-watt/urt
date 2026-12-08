@@ -2636,6 +2636,7 @@ void urt_lwip_freeaddrinfo(struct addrinfo *ai)
 // so an unformatted partition is not retried on every access.
 static int urt_spiffs_last_errno = 0;
 static bool urt_spiffs_registered = false;
+static unsigned urt_spiffs_open_files;
 static int urt_spiffs_mount_state = 0;
 
 static bool urt_spiffs_ready(void)
@@ -2694,6 +2695,8 @@ int urt_spiffs_open(const char *path, size_t path_len, bool write, bool truncate
     int fd = open(buffer, flags, 0644);
     if (fd < 0)
         urt_spiffs_last_errno = errno;
+    else
+        ++urt_spiffs_open_files;
     return fd;
 }
 
@@ -2812,7 +2815,8 @@ ptrdiff_t urt_spiffs_write(int fd, const void *data, size_t length)
 
 void urt_spiffs_close(int fd)
 {
-    close(fd);
+    if (close(fd) == 0)
+        --urt_spiffs_open_files;
 }
 
 uint64_t urt_spiffs_size(int fd)
@@ -2869,49 +2873,26 @@ int urt_spiffs_stat(const char *path, size_t path_len, uint64_t *size)
     return 0;
 }
 
-// Formatting a multi-megabyte partition blocks for long enough to starve the
-// watchdog, so it runs on its own task and the caller polls for completion.
-enum { OW_SPIFFS_FORMAT_IDLE = 0, OW_SPIFFS_FORMAT_RUNNING, OW_SPIFFS_FORMAT_COMPLETE, OW_SPIFFS_FORMAT_FAILED };
-
-static volatile int urt_spiffs_format_state = OW_SPIFFS_FORMAT_IDLE;
-
-static void urt_spiffs_format_task(void *argument)
+int urt_spiffs_format(void)
 {
-    (void)argument;
+    if (urt_spiffs_open_files)
+        return EBUSY;
+    for (int i = 0; i < OW_SPIFFS_MAX_SCANS; ++i)
+        if (urt_spiffs_scans[i])
+            return EBUSY;
+
     esp_err_t err = esp_spiffs_format(NULL);
-    if (err == ESP_OK)
-    {
-        // Formatting leaves the partition mounted but unregistered; drop that so
-        // the next access can register a VFS on it.
-        if (!urt_spiffs_registered && esp_spiffs_mounted(NULL))
-            esp_vfs_spiffs_unregister(NULL);
-        urt_spiffs_mount_state = 0;
-    }
-    urt_spiffs_format_state = (err == ESP_OK) ? OW_SPIFFS_FORMAT_COMPLETE : OW_SPIFFS_FORMAT_FAILED;
-    vTaskDelete(NULL);
-}
-
-int urt_spiffs_format_begin(void)
-{
-    if (urt_spiffs_format_state == OW_SPIFFS_FORMAT_RUNNING)
-        return 0;
-    urt_spiffs_format_state = OW_SPIFFS_FORMAT_RUNNING;
-    if (xTaskCreate(urt_spiffs_format_task, "urt-spiffs-fmt", 4096, NULL, tskIDLE_PRIORITY + 1, NULL) != pdPASS)
-    {
-        urt_spiffs_format_state = OW_SPIFFS_FORMAT_FAILED;
-        return -1;
-    }
+    if (err != ESP_OK)
+        return EIO;
+    if (!urt_spiffs_registered && esp_spiffs_mounted(NULL))
+        esp_vfs_spiffs_unregister(NULL);
+    urt_spiffs_mount_state = 0;
     return 0;
 }
 
 int urt_spiffs_available(void)
 {
     return urt_spiffs_ready() ? 1 : 0;
-}
-
-int urt_spiffs_format_status(void)
-{
-    return urt_spiffs_format_state;
 }
 
 #endif // OW_USE_SPIFFS

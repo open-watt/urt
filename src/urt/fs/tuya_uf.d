@@ -3,11 +3,20 @@ module urt.fs.tuya_uf;
 version (UseTuyaUF):
 
 import urt.driver.bk7231.alloc : malloc, free;
+import urt.file.types : EmbeddedFileWorkerSupported;
 import urt.log : log_warning;
 import urt.sync.mutex : Mutex;
 
 nothrow @nogc:
 
+static if (EmbeddedFileWorkerSupported)
+{
+    bool register_tuya_uf_filesystem()
+    {
+        import urt.driver.fs.preempt_worker : register_embedded_filesystem;
+        return register_embedded_filesystem!TuyaUfBackend("uf");
+    }
+}
 
 struct TuyaUfBackend
 {

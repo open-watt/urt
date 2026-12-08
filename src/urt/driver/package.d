@@ -18,6 +18,33 @@ extern(C) void urt_standard_init()
     wifi_sta_init();
     wifi_ap_init();
     i2c_init();
+
+    import urt.file : EmbeddedFileWorkerSupported, FileQueueSupported;
+    import urt.file : mount_file_backend;
+    static if (FileQueueSupported)
+    {
+        import urt.driver.fs.host : register_native_filesystem;
+        if (register_native_filesystem())
+            mount_file_backend("", "native");
+    }
+    static if (EmbeddedFileWorkerSupported)
+    {
+        version (UseLittleFS)
+        {
+            import urt.driver.fs.littlefs : register_littlefs_filesystem;
+            register_littlefs_filesystem();
+        }
+        version (UseSpiffs)
+        {
+            import urt.driver.fs.spiffs : register_spiffs_filesystem;
+            register_spiffs_filesystem();
+        }
+        version (UseTuyaUF)
+        {
+            import urt.driver.fs.tuya_uf : register_tuya_uf_filesystem;
+            register_tuya_uf_filesystem();
+        }
+    }
 }
 
 // Bring-up every app needs beyond the platform's boot.

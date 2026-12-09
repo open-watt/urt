@@ -149,7 +149,7 @@ _start:
     csrw    mtvec, t0
 
     /* CLIC vector table base -- flat .word table of handler addresses.
-     * Every entry points at _clic_dispatch (ipush/ipop trampoline). */
+     * Every entry points at _clic_dispatch (clic.S). */
     la      t0, __clic_vectors
     csrw    CSR_MTVT, t0
 
@@ -161,6 +161,9 @@ _start:
     .option pop
     la      tp, _tdata_start
     la      sp, _stack_top
+    /* _clic_dispatch swaps sp with mscratch to run IRQs on this stack. */
+    la      t0, _irq_stack_top
+    csrw    mscratch, t0
 
     /* -- 3. Section init ------------------------------------------- */
 
@@ -335,55 +338,7 @@ _start:
 
     .size _start, . - _start
 
-/* -- CLIC vector table -- flat .word handler addresses --------------
- *
- * Every entry points at _clic_dispatch; that trampoline reads mcause to
- * learn the IRQ id and dispatches via the runtime handler table in D
- * (urt.driver.bl618.irq). Size must match irq_max in that module. */
-    .section .rodata, "a"
-    .align 6
-    .global __clic_vectors
-__clic_vectors:
-    .rept 80
-    .word _clic_dispatch
-    .endr
-
-/* -- IRQ dispatch stub ----------------------------------------------
- *
- * Entered from the CLIC hardware vector via mtvt[id]. ipush pushes
- * caller-saved GPRs + mepc + mcause to the stack (T-Head custom; uses
- * mscratch as the IRQ stack pointer if non-zero). We clear MIE
- * immediately so a single ISR doesn't nest until we've earned the
- * right to. ipop pops and issues mret with hardware tail-chaining.
- * Restoring mepc/mcause from the stack (rather than relying on the
- * live CSR) is what makes nesting safe -- the bare sw/lw + mret path
- * corrupts the outer frame on nested IRQs.
- *
- * FPU save/restore: th.ipush handles ONLY integer regs. RISC-V ABI
- * marks ft0-ft11 + fa0-fa7 as caller-saved; LDC can spill into them
- * even for nominally-integer D code at -O2 (memcpy idiom, register
- * pressure). Without this stanza, a timer IRQ firing during ecdh
- * (which has scratch values live in f-regs) corrupts the interrupted
- * code and ecdh hangs forever in a now-impossible loop condition.
- * Vendor's trap_c does the same (riscv_savefpu / restorefpu around
- * the dispatched handler). RV32F = 32 single-precision f-regs * 4
- * bytes = 128 bytes; allocate room on the IRQ stack between ipush
- * and the handler call. */
-    .section .text, "ax"
-    .align  2
-    .global _clic_dispatch
-    .type   _clic_dispatch, @function
-    .option push
-    .option arch, +xtheadint
-_clic_dispatch:
-    th.ipush
-    csrci   mstatus, 0x8
-    csrr    a0, mcause
-    andi    a0, a0, 0x3FF
-    call    _irq_dispatch
-    th.ipop
-    .size   _clic_dispatch, . - _clic_dispatch
-    .option pop
+#include "../bl618/clic.S"
 
 /* -- Exception (sync trap) -- save all regs + dump --------------- */
     .align 2

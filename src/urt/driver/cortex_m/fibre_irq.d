@@ -5,6 +5,7 @@ version (CortexMPreemptibleWorker):
 import core.volatile;
 
 import urt.compiler : naked;
+import urt.driver.preempt_worker : active_worker;
 import urt.fibre : Fibre, yield;
 import urt.processor : ProcFeatures;
 
@@ -45,7 +46,9 @@ extern(C) __gshared void* cortex_m_worker_restore_frame;
 extern(C) void cortex_m_worker_park(void* frame)
 {
     yield();
+    // can_park_worker refuses while a restore frame is pending, which stands in for masking IRQs.
     cortex_m_worker_restore_frame = frame;
+    active_worker.unparked();
     pend_worker_switch();
     // PendSV restores the original interrupted instruction, bypassing this frame.
     for (;;)

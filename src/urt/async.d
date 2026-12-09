@@ -182,7 +182,6 @@ nothrow @nogc:
         ++_slice;
         if (_slice == 0)
             ++_slice;
-        atomicStore!(MemoryOrder.release)(_state, State.running);
         _port.resume(_port.context, this, *_fibre, quantum, _slice);
         _port.disarm(_port.context);
 
@@ -217,6 +216,13 @@ nothrow @nogc:
         if (_on_pause)
             _on_pause(this, _pause, _user_data);
         return true;
+    }
+
+    // A port calls this once a timeslice-parked worker is back in its fibre and its timer can no longer park it.
+    void unparked()
+    {
+        assert(state() == State.paused && _pause == WorkerPause.timeslice);
+        enter();
     }
 
     bool pending() const
@@ -266,9 +272,16 @@ private:
     State state() const
         => atomicLoad!(MemoryOrder.acquire)(_state);
 
+    // Only the worker publishes running, so a timer IRQ while it switches in cannot park it.
+    void enter()
+    {
+        atomicStore!(MemoryOrder.release)(_state, State.running);
+    }
+
     static void run(void* context)
     {
         auto self = cast(PreemptibleWorker*)context;
+        self.enter();
         self._handler(self._user_data);
         atomicStore!(MemoryOrder.release)(self._state, State.parking);
     }
@@ -276,13 +289,12 @@ private:
     static ResumeHandler on_fibre_yield(ref Fibre fibre, AwakenEvent event)
     {
         auto self = cast(PreemptibleWorker*)fibre.user_data;
-        if (self.state() == State.running)
-        {
-            atomicStore!(MemoryOrder.release)(self._state, State.parking);
-            self._wait = event;
-            self._pause = event is null ? WorkerPause.voluntary : WorkerPause.waiting;
-        }
-        return null;
+        if (self.state() != State.running)
+            return null;
+        atomicStore!(MemoryOrder.release)(self._state, State.parking);
+        self._wait = event;
+        self._pause = event is null ? WorkerPause.voluntary : WorkerPause.waiting;
+        return &self.enter;
     }
 }
 
@@ -596,6 +608,8 @@ else unittest
             assert(!test.worker.preempt_from_interrupt(test.slice));
             // Simulate the port's handoff after the accepted interrupt.
             yield();
+            assert(!test.worker.preempt_from_interrupt(test.slice));
+            test.worker.unparked();
             ++test.progress;
 
             yield(test.event);

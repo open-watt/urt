@@ -5,6 +5,7 @@ version (Beken):
 import ldc.attributes : target;
 
 import urt.compiler : naked;
+import urt.driver.preempt_worker : active_worker;
 import urt.fibre : yield;
 
 nothrow @nogc:
@@ -58,8 +59,9 @@ extern(C) void arm_worker_irq_tail() @naked
 
     2:
         bl arm_worker_yield
-
         msr cpsr_c, #0xd3
+        bl arm_worker_unparked
+
         ldr r0, [sp, #32]
         msr spsr_cxsf, r0
         ldmia sp, {r0-r3, r12, sp, lr, pc}^
@@ -76,4 +78,9 @@ extern(C) void arm_worker_irq_tail() @naked
 extern(C) void arm_worker_yield()
 {
     yield();
+}
+
+extern(C) void arm_worker_unparked()
+{
+    active_worker.unparked();
 }

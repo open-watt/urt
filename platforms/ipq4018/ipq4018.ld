@@ -61,6 +61,8 @@ SECTIONS
     _stack_low = _stack_top - 64K;
     __heap_end = _stack_low;
     ASSERT(__heap_end > __heap_start, "IPQ4018 image exceeds the runtime RAM window")
+    __ddr_end = 0x80000000 + ddr_size;
+    ASSERT(_irq_stack_top <= __ddr_end, "IPQ4018 runtime RAM window exceeds DDR")
 
     /DISCARD/ : { *(.note.*) *(.comment) }
 }

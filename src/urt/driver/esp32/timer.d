@@ -4,6 +4,8 @@
 // Periodic tick uses FreeRTOS tick or esp_timer under the hood.
 module urt.driver.esp32.timer;
 
+import urt.driver.timer : TimerCallback;
+
 nothrow @nogc:
 
 
@@ -26,6 +28,13 @@ void rtc_enable() {}
 void rtc_reset() {}
 
 ulong rtc_read() => esp_rtc_get_time_us();
+
+package(urt.driver) extern(C)
+{
+    void* urt_isr_oneshot_create(TimerCallback callback, void* context);
+    void urt_isr_oneshot_arm(void** slot, ulong usecs);
+    void urt_isr_oneshot_delete(void** slot);
+}
 
 
 

@@ -6,7 +6,7 @@
 // Software backends dispatch the same schedule from a timer task or thread.
 module urt.driver.timer;
 
-import urt.attribute : isr_safe;
+import urt.attribute : critical, isr_safe;
 import urt.driver.irq : has_wait_for_interrupt, irq_critical, irq_global_enable, irq_global_set, irq_wait;
 import urt.driver.timer_queue : TimerQueue, next_periodic_deadline;
 import urt.time : Duration, dur, get_time;
@@ -135,39 +135,68 @@ static if (has_oneshot_timer)
 }
 
 // A one-shot an interrupt may arm; arming it again moves its deadline, and arming a closed one does nothing.
-// The callback runs in the timer interrupt.
-enum bool has_isr_oneshot = has_timer_compare;
+// The callback runs in the timer interrupt, or in the esp_timer task on Espressif.
+version (Espressif)
+    enum bool has_isr_oneshot = true;
+else
+    enum bool has_isr_oneshot = has_timer_compare;
 
 static if (has_isr_oneshot)
 {
     struct IsrOneShot
     {
     private:
-        TimerRequest _request;
-        TimerCallback _callback;
+        version (Espressif)
+            void* _timer;
+        else
+        {
+            TimerRequest _request;
+            TimerCallback _callback;
+        }
     }
 
     bool isr_oneshot_open(ref IsrOneShot shot, TimerCallback callback, void* context)
     {
-        auto guard = schedule_lock();
-        shot._callback = callback;
-        shot._request.context = context;
-        return true;
+        version (Espressif)
+        {
+            shot._timer = urt_isr_oneshot_create(callback, context);
+            return shot._timer !is null;
+        }
+        else
+        {
+            auto guard = schedule_lock();
+            shot._callback = callback;
+            shot._request.context = context;
+            return true;
+        }
     }
 
-    @isr_safe void isr_oneshot_arm(ref IsrOneShot shot, Duration delay)
+    @isr_safe @isr_oneshot_placement void isr_oneshot_arm(ref IsrOneShot shot, Duration delay)
     {
-        auto guard = schedule_lock();
-        if (shot._callback)
-            arm_locked(shot._request, mtime_read() + delay.ticks, shot._callback, shot._request.context, 0);
+        version (Espressif)
+        {
+            static assert(mtime_freq_hz == 1_000_000);
+            urt_isr_oneshot_arm(&shot._timer, delay.ticks);
+        }
+        else
+        {
+            auto guard = schedule_lock();
+            if (shot._callback)
+                arm_locked(shot._request, mtime_read() + delay.ticks, shot._callback, shot._request.context, 0);
+        }
     }
 
-    // A callback already dispatched still runs.
+    // A callback already dispatched still runs, except on Espressif, where close waits for it unless called from it.
     void isr_oneshot_close(ref IsrOneShot shot)
     {
-        auto guard = schedule_lock();
-        shot._callback = null;
-        cancel_locked(shot._request);
+        version (Espressif)
+            urt_isr_oneshot_delete(&shot._timer);
+        else
+        {
+            auto guard = schedule_lock();
+            shot._callback = null;
+            cancel_locked(shot._request);
+        }
     }
 }
 
@@ -600,6 +629,11 @@ unittest
 
 
 private:
+
+version (Espressif)
+    alias isr_oneshot_placement = critical;
+else
+    enum isr_oneshot_placement;
 
 struct Schedule
 {

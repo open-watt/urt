@@ -25,9 +25,14 @@ import urt.atomic;
 import urt.result : Result, InternalResult;
 import urt.time;
 
-enum uint num_sdmmc = 0;
-enum size_t sdmmc_buffer_alignment = 1;
-uint sdmmc_count() nothrow @nogc => 0;
+version (Espressif)
+    public import urt.driver.esp32.sdmmc;
+else
+{
+    enum uint num_sdmmc = 0;
+    enum size_t sdmmc_buffer_alignment = 1;
+    uint sdmmc_count() nothrow @nogc => 0;
+}
 
 nothrow @nogc:
 
@@ -229,6 +234,7 @@ Result sdmmc_open(ref SdmmcHost host, ubyte port, ref const SdmmcHostConfig conf
     }
 }
 
+// Never from a completion callback: on ESP that runs on the host's worker task, which close waits for.
 void sdmmc_close(ref SdmmcHost host)
 {
     assert(host._operation is null, "an SD/MMC host cannot close while an operation is pending");

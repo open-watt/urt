@@ -2,6 +2,7 @@ module urt.driver.esp32.ota;
 
 version (Espressif):
 
+import urt.driver.esp32.flash : esp_partition_t;
 import urt.driver.ota : ImageId, OtaImage;
 
 nothrow @nogc:
@@ -69,19 +70,6 @@ bool ota_revert(ref const ImageId image)
 }
 
 private:
-
-struct esp_partition_t
-{
-    void* flash_chip;
-    int type;
-    int subtype;
-    uint address;
-    uint size;
-    uint erase_size;
-    char[17] label;
-    bool encrypted;
-    bool readonly;
-}
 
 extern (C)
 {

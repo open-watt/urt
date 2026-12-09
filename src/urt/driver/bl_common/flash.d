@@ -1,29 +1,25 @@
-// BL808 M0 access to its own SPI flash (a W25Q128JV on the M1s Dock). M0 executes from it, so each
-// operation runs from RAM with interrupts off while the controller is taken from the instruction bus.
-module urt.driver.bl808_m0.flash;
+// Access to the SPI flash the MCU core executes from. Each operation runs from RAM with interrupts off while the controller is taken from the instruction bus.
+module urt.driver.bl_common.flash;
+
+version (BL808_M0)
+    version = McuFlash;
+else version (BL618)
+    version = McuFlash;
+
+version (McuFlash):
 
 import core.volatile;
 import urt.attribute : critical;
 import urt.crc : Algorithm, calculate_crc;
-import urt.driver.bl808.clock : mtime_hz;
+import urt.driver.flash : FlashPartition, FlashUse;
+import urt.driver.timer : mtime_freq_hz;
 import urt.endian : littleEndianToNative;
 
 nothrow @nogc:
 
-enum uint flash_sector_size = 4096;
+package(urt):
 
-bool flash_read(uint address, void[] buffer)
-    => run(Op.read, address, cast(ubyte*)buffer.ptr, cast(uint)buffer.length);
-
-bool flash_program(uint address, const(void)[] data)
-    => run(Op.program, address, cast(ubyte*)data.ptr, cast(uint)data.length);
-
-bool flash_erase(uint address, uint length)
-    => (address | length) % flash_sector_size == 0 && run(Op.erase, address, null, length);
-
-// Finds a partition in the table boot2 selects, so the layout lives in partition.toml alone: of its two
-// copies the valid one, or the newer when both are.
-bool flash_partition(ubyte type, out uint address, out uint size)
+bool partition(size_t index, out FlashPartition partition)
 {
     align(4) ubyte[table_size][2] tables = void;
     immutable bool valid0 = read_table(partition_tables[0], tables[0]);
@@ -31,57 +27,59 @@ bool flash_partition(ubyte type, out uint address, out uint size)
     if (!valid0 && !valid1)
         return false;
     const(ubyte)[] table = valid0 && (!valid1 || table_age(tables[0]) >= table_age(tables[1])) ? tables[0][] : tables[1][];
+    if (index >= table_count(table))
+        return false;
 
-    foreach (i; 0 .. table_count(table))
-    {
-        const(ubyte)[] entry = table[16 + i * entry_size .. 16 + (i + 1) * entry_size];
-        if (entry[0] != type)
-            continue;
-        immutable uint active = entry[2];
-        if (active > 1)
-            return false;
-        address = littleEndianToNative!uint(entry[12 + active * 4 .. $][0 .. 4]);
-        size = littleEndianToNative!uint(entry[20 + active * 4 .. $][0 .. 4]);
-        return size != 0 && (address | size) % flash_sector_size == 0;
-    }
-    return false;
+    const(ubyte)[] entry = table[16 + index * entry_size .. 16 + (index + 1) * entry_size];
+    immutable uint active = entry[2];
+    if (active > 1)
+        return false;
+    partition.address = littleEndianToNative!uint(entry[12 + active * 4 .. $][0 .. 4]);
+    partition.size = littleEndianToNative!uint(entry[20 + active * 4 .. $][0 .. 4]);
+    partition.erase_size = sector_size;
+    partition.program_size = 1;
+    partition.name = cast(const(char)[])entry[3 .. 12];
+    partition.use = entry[0] == 0 ? FlashUse.application : entry[0] == 5 ? FlashUse.filesystem : entry[0] == 16 ? FlashUse.bootloader : FlashUse.other;
+    return true;
 }
 
-extern(C) bool urt_flash_fs_region(uint* address, uint* size, uint* erase_size)
+bool read(uint address, ubyte[] buffer)
+    => by_page(Op.read, address, buffer);
+
+bool program(uint address, const(ubyte)[] data)
+    => by_page(Op.program, address, cast(ubyte[])data);
+
+bool erase(uint address, uint length)
 {
-    *erase_size = flash_sector_size;
-    return flash_partition(partition_type_media, *address, *size);
+    if ((address | length) % sector_size)
+        return false;
+    for (immutable uint end = address + length; address < end; address += sector_size)
+    {
+        if (!run(Op.erase, address, null, sector_size))
+            return false;
+    }
+    return true;
 }
-
-extern(C) bool urt_flash_read(uint address, void* buffer, uint size)
-    => flash_read(address, buffer[0 .. size]);
-
-extern(C) bool urt_flash_program(uint address, const(void)* data, uint size)
-    => flash_program(address, data[0 .. size]);
-
-extern(C) bool urt_flash_erase(uint address, uint size)
-    => flash_erase(address, size);
 
 
 private:
 
 static immutable uint[2] partition_tables = [ 0xE000, 0xF000 ];
+enum uint sector_size = 4096;
 enum uint partition_max = 16;
 enum uint entry_size = 36;
 enum uint table_size = 16 + partition_max * entry_size + 4;
-enum ubyte partition_type_media = 5;
 
 // A header {magic, version, count, age, crc of the 12 before it}, the entries, then their crc.
 bool read_table(uint address, ref ubyte[table_size] table)
 {
-    if (!flash_read(address, table[]) || cast(const(char)[])table[0 .. 4] != "BFPT")
+    if (!read(address, table[]) || cast(const(char)[])table[0 .. 4] != "BFPT")
         return false;
     immutable uint count = table_count(table[]);
     if (count > partition_max)
         return false;
     immutable uint entries_end = 16 + count * entry_size;
-    return littleEndianToNative!uint(table[12 .. 16]) == calculate_crc!(Algorithm.crc32_iso_hdlc)(table[0 .. 12])
-        && littleEndianToNative!uint(table[entries_end .. $][0 .. 4]) == calculate_crc!(Algorithm.crc32_iso_hdlc)(table[16 .. entries_end]);
+    return littleEndianToNative!uint(table[12 .. 16]) == calculate_crc!(Algorithm.crc32_iso_hdlc)(table[0 .. 12]) && littleEndianToNative!uint(table[entries_end .. $][0 .. 4]) == calculate_crc!(Algorithm.crc32_iso_hdlc)(table[16 .. entries_end]);
 }
 
 uint table_count(const(ubyte)[] table)
@@ -95,14 +93,15 @@ enum uint sf_buffer = 0x2000_B600;
 enum uint buffer_size = 256;
 enum uint page_size = 256;
 
-enum uint ctrl_1 = 0x04, sahb_0 = 0x08, sahb_1 = 0x0C, sahb_2 = 0x10, image_offset = 0xA0;
+enum uint ctrl_1 = 0x04, sahb_0 = 0x08, sahb_1 = 0x0C, sahb_2 = 0x10, iahb_0 = 0x14, iahb_1 = 0x18, image_offset = 0xA0;
 enum uint owner_iahb = 1 << 28, ahb2sif_en = 1 << 30;
 enum uint if_busy = 1 << 0, trigger = 1 << 1, rw_write = 1 << 23;
 enum uint data_en = 1 << 24, dummy_en = 1 << 25, addr_en = 1 << 26, cmd_en = 1 << 27;
-enum uint quad_io = 4 << 28;
+enum uint spi_mode = 7 << 28, quad_out = 2 << 28, quad_io = 4 << 28;
+enum uint xip_frame = 0xFu << 28 | addr_en | dummy_en | 7 << 17 | 0x1F << 12;
 
 enum ubyte cmd_write_enable = 0x06, cmd_read_status = 0x05, cmd_page_program = 0x02;
-enum ubyte cmd_sector_erase = 0x20, cmd_fast_read = 0x0B, cmd_burst_wrap = 0x77;
+enum ubyte cmd_sector_erase = 0x20, cmd_fast_read = 0x0B, cmd_burst_wrap = 0x77, cmd_dual_io_read = 0xBB, cmd_quad_io_read = 0xEB;
 enum ubyte status_busy = 1 << 0, status_write_enabled = 1 << 1;
 
 // the instruction bus fills cache lines with 32-byte wrapped reads; commands need wrap off
@@ -112,30 +111,52 @@ enum uint program_us = 10_000, erase_us = 1_000_000, transfer_us = 1_000;
 
 enum Op : ubyte { read, program, erase }
 
+bool by_page(Op op, uint address, ubyte[] data)
+{
+    while (data.length)
+    {
+        immutable uint n = page_size - address % page_size < data.length ? page_size - address % page_size : cast(uint)data.length;
+        if (!run(op, address, data.ptr, n))
+            return false;
+        address += n;
+        data = data[n .. $];
+    }
+    return true;
+}
+
 @critical bool run(Op op, uint address, ubyte* data, uint length)
 {
     uint mstatus;
     asm nothrow @nogc { "csrrci %0, mstatus, 8" : "=r" (mstatus); }
 
     // let an instruction fetch already in flight finish before the bus changes hands
-    for (immutable uint start = now(); now() - start < mtime_hz / 1_000_000;) {}
+    for (immutable uint start = now(); now() - start < mtime_freq_hz / 1_000_000;) {}
     bool ok = idle();
     immutable uint offset = reg(image_offset);
+    immutable uint xip = reg(iahb_0);
+    immutable bool quad = (xip & spi_mode) == quad_out || (xip & spi_mode) == quad_io;
+    immutable bool continuous = (xip & (cmd_en | addr_en)) == addr_en;
     if (ok)
     {
         set_reg(ctrl_1, reg(ctrl_1) & ~(owner_iahb | ahb2sif_en));
-        burst_wrap(wrap_off);
+        if (continuous)
+            command(uint.max, frame(3, 0, 0));
+        if (quad)
+            burst_wrap(wrap_off);
         set_reg(image_offset, 0);
 
         if (op == Op.read)
-            ok = read(address, data, length);
+            ok = read_pages(address, data, length);
         else if (op == Op.program)
-            ok = program(address, data, length);
+            ok = program_pages(address, data, length);
         else
-            ok = erase(address, length);
+            ok = erase_sectors(address, length);
 
         set_reg(image_offset, offset);
-        burst_wrap(wrap_32);
+        if (quad)
+            burst_wrap(wrap_32);
+        if (continuous)
+            command(((xip & spi_mode) == quad_io ? cmd_quad_io_read : cmd_dual_io_read) << 24, (xip & xip_frame) | cmd_en | data_en | 3 << 2, reg(iahb_1) << 24);
         idle();
         set_reg(ctrl_1, reg(ctrl_1) | owner_iahb | ahb2sif_en);
     }
@@ -145,7 +166,7 @@ enum Op : ubyte { read, program, erase }
     return ok;
 }
 
-@critical bool read(uint address, ubyte* data, uint length)
+@critical bool read_pages(uint address, ubyte* data, uint length)
 {
     while (length)
     {
@@ -160,7 +181,7 @@ enum Op : ubyte { read, program, erase }
     return true;
 }
 
-@critical bool program(uint address, const(ubyte)* data, uint length)
+@critical bool program_pages(uint address, const(ubyte)* data, uint length)
 {
     while (length)
     {
@@ -178,9 +199,9 @@ enum Op : ubyte { read, program, erase }
     return true;
 }
 
-@critical bool erase(uint address, uint length)
+@critical bool erase_sectors(uint address, uint length)
 {
-    for (uint end = address + length; address < end; address += flash_sector_size)
+    for (uint end = address + length; address < end; address += sector_size)
     {
         if (!write_enable() || !command(cmd_sector_erase << 24 | address, frame(3, 0, 0)) || !ready(erase_us))
             return false;
@@ -203,7 +224,7 @@ enum Op : ubyte { read, program, erase }
     immutable uint start = now();
     while (status() & status_busy)
     {
-        if (now() - start > limit_us * (mtime_hz / 1_000_000))
+        if (now() - start > limit_us * (mtime_freq_hz / 1_000_000))
             return false;
     }
     return true;
@@ -222,13 +243,13 @@ enum Op : ubyte { read, program, erase }
      | (dummy_bytes ? dummy_en | (dummy_bytes - 1) << 12 : 0)
      | (data_bytes ? data_en | (data_bytes - 1) << 2 : 0);
 
-@critical bool command(uint word, uint frame)
+@critical bool command(uint word, uint frame, uint tail = 0)
 {
     if (!idle())
         return false;
     set_reg(sahb_0, reg(sahb_0) & ~trigger);
     set_reg(sahb_1, word);
-    set_reg(sahb_2, 0);
+    set_reg(sahb_2, tail);
     set_reg(sahb_0, frame);
     set_reg(sahb_0, frame | trigger);
     return idle();
@@ -239,7 +260,7 @@ enum Op : ubyte { read, program, erase }
     immutable uint start = now();
     while (reg(sahb_0) & if_busy)
     {
-        if (now() - start > transfer_us * (mtime_hz / 1_000_000))
+        if (now() - start > transfer_us * (mtime_freq_hz / 1_000_000))
             return false;
     }
     return true;

@@ -140,6 +140,7 @@ SECTIONS
     } > BULK_RAM AT > FLASH
 
     _ramfunc_load = LOADADDR(.ramfunc);
+    _flash_app_end = ORIGIN(FLASH) + LENGTH(FLASH);
 
     __bulk_heap_start = ALIGN(_ramfunc_end, 8);
     __bulk_heap_end   = ORIGIN(BULK_RAM) + LENGTH(BULK_RAM);

@@ -32,11 +32,7 @@ bool rom_chip_info(out uint[4] info)
     return fn(info.ptr, info.length, sys_info_chip_info) == int(info.length);
 }
 
-private:
-
-enum size_t table_lookup_offset  = 0x16;
-enum uint   rt_flag_func_arm_sec = 0x0004;
-enum uint   sys_info_chip_info   = 0x0001;
+package(urt.driver.rp2350):
 
 void* rom_func_lookup(ushort code)
 {
@@ -47,3 +43,9 @@ void* rom_func_lookup(ushort code)
 }
 
 ushort rom_code(char a, char b) pure => cast(ushort)(a | b << 8);
+
+private:
+
+enum size_t table_lookup_offset  = 0x16;
+enum uint   rt_flag_func_arm_sec = 0x0004;
+enum uint   sys_info_chip_info   = 0x0001;

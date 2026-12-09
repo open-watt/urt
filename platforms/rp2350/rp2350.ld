@@ -76,6 +76,7 @@ SECTIONS
     {
         _data_start = .;
         *(.data .data.*)
+        *(.ramfunc .ramfunc.*)
         _data_end = .;
     } > SRAM AT > FLASH
 
@@ -133,6 +134,7 @@ SECTIONS
     __heap_end   = ORIGIN(SRAM) + LENGTH(SRAM) - _stack_size;
 
     _stack_top = ORIGIN(SRAM) + LENGTH(SRAM);
+    _flash_app_end = ORIGIN(FLASH) + LENGTH(FLASH);
     _stack_low = __heap_end;
     __StackTop = _stack_top;
     ASSERT(__heap_end > __heap_start, "SRAM exhausted: static data collides with the stack")

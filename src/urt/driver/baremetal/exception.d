@@ -29,6 +29,14 @@ nothrow @nogc:
 extern(C) extern __gshared char _stack_top;
 extern(C) extern __gshared char _stack_low;
 
+// The E907 parts run IRQs on a stack directly above the main stack.
+version (BL618)
+    version = IrqStack;
+else version (BL808_M0)
+    version = IrqStack;
+version (IrqStack)
+    extern(C) extern __gshared char _irq_stack_top;
+
 
 // --- Shared fp-chain walker -------------------------------------------
 
@@ -46,7 +54,10 @@ size_t walk_fp_chain(size_t fp, void*[] out_addrs) @trusted
     if (out_addrs.length == 0)
         return 0;
 
-    const stack_hi = cast(size_t) &_stack_top;
+    version (IrqStack)
+        const stack_hi = cast(size_t) &_irq_stack_top;
+    else
+        const stack_hi = cast(size_t) &_stack_top;
     const stack_lo = cast(size_t) &_stack_low;
 
     enum reach_lo = (fp_prev < fp_ra ? fp_prev : fp_ra) * ptrdiff_t(size_t.sizeof);

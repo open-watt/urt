@@ -307,12 +307,13 @@ SECTIONS
     __psram_heap_start = ALIGN(_tbss_end, 8);
     __psram_heap_end   = ORIGIN(PSRAM) + LENGTH(PSRAM);
 
-    /* Stack at the top of OCRAM, immediately below WIFIRAM.
+    /* IRQ stack (2K) then the main stack at the top of OCRAM, immediately below WIFIRAM.
      * 4K was tried (vendor-style, DTCM-only)
      * and overflowed once the AP path reached the main loop. 16K is the
      * smallest size that's stayed safe; revisit with the high-water-mark
      * scan before shrinking. */
-    _stack_top = ORIGIN(OCRAM) + (ORIGIN(ITCM) - 0x62020000);
+    _irq_stack_top = ORIGIN(OCRAM) + (ORIGIN(ITCM) - 0x62020000);
+    _stack_top = _irq_stack_top - 2K;
     _stack_low = _stack_top - 16K;
     __StackTop = _stack_top;
 

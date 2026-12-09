@@ -4,10 +4,8 @@
 // four bytes at CLICINT_BASE + irq*4: { IP, IE, ATTR, CTL }. Trap entry is
 // dispatched via mtvt (CSR 0x307, standard CLIC) as a flat .word table of handler addresses,
 // with mtvec in CLIC mode (mode 11) pointing at the exception/sync-trap
-// handler. The per-IRQ stub _clic_dispatch (in start.S) uses T-Head ipush /
-// ipop to push mepc/mcause/caller-saved GPRs across the handler call, which
-// is what makes nesting safe (without it, the inner IRQ's mret would clobber
-// the outer's mepc CSR; that bug bit us before).
+// handler. The per-IRQ stub _clic_dispatch (in clic.S) saves the caller-saved
+// registers, mepc and mcause on urt's IRQ stack around the handler call.
 //
 // This module is shared by BL618 and BL808 M0 builds. The two parts have the
 // same CLIC layout; per-board carve-outs live behind version(BL618) /
@@ -134,14 +132,12 @@ void irq_set_trigger(uint irq, IrqTrigger trig)
 // goes on, and the auto-bump would have no nlbits to shift against.
 extern(C) void irq_init()
 {
-    // T-Head mexstatus.SPUSHEN | SPSWAPEN (bits 16-17 of CSR 0x7E1). Without
-    // these, th.ipush / th.ipop in _clic_dispatch are a silent no-op and the
-    // first IRQ wedges the chip. Vendor system_bl808.c sets the same bits.
+    // _clic_dispatch saves and switches stacks itself, so the T-Head hardware push and swap stay off.
     asm @nogc nothrow
     {
         `
         li      t0, 0x30000
-        csrs    0x7E1, t0
+        csrc    0x7E1, t0
         `
         : : : "t0";
     }
@@ -176,7 +172,7 @@ extern(C) void irq_init()
 
 
 // ====================================================================
-// Dispatch (called from _clic_dispatch in start.S)
+// Dispatch (called from _clic_dispatch in clic.S)
 // ====================================================================
 
 extern(C) void _irq_dispatch(uint cause) @nogc nothrow
@@ -222,6 +218,8 @@ extern(C) extern void _clic_dispatch();
 // Delivery, masking and routing are urt.driver.irq's contract tests; these prove the CLIC trap path is wired.
 unittest
 {
+    import urt.driver.baremetal.exception : _irq_stack_top, _stack_top;
+
     {
         // mtvt=0x7D7 instead of the standard 0x307 cost two days; every IRQ vectored through address 0.
         uint mtvt_csr;
@@ -234,7 +232,11 @@ unittest
 
         uint mexstatus;
         asm @nogc nothrow { "csrr %0, 0x7E1" : "=r" (mexstatus); }
-        assert((mexstatus & 0x30000) == 0x30000, "mexstatus.SPUSHEN|SPSWAPEN not set -- nested IRQs will corrupt mepc");
+        assert((mexstatus & 0x30000) == 0, "mexstatus.SPUSHEN|SPSWAPEN still set");
+
+        uint mscratch;
+        asm @nogc nothrow { "csrr %0, mscratch" : "=r" (mscratch); }
+        assert(mscratch == cast(uint)cast(size_t)&_irq_stack_top, "mscratch is not urt's IRQ stack");
 
         uint expected = cast(uint)cast(size_t)&_clic_dispatch;
         foreach (uint i; 0 .. irq_max)
@@ -245,7 +247,13 @@ unittest
         import urt.driver.timer : mtime_read, oneshot_set, timer_cancel, TimerRequest;
 
         __gshared uint magic;
-        static void probe() { magic = 0xCAFE_F00D; }
+        __gshared size_t irq_sp;
+        static void probe()
+        {
+            uint local;
+            irq_sp = cast(size_t)&local;
+            magic = 0xCAFE_F00D;
+        }
         magic = 0;
 
         immutable was_global = irq_enable();
@@ -277,6 +285,7 @@ unittest
             irq_disable();
 
         assert(magic == 0xCAFE_F00D, "machine timer IRQ did not fire");
-        assert(t0_after == 0x12345678, "caller-saved t0 clobbered across IRQ trap -- th.ipush/ipop not preserving GPRs");
+        assert(t0_after == 0x12345678, "caller-saved t0 clobbered across IRQ trap -- _clic_dispatch not preserving GPRs");
+        assert(irq_sp >= cast(size_t)&_stack_top && irq_sp < cast(size_t)&_irq_stack_top, "IRQ handler not on the IRQ stack");
     }
 }

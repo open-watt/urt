@@ -19,7 +19,7 @@
  * Trap dispatch: mtvec in CLIC mode (bits[1:0]=11) with base = _trap_exception
  * for sync traps. IRQs go through mtvt[id] -- a flat .word table of handler
  * addresses (here, every entry points at _clic_dispatch, the universal
- * ipush/ipop trampoline). See urt.driver.bl618.irq for the runtime side.
+ * dispatch stub in clic.S). See urt.driver.bl618.irq for the runtime side.
  */
 #define CSR_MXSTATUS 0x7C0
 #define CSR_MHCR     0x7C1
@@ -61,6 +61,9 @@ _start:
     .option pop
     la      tp, _tdata_start
     la      sp, _stack_top
+    /* _clic_dispatch swaps sp with mscratch to run IRQs on this stack. */
+    la      t0, _irq_stack_top
+    csrw    mscratch, t0
 
     /* -- 3. Section init ------------------------------------------- */
 
@@ -192,50 +195,7 @@ _start:
     .size _start, . - _start
 
 
-/* -- CLIC vector table -- flat .word handler addresses --------------
- *
- * Each entry is the address the CPU jumps to when CLIC dispatches the
- * matching IRQ id. We point everything at _clic_dispatch so a single
- * trampoline handles every line; the dispatcher reads mcause to learn
- * which IRQ fired and looks up the registered handler in D-side state.
- *
- * Size must match urt.driver.bl618.irq.irq_max. */
-    .section .rodata, "a"
-    .align 6
-    .global __clic_vectors
-__clic_vectors:
-    .rept 80
-    .word _clic_dispatch
-    .endr
-
-
-/* -- IRQ dispatch stub ----------------------------------------------
- *
- * Entered from the CLIC hardware vector via mtvt[id]. The T-Head ipush
- * instruction pushes caller-saved GPRs + mepc + mcause onto the stack
- * (using mscratch as the IRQ stack pointer if non-zero). We clear MIE
- * immediately so a single driver round-trip never nests until we've
- * earned the right to.
- *
- * ipop pops everything and issues mret with hardware tail-chain. The
- * mepc / mcause CSRs are restored from the stack, which is what makes
- * nesting safe (vs a plain mret reading the live CSR, which a nested
- * IRQ would have clobbered). */
-    .section .text, "ax"
-    .align  2
-    .global _clic_dispatch
-    .type   _clic_dispatch, @function
-    .option push
-    .option arch, +xtheadint
-_clic_dispatch:
-    th.ipush
-    csrci   mstatus, 0x8
-    csrr    a0, mcause
-    andi    a0, a0, 0x3FF
-    call    _irq_dispatch
-    th.ipop
-    .size   _clic_dispatch, . - _clic_dispatch
-    .option pop
+#include "clic.S"
 
 
 /* -- Sync-trap (exception) handler ----------------------------------

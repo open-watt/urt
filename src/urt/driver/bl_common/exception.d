@@ -86,6 +86,14 @@ extern(C) void _crash_handler(size_t* regs, size_t mcause, size_t mepc, size_t m
     uart0_hex(mepc);
     uart0_print("\n  mtval = ");
     uart0_hex(mtval);
+    version (BL808_D0) {} else
+    {
+        // The interrupted thread's sp in an IRQ handler, otherwise _irq_stack_top.
+        size_t mscratch;
+        asm @nogc nothrow { "csrr %0, mscratch" : "=r" (mscratch); }
+        uart0_print("\n  mscratch = ");
+        uart0_hex(mscratch);
+    }
     uart0_print("\n\nRegisters:\n");
 
     foreach (i; 0 .. 31)

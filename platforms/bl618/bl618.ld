@@ -151,8 +151,9 @@ SECTIONS
         *(.hbn_ram .hbn_ram.*)
     } > HBNRAM
 
-    /* Stack at top of cached OCRAM, 16K. */
-    _stack_top = ORIGIN(OCRAM) + LENGTH(OCRAM);
+    /* IRQ stack (2K) at top of cached OCRAM, then the 16K main stack. */
+    _irq_stack_top = ORIGIN(OCRAM) + LENGTH(OCRAM);
+    _stack_top = _irq_stack_top - 2K;
     _stack_low = _stack_top - 16K;
     __StackTop = _stack_top;
 

@@ -1,27 +1,17 @@
-module urt.fs.littlefs;
+module urt.driver.fs.littlefs;
 
 version (UseLittleFS):
 
+import urt.result : Result;
+
 nothrow @nogc:
 
-
-enum LittleFsFormatState : ubyte
+bool register_littlefs_filesystem()
 {
-    idle,
-    running,
-    complete,
-    failed,
+    import urt.driver.fs.preempt_worker : register_embedded_filesystem;
+    return register_embedded_filesystem!LittleFsBackend(LittleFsBackend.name);
 }
 
-bool format_begin()
-    => urt_littlefs_format_begin() == 0;
-
-LittleFsFormatState format_state()
-    => cast(LittleFsFormatState)urt_littlefs_format_status();
-
-
-// Real directories and atomic rename-over, so unlike the SPIFFS backend paths
-// are not flattened and a swap does not need a delete first.
 struct LittleFsBackend
 {
 static nothrow @nogc:
@@ -34,6 +24,9 @@ static nothrow @nogc:
     bool available()
         => urt_littlefs_available() != 0;
 
+    Result format()
+        => Result(urt_littlefs_format());
+
     int last_error()
         => urt_littlefs_last_error();
 
@@ -42,9 +35,6 @@ static nothrow @nogc:
 
     bool info(out ulong total, out ulong used)
         => urt_littlefs_info(&total, &used) == 0;
-
-    bool exists(const(char)[] path)
-        => urt_littlefs_exists(path.ptr, path.length) != 0;
 
     bool stat(const(char)[] path, out ulong size)
         => urt_littlefs_stat(path.ptr, path.length, &size) == 0;
@@ -58,8 +48,8 @@ static nothrow @nogc:
     bool rename(const(char)[] from, const(char)[] to)
         => urt_littlefs_rename(from.ptr, from.length, to.ptr, to.length) == 0;
 
-    int open(const(char)[] path, bool write, bool truncate)
-        => urt_littlefs_open(path.ptr, path.length, write, truncate);
+    int open(const(char)[] path, bool write, bool create, bool truncate)
+        => urt_littlefs_open(path.ptr, path.length, write, create, truncate);
 
     ptrdiff_t read(int fd, void[] buffer)
         => urt_littlefs_read(fd, buffer.ptr, buffer.length);
@@ -100,18 +90,16 @@ static nothrow @nogc:
 
 private extern(C)
 {
-    int urt_littlefs_format_begin();
-    int urt_littlefs_format_status();
+    int urt_littlefs_format();
     int urt_littlefs_available();
     int urt_littlefs_last_error();
     int urt_littlefs_open_handles();
     int urt_littlefs_info(ulong* total, ulong* used);
-    int urt_littlefs_exists(const(char)* path, size_t path_len);
     int urt_littlefs_stat(const(char)* path, size_t path_len, ulong* size);
     int urt_littlefs_unlink(const(char)* path, size_t path_len);
     int urt_littlefs_mkdir(const(char)* path, size_t path_len);
     int urt_littlefs_rename(const(char)* from, size_t from_len, const(char)* to, size_t to_len);
-    int urt_littlefs_open(const(char)* path, size_t path_len, bool write, bool truncate);
+    int urt_littlefs_open(const(char)* path, size_t path_len, bool write, bool create, bool truncate);
     ptrdiff_t urt_littlefs_read(int fd, void* buffer, size_t length);
     ptrdiff_t urt_littlefs_write(int fd, const(void)* data, size_t length);
     void urt_littlefs_close(int fd);

@@ -430,7 +430,7 @@ urt_d_files = $(foreach d,$(1),$(filter $(d)/%,$(URT_D_FILES)))
 
 URT_SOURCES := $(filter-out $(URT_SRCDIR)/urt/driver/%,$(URT_D_FILES))
 URT_SOURCES := $(URT_SOURCES) $(strip $(foreach f,$(call urt_d_files,$(URT_SRCDIR)/urt/driver),$(if $(findstring /,$(f:$(URT_SRCDIR)/urt/driver/%=%)),,$(f))))
-URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/baremetal)
+URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/baremetal $(URT_SRCDIR)/urt/driver/fs)
 
 URT_CONFIG_DIR ?= $(URT_ROOT)config
 URT_SOURCES := $(URT_SOURCES) $(URT_CONFIG_DIR)/urt_config.d
@@ -697,6 +697,11 @@ ifeq ($(USE_LITTLEFS),)
     USE_LITTLEFS := 1
   else
     USE_LITTLEFS := 0
+  endif
+endif
+ifneq ($(filter 1,$(USE_LITTLEFS) $(USE_SPIFFS)),)
+  ifeq ($(filter freertos,$(OS))$(filter bk7231n bk7231t bl808,$(PLATFORM)),)
+    $(error $(PLATFORM): an enabled embedded filesystem requires a storage worker port)
   endif
 endif
 ifeq ($(USE_SPIFFS),1)

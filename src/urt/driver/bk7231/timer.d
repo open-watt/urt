@@ -196,13 +196,6 @@ void slow_timer_set_oneshot(uint timer, uint ticks, SlowTimerCallback cb)
     reg_write(TIMER3_5_CTL, (reg_read(TIMER3_5_CTL) & ~(INT_FLAG_MASK | CLK_DIV_MASK)) | en);
 }
 
-void timer_spin(uint ticks)
-{
-    immutable uint start = timer0_read_count();
-    while (timer0_read_count() - start < ticks)
-    {}
-}
-
 private void timer_isr(uint) nothrow @nogc
 {
     import urt.driver.timer : timer_compare_fired;

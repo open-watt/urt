@@ -1,7 +1,7 @@
 // The SoC's single I2C master ("SM0"), on its fixed pins GPIO3 (SDA) and GPIO4 (SCL).
 module urt.driver.mt7621.i2c;
 
-import urt.driver.i2c : I2cAddressMode, I2cBus, I2cBusConfig, I2cCallbackContext, I2cError, I2cOperation, I2cTransfer, i2c_complete;
+import urt.driver.i2c : I2cAddressMode, I2cBus, I2cBusConfig, I2cCallbackContext, I2cError, I2cOperation, I2cTransfer, i2c_clear_bus, i2c_complete;
 import urt.driver.irq : irq_critical, irq_handler_set, irq_line_disable, irq_line_enable;
 import urt.driver.mt7621 : mmio_read, mmio_write, sysctl_base, sysc_rstctrl;
 import urt.result : Result, InternalResult;
@@ -11,21 +11,24 @@ nothrow @nogc:
 
 enum uint num_i2c = 1;
 enum bool has_i2c_cancel = true;
-enum I2cBusConfig test_i2c_config = I2cBusConfig(100_000, 3, 4);
+enum I2cBusConfig test_i2c_config = I2cBusConfig();
 
 uint i2c_count()
     => num_i2c;
 
 bool i2c_hw_open(ref I2cBus bus, uint port, ref const I2cBusConfig config)
 {
-    if (port != 0 || config.sda_gpio != 3 || config.scl_gpio != 4)
+    if (port != 0 || (config.sda_gpio != ubyte.max && (config.sda_gpio != 3 || config.scl_gpio != 4)))
         return false;
 
-    auto guard = irq_critical();
     immutable uint cycles = periph_hz / config.frequency;
     _clk_div = cycles <= 100 ? 99 : cycles > 2048 ? 2047 : cycles - 1;
-    reset();
-    mux_gpio(false);
+    if (!recover())
+    {
+        mmio_write(i2c_base + sm0ctl0, 0);
+        return false;
+    }
+    auto guard = irq_critical();
     stop_timer();
     irq_handler_set(timer_irq, &handle_irq);
     irq_line_enable(timer_irq);
@@ -62,13 +65,15 @@ Result i2c_hw_submit(ref I2cBus bus, ref I2cOperation operation, ref const I2cTr
 Result i2c_hw_cancel(ref I2cBus bus, ref I2cOperation operation)
 {
     bool write_acked;
-    bool recovered;
     {
         auto guard = irq_critical();
         if (_operation !is &operation)
             return InternalResult.invalid_parameter;
-        recovered = abort_transfer(write_acked);
+        irq_line_disable(timer_irq);
+        write_acked = detach();
     }
+    immutable bool recovered = recover();
+    irq_line_enable(timer_irq);
     i2c_complete(operation, recovered ? I2cError.none : I2cError.bus, I2cCallbackContext.thread, write_acked, true);
     return Result.success;
 }
@@ -141,8 +146,8 @@ void handle_irq(uint)
         return;
     if (getTime() >= _deadline)
     {
-        bool write_acked;
-        abort_transfer(write_acked);
+        immutable bool write_acked = detach();
+        recover();
         i2c_complete(*operation, I2cError.timeout, I2cCallbackContext.interrupt, write_acked);
         return;
     }
@@ -262,13 +267,16 @@ void stop_timer()
     mmio_write(timer_status, 1);
 }
 
-bool abort_transfer(out bool write_acked)
+bool detach()
 {
     immutable status = mmio_read(i2c_base + sm0ctl1);
-    write_acked = _write_acked ||
-        (_phase == Phase.write && _write.length == _count && !(status & ctl1_tri) && acked(status));
     _operation = null;
     stop_timer();
+    return _write_acked || (_phase == Phase.write && _write.length == _count && !(status & ctl1_tri) && acked(status));
+}
+
+bool recover()
+{
     reset();
     return clear_bus();
 }
@@ -282,53 +290,18 @@ void mux_gpio(bool gpio)
 
 bool clear_bus()
 {
-    immutable uint released = mmio_read(gpio_dir) & ~(sda | scl);
-    mmio_write(gpio_dir, released);
+    mmio_write(gpio_dir, mmio_read(gpio_dir) & ~(sda | scl));
     mmio_write(gpio_clr, sda | scl);
     mux_gpio(true);
-    scope (exit)
-    {
-        mmio_write(gpio_dir, released);
-        mux_gpio(false);
-    }
-
-    immutable half = ((cast(long)_clk_div + 100) / 100).usecs;
-    // Share the stretch budget across the pulses and STOP to bound interrupt latency on timeout.
-    immutable stretch_deadline = getTime() + 1.msecs;
-    void hold()
-    {
-        immutable edge = getTime() + half;
-        while (getTime() < edge)
-        {}
-    }
-
-    bool release_scl(uint low)
-    {
-        mmio_write(gpio_dir, released | low);
-        while (!(mmio_read(gpio_data) & scl))
-        {
-            if (getTime() >= stretch_deadline)
-                return false;
-        }
-        hold();
-        return true;
-    }
-
-    if (!release_scl(0))
-        return false;
-    for (uint i = 0; i < 9 && !(mmio_read(gpio_data) & sda); ++i)
-    {
-        mmio_write(gpio_dir, released | scl);
-        hold();
-        if (!release_scl(0))
-            return false;
-    }
-    mmio_write(gpio_dir, released | scl);
-    mmio_write(gpio_dir, released | scl | sda);
-    hold();
-    if (!release_scl(sda))
-        return false;
-    mmio_write(gpio_dir, released);
-    hold();
-    return (mmio_read(gpio_data) & (scl | sda)) == (scl | sda);
+    immutable bool clear = i2c_clear_bus!(pull_low, level)(sda, scl, ((cast(long)_clk_div + 100) / 100).usecs);
+    mux_gpio(false);
+    return clear;
 }
+
+void pull_low(uint line, bool low)
+{
+    mmio_write(gpio_dir, (mmio_read(gpio_dir) & ~line) | (low ? line : 0));
+}
+
+bool level(uint line)
+    => (mmio_read(gpio_data) & line) != 0;

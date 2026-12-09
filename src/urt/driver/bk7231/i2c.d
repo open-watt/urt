@@ -2,13 +2,13 @@ module urt.driver.bk7231.i2c;
 
 import core.volatile : volatileLoad, volatileStore;
 
-import urt.driver.bk7231.timer : slow_timer_hz, slow_timer_set_oneshot, timer_spin;
+import urt.driver.bk7231.timer : slow_timer_hz, slow_timer_set_oneshot;
 import urt.driver.bk7231.gpio : gpio_pad_level, gpio_pull_low;
 import urt.driver.gpio : Pull, gpio_release, gpio_set_function;
-import urt.driver.i2c : I2cAddressMode, I2cBus, I2cBusConfig, I2cCallbackContext, I2cError, I2cOperation, I2cOperationState, I2cTransfer, i2c_complete;
+import urt.driver.i2c : I2cAddressMode, I2cBus, I2cBusConfig, I2cCallbackContext, I2cError, I2cOperation, I2cOperationState, I2cTransfer, i2c_clear_bus, i2c_complete;
 import urt.driver.irq : irq_critical, irq_handler_set, irq_line_disable, irq_line_enable;
 import urt.result : Result, InternalResult;
-import urt.time : Duration;
+import urt.time : Duration, usecs;
 
 nothrow @nogc:
 
@@ -29,12 +29,17 @@ bool i2c_hw_open(ref I2cBus bus, uint port, ref const I2cBusConfig config)
     ref c = controllers[port];
     ref j = _jobs[port];
     immutable uint div = freq_div(config.frequency);
-    if (config.sda_gpio != c.sda || config.scl_gpio != c.scl || div > freq_div_max)
+    if ((config.sda_gpio != ubyte.max && (config.sda_gpio != c.sda || config.scl_gpio != c.scl)) || div > freq_div_max)
         return false;
     j.div = cast(ushort)div;
     j.flags = config.internal_pullups ? Flag.pullups : 0u;
     reg_write(icu_peri_clk_pwd, reg_read(icu_peri_clk_pwd) & ~c.clk_pwd);
-    attach_pins(c, j);
+    reg_write(c.config, 0);
+    if (!clear_bus(c, j))
+    {
+        power_down(c);
+        return false;
+    }
     reset(c, j);
     irq_handler_set(c.irq, &i2c_isr);
     irq_line_enable(c.irq);
@@ -46,10 +51,7 @@ void i2c_hw_close(ref I2cBus bus)
     ref c = controllers[bus.port];
     irq_line_disable(c.irq);
     irq_handler_set(c.irq, null);
-    reg_write(c.config, 0);
-    reg_write(icu_peri_clk_pwd, reg_read(icu_peri_clk_pwd) | c.clk_pwd);
-    gpio_release(c.sda);
-    gpio_release(c.scl);
+    power_down(c);
 }
 
 Result i2c_hw_submit(ref I2cBus bus, ref I2cOperation operation, ref const I2cTransfer transfer)
@@ -72,14 +74,17 @@ Result i2c_hw_submit(ref I2cBus bus, ref I2cOperation operation, ref const I2cTr
 
 Result i2c_hw_cancel(ref I2cBus bus, ref I2cOperation operation)
 {
+    immutable port = bus.port;
     bool write_acked;
     {
         auto guard = irq_critical();
-        if (_jobs[bus.port].operation !is &operation)
+        if (_jobs[port].operation !is &operation)
             return InternalResult.invalid_parameter;
-        write_acked = end(bus.port, Recovery.clear_bus);
+        write_acked = halt(port);
     }
-    i2c_complete(operation, I2cError.none, I2cCallbackContext.thread, write_acked, true);
+    immutable bool clear = recover(port, Recovery.clear_bus);
+    irq_line_enable(controllers[port].irq);
+    i2c_complete(operation, clear ? I2cError.none : I2cError.bus, I2cCallbackContext.thread, write_acked, true);
     return Result.success;
 }
 
@@ -170,48 +175,64 @@ void reset(ref immutable Controller c, ref const Job j)
     reg_write(c.config, c.config_bits | j.div << freq_div_shift);
 }
 
-void clear_bus(ref immutable Controller c, ref const Job j)
+bool clear_bus(ref immutable Controller c, ref const Job j)
 {
-    immutable uint half = (3 * (j.div + 1) + 6) / 2 + 1;
-    void line(uint pin, bool low)
-    {
-        gpio_pull_low(pin, low);
-        timer_spin(half);
-    }
-    line(c.sda, false);
-    line(c.scl, false);
-    for (uint i = 0; i < 9 && !gpio_pad_level(c.sda); ++i)
-    {
-        line(c.scl, true);
-        line(c.scl, false);
-    }
-    line(c.scl, true);
-    line(c.sda, true);
-    line(c.scl, false);
-    line(c.sda, false);
+    immutable bool clear = i2c_clear_bus!(gpio_pull_low, gpio_pad_level)(c.sda, c.scl, ((3 * (j.div + 1) + 6) / 52 + 1).usecs);
     attach_pins(c, j);
+    return clear;
 }
 
-bool end(uint port, Recovery recovery)
+void power_down(ref immutable Controller c)
 {
-    ref c = controllers[port];
+    reg_write(c.config, 0);
+    reg_write(icu_peri_clk_pwd, reg_read(icu_peri_clk_pwd) | c.clk_pwd);
+    gpio_release(c.sda);
+    gpio_release(c.scl);
+}
+
+bool detach(uint port)
+{
     ref j = _jobs[port];
     j.operation = null;
     slow_timer_set_oneshot(port, 0, null);
+    return (j.flags & Flag.write_acked) != 0;
+}
+
+// Masks only this controller, so the recovery that follows runs with other interrupts live.
+bool halt(uint port)
+{
+    irq_line_disable(controllers[port].irq);
+    return detach(port);
+}
+
+bool recover(uint port, Recovery recovery)
+{
+    ref c = controllers[port];
+    ref j = _jobs[port];
+    bool clear = true;
     if (recovery == Recovery.clear_bus)
     {
         reg_write(c.config, 0);
-        clear_bus(c, j);
+        clear = clear_bus(c, j);
     }
     if (recovery != Recovery.none)
         reset(c, j);
-    return (j.flags & Flag.write_acked) != 0;
+    return clear;
 }
 
 void deadline(uint port)
 {
-    I2cOperation* operation = _jobs[port].operation;
-    immutable write_acked = end(port, Recovery.clear_bus);
+    I2cOperation* operation;
+    bool write_acked;
+    {
+        auto guard = irq_critical();
+        operation = _jobs[port].operation;
+        if (!operation)
+            return;
+        write_acked = halt(port);
+    }
+    recover(port, Recovery.clear_bus);
+    irq_line_enable(controllers[port].irq);
     i2c_complete(*operation, I2cError.timeout, I2cCallbackContext.interrupt, write_acked);
 }
 
@@ -231,18 +252,23 @@ void i2c_isr(uint irq)
     immutable uint port = irq == controllers[1].irq;
     ref c = controllers[port];
     ref j = _jobs[port];
-    immutable uint v = reg_read(c.ctl);
-    I2cOperation* operation = j.operation;
-    if (!operation)
-    {
-        resume(c, v);
-        return;
-    }
+    I2cOperation* operation;
     I2cError error;
-    if (!advance(c, j, v, error))
-        return;
-    immutable recovery = error == I2cError.timeout ? Recovery.clear_bus : error == I2cError.arbitration_lost ? Recovery.reset : Recovery.none;
-    immutable write_acked = end(port, recovery);
+    bool write_acked;
+    {
+        auto guard = irq_critical();
+        immutable uint v = reg_read(c.ctl);
+        operation = j.operation;
+        if (!operation)
+        {
+            resume(c, v);
+            return;
+        }
+        if (!advance(c, j, v, error))
+            return;
+        write_acked = detach(port);
+    }
+    recover(port, error == I2cError.timeout ? Recovery.clear_bus : error == I2cError.arbitration_lost ? Recovery.reset : Recovery.none);
     i2c_complete(*operation, error, I2cCallbackContext.interrupt, write_acked);
 }
 

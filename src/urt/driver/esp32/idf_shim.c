@@ -1008,7 +1008,7 @@ void *urt_i2c_open(unsigned port, int sda_gpio, int scl_gpio, bool internal_pull
         .glitch_ignore_cnt = 7,
         .flags.enable_internal_pullup = internal_pullups,
     };
-    if (i2c_new_master_bus(&bus_config, &context->bus) != ESP_OK)
+    if (i2c_new_master_bus(&bus_config, &context->bus) != ESP_OK || i2c_master_bus_reset(context->bus) != ESP_OK)
         goto fail;
 
     context->queue = xQueueCreate(I2C_REQUEST_QUEUE_SIZE, sizeof(urt_i2c_request_t));

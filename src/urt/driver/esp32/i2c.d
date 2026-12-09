@@ -15,7 +15,7 @@ uint i2c_count() => urt_i2c_count();
 
 bool i2c_hw_open(ref I2cBus bus, uint port, ref const I2cBusConfig config)
 {
-    if (port >= i2c_count())
+    if (port >= i2c_count() || config.sda_gpio == ubyte.max)
         return false;
     bus.driver_data = urt_i2c_open(port, config.sda_gpio, config.scl_gpio, config.internal_pullups);
     return bus.driver_data !is null;

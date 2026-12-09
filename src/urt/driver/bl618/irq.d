@@ -187,6 +187,22 @@ extern(C) void _irq_dispatch(uint cause) @nogc nothrow
         irq_dispatch(id);
 }
 
+// _clic_dispatch's frame on the IRQ stack, laid out by clic.S.
+struct ClicFrame
+{
+    uint[16] x;
+    uint mepc;
+    uint mcause;
+    uint[20] f;
+    uint fcsr;
+    uint pad;
+}
+static assert(ClicFrame.sizeof == 160 && ClicFrame.mepc.offsetof == 64 && ClicFrame.mcause.offsetof == 68);
+static assert(ClicFrame.f.offsetof == 72 && ClicFrame.fcsr.offsetof == 152);
+
+// Called after the handler with IRQs masked; it may redirect the exit through the frame and mscratch.
+extern(C) __gshared void function(ClicFrame*) nothrow @nogc clic_irq_tail;
+
 
 private:
 

@@ -68,8 +68,15 @@ _clic_dispatch:
     sw      t1, CLIC_FCSR(sp)
     andi    a0, t0, 0x3FF
     call    _irq_dispatch
-
     csrci   mstatus, 8
+    la      t0, clic_irq_tail
+    lw      t0, 0(t0)
+    beqz    t0, _clic_return
+    mv      a0, sp
+    jalr    t0
+
+    .global _clic_return
+_clic_return:
     lw      t0, CLIC_FCSR(sp)
     fscsr   t0
     flw     ft0, CLIC_FP+0(sp)

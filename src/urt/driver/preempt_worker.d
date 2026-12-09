@@ -4,6 +4,10 @@ version (Beken)
     version = SlicedWorker;
 else version (CortexMPreemptibleWorker)
     version = SlicedWorker;
+else version (BL618)
+    version = SlicedWorker;
+else version (BL808_M0)
+    version = SlicedWorker;
 version (SlicedWorker):
 
 import urt.async : PreemptibleWorker, PreemptibleWorkerPort;

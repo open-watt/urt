@@ -1,6 +1,6 @@
 module urt.driver.ipq6010.datapath;
 
-import urt.driver.arm64.timer : GenericTimer;
+import urt.driver.qualcomm.timer : GenericTimer;
 import urt.driver.ipq6010.edma : Descriptor, prepare_rx, prepare_tx, completed_rx, metadata_size;
 
 import core.volatile : volatileLoad, volatileStore;

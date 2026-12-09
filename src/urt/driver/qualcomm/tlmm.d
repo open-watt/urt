@@ -1,4 +1,4 @@
-module urt.driver.ipq6010.gpio;
+module urt.driver.qualcomm.tlmm;
 
 import urt.driver.gpio : DriveMode, Pull;
 import urt.driver.irq : irq_critical;
@@ -24,7 +24,7 @@ void gpio_input_init(uint pin, Pull pull = Pull.none)
 
 void gpio_output_init(uint pin, bool initial = false, DriveMode mode = DriveMode.push_pull)
 {
-    assert(mode == DriveMode.push_pull, "IPQ6010 GPIO supports push-pull output");
+    assert(mode == DriveMode.push_pull, "TLMM GPIO supports push-pull output");
     auto guard = irq_critical();
     change(pin, control, output_enable, 0);
     change(pin, data, output_bit, initial ? output_bit : 0);

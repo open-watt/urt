@@ -1,4 +1,4 @@
-module urt.driver.ipq6010.heap;
+module urt.driver.qualcomm.heap;
 
 import urt.driver.baremetal.heap : HeapRegion;
 import urt.mem.alloc : MemFlags;

@@ -1,6 +1,6 @@
 module urt.driver.ipq6010.mdio;
 
-import urt.driver.arm64.timer : GenericTimer;
+import urt.driver.qualcomm.timer : GenericTimer;
 
 import core.volatile : volatileLoad, volatileStore;
 

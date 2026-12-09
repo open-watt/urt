@@ -1,4 +1,4 @@
-module urt.driver.ipq6010.irq;
+module urt.driver.qualcomm.qgic2;
 
 import core.volatile : volatileLoad, volatileStore;
 
@@ -10,9 +10,6 @@ enum bool has_wait_for_interrupt = true;
 enum bool has_global_irq_state = true;
 enum bool has_smp = false;
 enum uint irq_max = 512;
-
-// ipq6018.dtsi lists the EL1 virtual and EL2 physical timers on PPIs 4 and 1.
-uint timer_irq_line(bool at_el2) => at_el2 ? 16 + 1 : 16 + 4;
 
 extern(C) void irq_init()
 {
@@ -73,7 +70,7 @@ void wait_for_interrupt()
     asm nothrow @nogc { "dsb sy; wfi" ::: "memory"; }
 }
 
-extern(C) void ipq6010_irq()
+extern(C) void qgic2_irq()
 {
     import urt.driver.irq : irq_dispatch;
 

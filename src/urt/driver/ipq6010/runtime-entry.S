@@ -23,7 +23,7 @@ ipq6010_runtime_entry:
 2:
     isb
     bl irq_init
-    bl ipq6010_timer_init
+    bl qualcomm_timer_init
     cbz w0, 3f
     msr daifclr, #2
     mov x0, xzr

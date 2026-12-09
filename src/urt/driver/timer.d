@@ -33,8 +33,8 @@ else version (RP2350)
     public import urt.driver.rp2350.timer;
 else version (MT7621)
     public import urt.driver.mt7621.timer;
-else version (IPQ6010)
-    public import urt.driver.ipq6010.timer;
+else version (Qualcomm)
+    public import urt.driver.qualcomm.timer;
 else version (STM32)
     public import urt.driver.stm32.timer;
 else version (Espressif)

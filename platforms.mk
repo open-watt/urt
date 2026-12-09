@@ -527,7 +527,7 @@ ifeq ($(PLATFORM),mt7621)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/mt7621)
 endif
 ifeq ($(PLATFORM),ipq6010)
-    URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/ipq6010 $(URT_SRCDIR)/urt/driver/arm64)
+    URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/ipq6010 $(URT_SRCDIR)/urt/driver/qualcomm)
 endif
 ifeq ($(OS),windows)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/windows)
@@ -600,7 +600,7 @@ ifeq ($(PLATFORM),mt7621)
     DFLAGS := $(DFLAGS) -d-version=MT7621 -d-version=CRuntime_Picolibc
 endif
 ifeq ($(PLATFORM),ipq6010)
-    DFLAGS := $(DFLAGS) -d-version=IPQ6010
+    DFLAGS := $(DFLAGS) -d-version=IPQ6010 -d-version=Qualcomm
 endif
 ifdef STM32_VARIANT
     DFLAGS := $(DFLAGS) -d-version=STM32 -d-version=CRuntime_Picolibc

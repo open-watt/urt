@@ -1,6 +1,6 @@
 module urt.driver.ipq6010.ethernet;
 
-import urt.driver.arm64.timer : GenericTimer;
+import urt.driver.qualcomm.timer : GenericTimer;
 import urt.driver.ethernet : EthernetConfig, EthLinkInfo, EthLinkEvent, EthSpeed, EthRxCallback, EthLinkCallback, EthReadyCallback, EthRxInfo, eth_max_frame;
 import urt.driver.ipq6010.datapath : start_dma, poll_rx, transmit, tx_stalled;
 

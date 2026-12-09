@@ -12,6 +12,10 @@ else version (MT7621)
     public import urt.driver.mt7621.i2c;
 else version (Beken)
     public import urt.driver.bk7231.i2c;
+else version (STM32F7)
+    public import urt.driver.stm32.i2c;
+else version (STM32H7)
+    public import urt.driver.stm32.i2c;
 else
 {
     enum uint num_i2c = 0;

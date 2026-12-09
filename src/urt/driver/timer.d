@@ -50,7 +50,7 @@ else
 nothrow @nogc:
 
 
-alias TimerCallback = void function() nothrow @nogc;
+alias TimerCallback = void function(void* context) nothrow @nogc;
 
 struct TimerRequest
 {
@@ -60,6 +60,7 @@ struct TimerRequest
 package(urt.driver):
     TimerRequest* next;
     TimerCallback callback;
+    void* context;
     ulong deadline;
     ulong period;
 }
@@ -105,12 +106,12 @@ static if (has_oneshot_timer)
     // Keep the request at a stable address until it fires or is cancelled.
     // Equal deadlines fire in submission order. A callback may reuse its request.
     // False means the platform could not initialize its timer service.
-    bool oneshot_set(ref TimerRequest request, ulong deadline, TimerCallback cb)
-        => arm_request(request, deadline, cb, 0);
+    bool oneshot_set(ref TimerRequest request, ulong deadline, TimerCallback cb, void* context = null)
+        => arm_request(request, deadline, cb, context, 0);
 
     // A late callback keeps its original phase and skips missed intervals.
     // The next occurrence is queued before the callback runs.
-    bool periodic_set(ref TimerRequest request, Duration interval, TimerCallback cb)
+    bool periodic_set(ref TimerRequest request, Duration interval, TimerCallback cb, void* context = null)
     {
         if (interval <= Duration.zero || !cb)
         {
@@ -119,7 +120,7 @@ static if (has_oneshot_timer)
         }
         immutable now = get_time().ticks;
         immutable period = cast(ulong)interval.ticks;
-        return period < ulong.max - now && arm_request(request, now + period, cb, period);
+        return period < ulong.max - now && arm_request(request, now + period, cb, context, period);
     }
 
     // Removes a pending deadline. A callback already dispatched still runs.
@@ -162,6 +163,7 @@ static if (has_oneshot_timer)
         foreach (i; 0 .. dispatch_batch_limit)
         {
             TimerCallback callback;
+            void* context;
             {
                 auto guard = schedule_lock();
                 if (i == 0)
@@ -170,7 +172,7 @@ static if (has_oneshot_timer)
                         return;
                     _dispatching = true;
                 }
-                callback = _schedule.fire(get_time().ticks);
+                callback = _schedule.fire(get_time().ticks, context);
                 if (!callback)
                 {
                     _dispatching = false;
@@ -178,7 +180,7 @@ static if (has_oneshot_timer)
                     return;
                 }
             }
-            callback();
+            callback(context);
         }
         auto guard = schedule_lock();
         _dispatching = false;
@@ -254,18 +256,19 @@ unittest
     }}
 
     {
-        static void a() {}
-        static void b() {}
-        static void c() {}
+        static void a(void*) {}
+        static void b(void*) {}
+        static void c(void*) {}
         Schedule s;
+        void* context;
         TimerRequest fast, slow;
-        s.set(fast, 10, &a, 10);
-        s.set(slow, 15, &b, 15);
-        assert(s.fire(35) is &a, "the oldest due request did not fire first");
-        assert(s.fire(35) is &b && s.deadline() == 40, "late periodic requests lost their phases");
-        assert(s.fire(40) is &a && s.deadline() == 45);
-        assert(s.fire(44) is null);
-        assert(s.fire(45) is &b && s.deadline() == 50);
+        s.set(fast, 10, &a, &fast, 10);
+        s.set(slow, 15, &b, null, 15);
+        assert(s.fire(35, context) is &a && context is &fast, "the oldest due request did not fire first");
+        assert(s.fire(35, context) is &b && s.deadline() == 40, "late periodic requests lost their phases");
+        assert(s.fire(40, context) is &a && context is &fast && s.deadline() == 45, "a periodic request lost its context");
+        assert(s.fire(44, context) is null);
+        assert(s.fire(45, context) is &b && s.deadline() == 50);
         assert(s.cancel(fast) && s.deadline() == 60);
         assert(s.cancel(slow) && s.deadline() == ulong.max);
 
@@ -274,27 +277,27 @@ unittest
         s.set(first, 100, &b);
         s.wake = 200;
         assert(s.deadline() == 100);
-        assert(s.fire(100) is &b && s.requests.front() is null && s.wake == 200, "a wait disturbed the pending one-shot");
+        assert(s.fire(100, context) is &b && s.requests.front() is null && s.wake == 200, "a wait disturbed the pending one-shot");
         assert(s.deadline() == 200);
-        assert(s.fire(200) is null && s.wake == ulong.max && s.deadline() == ulong.max);
+        assert(s.fire(200, context) is null && s.wake == ulong.max && s.deadline() == ulong.max);
 
         s = Schedule();
         s.wake = 50;
         s.set(first, 100, &b);
-        assert(s.fire(50) is null && s.deadline() == 100, "a wake consumed the one-shot");
+        assert(s.fire(50, context) is null && s.deadline() == 100, "a wake consumed the one-shot");
 
         s.set(second, 30, &a);
         s.set(third, 30, &c);
         assert(s.deadline() == 30, "an earlier one-shot did not replace the compare deadline");
-        assert(s.fire(30) is &a && s.deadline() == 30, "equal deadlines lost FIFO order");
+        assert(s.fire(30, context) is &a && s.deadline() == 30, "equal deadlines lost FIFO order");
         assert(!s.cancel(second), "a dispatched request was cancelled");
-        assert(s.fire(30) is &c && s.deadline() == 100, "dispatch disturbed another request");
+        assert(s.fire(30, context) is &c && s.deadline() == 100, "dispatch disturbed another request");
 
         s.set(second, 60, &a);
         s.set(first, 40, &b);
         assert(s.deadline() == 40, "a pending request did not move to its new deadline");
         assert(s.cancel(first) && s.deadline() == 60, "cancelling the head did not reveal the next request");
-        assert(s.fire(100) is &a && s.deadline() == ulong.max, "a cancelled request was still queued");
+        assert(s.fire(100, context) is &a && s.deadline() == ulong.max, "a cancelled request was still queued");
     }
 
     {
@@ -311,7 +314,8 @@ unittest
             immutable deadline = s.deadline();
             assert(deadline != ulong.max, "halted with no wake armed");
             clock = deadline;
-            s.fire(clock);
+            void* context;
+            s.fire(clock, context);
         }
 
         __gshared uint polls;
@@ -344,8 +348,8 @@ unittest
         import core.volatile : volatileLoad;
 
         __gshared uint ticks, shots;
-        static void on_tick() { ++ticks; }
-        static void on_shot() { ++shots; }
+        static void on_tick(void*) { ++ticks; }
+        static void on_shot(void*) { ++shots; }
         enum ulong ms = mtime_freq_hz / 1000;
         static void wait(ulong duration)
         {
@@ -428,11 +432,11 @@ unittest
             static bool never_ready()
                 => false;
 
-            static void wait_twice()
+            static void wait_twice(void*)
             {
                 foreach (_; 0 .. 2)
                     timer_wait!never_ready(mtime_read() + mtime_freq_hz / 5_000);
-                on_shot();
+                on_shot(null);
             }
 
             TimerRequest head;
@@ -458,11 +462,11 @@ unittest
 
         static shared uint order;
         static shared uint fast_ticks, slow_ticks;
-        static void first() { atomicStore(order, (atomicLoad(order) << 4) | 1u); }
-        static void second() { atomicStore(order, (atomicLoad(order) << 4) | 2u); }
-        static void cancelled() { atomicStore(order, (atomicLoad(order) << 4) | 3u); }
-        static void tick_fast() { atomicStore(fast_ticks, atomicLoad(fast_ticks) + 1); }
-        static void tick_slow() { atomicStore(slow_ticks, atomicLoad(slow_ticks) + 1); }
+        static void first(void*) { atomicStore(order, (atomicLoad(order) << 4) | 1u); }
+        static void second(void*) { atomicStore(order, (atomicLoad(order) << 4) | 2u); }
+        static void cancelled(void*) { atomicStore(order, (atomicLoad(order) << 4) | 3u); }
+        static void tick_fast(void*) { atomicStore(fast_ticks, atomicLoad(fast_ticks) + 1); }
+        static void tick_slow(void*) { atomicStore(slow_ticks, atomicLoad(slow_ticks) + 1); }
 
         TimerRequest early, late, removed, fast, slow;
         scope (exit)
@@ -493,16 +497,16 @@ unittest
         static __gshared ulong burst_deadline;
         static __gshared TimerRequest burst_cancelled, burst_added;
 
-        static void burst_callback()
+        static void burst_callback(void*)
             => atomicStore(burst_fired, atomicLoad(burst_fired) + 1);
 
-        static void burst_last()
+        static void burst_last(void*)
             => atomicStore(burst_finished, atomicLoad(burst_fired));
 
-        static void burst_unexpected()
+        static void burst_unexpected(void*)
             => assert(false, "a cancelled callback ran during the batch");
 
-        static void burst_first()
+        static void burst_first(void*)
         {
             assert(timer_cancel(burst_cancelled));
             assert(oneshot_set(burst_added, burst_deadline, &burst_last));
@@ -536,13 +540,13 @@ nothrow @nogc:
     ulong wake = ulong.max;
     TimerQueue!TimerRequest requests;
 
-    void set(ref TimerRequest request, ulong deadline, TimerCallback cb, ulong period = 0)
+    void set(ref TimerRequest request, ulong deadline, TimerCallback cb, void* context = null, ulong period = 0)
     {
         cancel(request);
         if (cb && deadline != ulong.max)
         {
             request.period = period;
-            insert(request, deadline, cb);
+            insert(request, deadline, cb, context);
         }
     }
 
@@ -560,7 +564,7 @@ nothrow @nogc:
         return next < wake ? next : wake;
     }
 
-    TimerCallback fire(ulong now)
+    TimerCallback fire(ulong now, out void* context)
     {
         if (now >= wake)
             wake = ulong.max;
@@ -569,21 +573,23 @@ nothrow @nogc:
             return null;
 
         auto cb = request.callback;
+        context = request.context;
         request.callback = null;
         if (request.period)
         {
             immutable next = next_periodic_deadline(request.deadline, request.period, now);
             if (next != ulong.max)
-                insert(*request, next, cb);
+                insert(*request, next, cb, context);
         }
         return cb;
     }
 
 private:
-    void insert(ref TimerRequest request, ulong deadline, TimerCallback cb)
+    void insert(ref TimerRequest request, ulong deadline, TimerCallback cb, void* context)
     {
         request.deadline = deadline;
         request.callback = cb;
+        request.context = context;
         requests.insert(request);
     }
 }
@@ -638,13 +644,13 @@ static if (has_oneshot_timer)
             return soft_timer_ready();
     }
 
-    bool arm_request(ref TimerRequest request, ulong deadline, TimerCallback cb, ulong period)
+    bool arm_request(ref TimerRequest request, ulong deadline, TimerCallback cb, void* context, ulong period)
     {
         if (!schedule_init())
             return false;
         auto guard = schedule_lock();
         immutable previous = _schedule.deadline();
-        _schedule.set(request, deadline, cb, period);
+        _schedule.set(request, deadline, cb, context, period);
         if (!_dispatching && _schedule.deadline() != previous)
             rearm();
         return true;

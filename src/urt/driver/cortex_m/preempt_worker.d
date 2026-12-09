@@ -17,7 +17,7 @@ PreemptibleWorkerPort preemptible_worker_port()
 
 private:
 
-void expire()
+void expire(void*)
 {
     if (slice_preempt(can_park_worker(*active_fibre)))
         pend_worker_switch();

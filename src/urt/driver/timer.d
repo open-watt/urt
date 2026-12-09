@@ -6,6 +6,7 @@
 // Software backends dispatch the same schedule from a timer task or thread.
 module urt.driver.timer;
 
+import urt.attribute : isr_safe;
 import urt.driver.irq : has_wait_for_interrupt, irq_critical, irq_global_enable, irq_global_set, irq_wait;
 import urt.driver.timer_queue : TimerQueue, next_periodic_deadline;
 import urt.time : Duration, dur, get_time;
@@ -129,11 +130,44 @@ static if (has_oneshot_timer)
         if (!schedule_ready())
             return false;
         auto guard = schedule_lock();
-        immutable previous = _schedule.deadline();
-        immutable removed = _schedule.cancel(request);
-        if (!_dispatching && _schedule.deadline() != previous)
-            rearm();
-        return removed;
+        return cancel_locked(request);
+    }
+}
+
+// A one-shot an interrupt may arm; arming it again moves its deadline, and arming a closed one does nothing.
+// The callback runs in the timer interrupt.
+enum bool has_isr_oneshot = has_timer_compare;
+
+static if (has_isr_oneshot)
+{
+    struct IsrOneShot
+    {
+    private:
+        TimerRequest _request;
+        TimerCallback _callback;
+    }
+
+    bool isr_oneshot_open(ref IsrOneShot shot, TimerCallback callback, void* context)
+    {
+        auto guard = schedule_lock();
+        shot._callback = callback;
+        shot._request.context = context;
+        return true;
+    }
+
+    @isr_safe void isr_oneshot_arm(ref IsrOneShot shot, Duration delay)
+    {
+        auto guard = schedule_lock();
+        if (shot._callback)
+            arm_locked(shot._request, mtime_read() + delay.ticks, shot._callback, shot._request.context, 0);
+    }
+
+    // A callback already dispatched still runs.
+    void isr_oneshot_close(ref IsrOneShot shot)
+    {
+        auto guard = schedule_lock();
+        shot._callback = null;
+        cancel_locked(shot._request);
     }
 }
 
@@ -452,6 +486,39 @@ unittest
             wait(5 * ms);
             assert(volatileLoad(&shots) == burst.length + 1, "the timer IRQ left due callbacks unserviced");
         }
+
+        {
+            __gshared uint isr_shots;
+            __gshared IsrOneShot shot;
+            static void on_isr_shot(void* context) { ++*cast(uint*)context; }
+            static void arm_from_isr(void*) { isr_oneshot_arm(shot, dur!"msecs"(1)); }
+
+            assert(isr_oneshot_open(shot, &on_isr_shot, &isr_shots));
+            isr_oneshot_arm(shot, dur!"msecs"(1));
+            wait(3 * ms);
+            assert(volatileLoad(&isr_shots) == 1, "an armed IsrOneShot did not fire exactly once");
+
+            isr_oneshot_arm(shot, dur!"msecs"(4));
+            wait(2 * ms);
+            isr_oneshot_arm(shot, dur!"msecs"(4));
+            wait(3 * ms);
+            assert(volatileLoad(&isr_shots) == 1, "arming again did not move the deadline");
+            wait(3 * ms);
+            assert(volatileLoad(&isr_shots) == 2, "the moved deadline did not fire");
+
+            oneshot_set(request, mtime_read() + ms, &arm_from_isr);
+            wait(4 * ms);
+            assert(volatileLoad(&isr_shots) == 3, "an IsrOneShot armed from the timer interrupt did not fire");
+
+            isr_oneshot_arm(shot, dur!"msecs"(1));
+            isr_oneshot_close(shot);
+            wait(3 * ms);
+            assert(volatileLoad(&isr_shots) == 3, "a closed IsrOneShot fired");
+
+            oneshot_set(request, mtime_read() + ms, &arm_from_isr);
+            wait(4 * ms);
+            assert(volatileLoad(&isr_shots) == 3, "an interrupt arming a closed IsrOneShot queued it");
+        }
     }
 
     version (SoftwareOneShots)
@@ -649,11 +716,25 @@ static if (has_oneshot_timer)
         if (!schedule_init())
             return false;
         auto guard = schedule_lock();
+        arm_locked(request, deadline, cb, context, period);
+        return true;
+    }
+
+    void arm_locked(ref TimerRequest request, ulong deadline, TimerCallback cb, void* context, ulong period)
+    {
         immutable previous = _schedule.deadline();
         _schedule.set(request, deadline, cb, context, period);
         if (!_dispatching && _schedule.deadline() != previous)
             rearm();
-        return true;
+    }
+
+    bool cancel_locked(ref TimerRequest request)
+    {
+        immutable previous = _schedule.deadline();
+        immutable removed = _schedule.cancel(request);
+        if (!_dispatching && _schedule.deadline() != previous)
+            rearm();
+        return removed;
     }
 
     void rearm()

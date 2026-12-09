@@ -6,7 +6,7 @@ import urt.driver.ethernet : EthernetConfig, EthLinkInfo, EthLinkEvent, EthSpeed
 version (IPQ4018)
     import urt.driver.ipq4018.datapath : start_dma, poll_rx, transmit, tx_stalled, set_rx_ready;
 else version (IPQ6010)
-    import urt.driver.ipq6010.datapath : start_dma, poll_rx, transmit, tx_stalled;
+    import urt.driver.ipq6010.datapath : start_dma, poll_rx, transmit, tx_stalled, set_rx_ready;
 
 nothrow @nogc:
 
@@ -93,9 +93,7 @@ void set_conduit_link(bool up, const ref EthLinkInfo info)
 
 void eth_hw_set_ready_callback(EthReadyCallback callback)
 {
-    version (IPQ4018)
-        set_rx_ready(callback);
-    // IPQ6010's bring-up driver services EDMA from the application's heartbeat.
+    set_rx_ready(callback);
 }
 
 bool eth_hw_service(ubyte, size_t budget)
@@ -124,7 +122,7 @@ bool eth_hw_service(ubyte, size_t budget)
         {
             ++_port.drops;
             _started = false;
-            return false;
+            return true;
         }
         if (!consumed)
             return false;

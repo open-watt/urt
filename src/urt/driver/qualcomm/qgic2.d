@@ -43,16 +43,22 @@ extern(C) void irq_init()
 
 bool irq_disable()
 {
-    ulong daif;
-    asm nothrow @nogc { "mrs %0, daif; msr daifset, #2" : "=r"(daif) :: "memory"; }
-    return (daif & irq_mask) == 0;
+    size_t status;
+    version (AArch64)
+        asm nothrow @nogc { "mrs %0, daif; msr daifset, #2" : "=r"(status) :: "memory"; }
+    else
+        asm nothrow @nogc { "mrs %0, cpsr; cpsid i" : "=r"(status) :: "memory"; }
+    return (status & irq_mask) == 0;
 }
 
 bool irq_enable()
 {
-    ulong daif;
-    asm nothrow @nogc { "mrs %0, daif; msr daifclr, #2" : "=r"(daif) :: "memory"; }
-    return (daif & irq_mask) == 0;
+    size_t status;
+    version (AArch64)
+        asm nothrow @nogc { "mrs %0, daif; msr daifclr, #2" : "=r"(status) :: "memory"; }
+    else
+        asm nothrow @nogc { "mrs %0, cpsr; cpsie i" : "=r"(status) :: "memory"; }
+    return (status & irq_mask) == 0;
 }
 
 bool irq_set_enable(uint irq) => change_enable!true(irq);
@@ -85,13 +91,13 @@ extern(C) void qgic2_irq()
 
 private:
 
-// Linux ipq6018.dtsi describes the IPQ60xx QGIC2 distributor and CPU interface.
+// The Linux ipq6018 and ipq4019 dtsi place the QGIC2 distributor and CPU interface at the same bases.
 enum size_t gicd = 0x0b00_0000, gicc = 0x0b00_2000;
 enum uint control = 0x00, typer = 0x04;
 enum uint priority_mask = 0x04, binary_point = 0x08, acknowledge = 0x0c, end_interrupt = 0x10;
 enum uint set_enable = 0x100, clear_enable = 0x180, clear_pending = 0x280, clear_active = 0x380;
 enum uint priorities = 0x400, targets = 0x800;
-enum ulong irq_mask = 1 << 7;
+enum size_t irq_mask = 1 << 7;
 
 bool change_enable(bool enable)(uint irq)
 {

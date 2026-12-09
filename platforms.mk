@@ -203,6 +203,15 @@ else ifeq ($(PLATFORM),mt7621)
     BUILDNAME := mt7621
     PROCESSOR := 1004kc
     OS = baremetal
+else ifeq ($(PLATFORM),ipq4018)
+    BUILDNAME := ipq4018
+    PROCESSOR := cortex-a7
+    OS := baremetal
+    # The startup never enables CP10 or CP11.
+    MABI := soft
+    MATTR := -neon,-vfp2,-vfp3,-vfp4
+    # The runtime runs with the MMU off, where DDR is Strongly-ordered and faults unaligned accesses.
+    STRICT_ALIGN := 1
 else ifeq ($(PLATFORM),ipq6010)
     BUILDNAME := ipq6010
     PROCESSOR := cortex-a53
@@ -526,6 +535,9 @@ endif
 ifeq ($(PLATFORM),mt7621)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/mt7621)
 endif
+ifeq ($(PLATFORM),ipq4018)
+    URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/ipq4018 $(URT_SRCDIR)/urt/driver/qualcomm)
+endif
 ifeq ($(PLATFORM),ipq6010)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/ipq6010 $(URT_SRCDIR)/urt/driver/qualcomm)
 endif
@@ -598,6 +610,9 @@ ifeq ($(PLATFORM),rp2350)
 endif
 ifeq ($(PLATFORM),mt7621)
     DFLAGS := $(DFLAGS) -d-version=MT7621 -d-version=CRuntime_Picolibc
+endif
+ifeq ($(PLATFORM),ipq4018)
+    DFLAGS := $(DFLAGS) -d-version=IPQ4018 -d-version=Qualcomm -d-version=CRuntime_Picolibc
 endif
 ifeq ($(PLATFORM),ipq6010)
     DFLAGS := $(DFLAGS) -d-version=IPQ6010 -d-version=Qualcomm
@@ -782,10 +797,12 @@ ifeq ($(COMPILER),ldc)
         endif
     else ifeq ($(ARCH),arm)
         ifeq ($(OS),baremetal)
-          ifeq ($(MABI),soft)
+          ifeq ($(MARCH),arm968e-s)
             # ARMv5TE has no atomic instructions -- single-thread model
             # makes LLVM lower atomics to plain loads/stores
             DFLAGS := $(DFLAGS) -mtriple=$(if $(filter bk7231n,$(PLATFORM)),thumb,arm)v5te-none-eabi -float-abi=soft --thread-model=single
+          else ifeq ($(MABI),soft)
+            DFLAGS := $(DFLAGS) -mtriple=armv7a-none-eabi -float-abi=soft -relocation-model=static
           else
             DFLAGS := $(DFLAGS) -mtriple=arm-none-eabihf
           endif
@@ -896,12 +913,12 @@ ifeq ($(COMPILER),ldc)
         BAREMETAL_SRCS := start.S
       endif
 
-      # ARM64 builds vendor C objects even when the caller owns startup and linking.
-      ifneq ($(strip $(BAREMETAL_DIR) $(filter arm64,$(ARCH))),)
+      # ARM64 and IPQ4018 build vendor C objects even when the caller owns startup and linking.
+      ifneq ($(strip $(BAREMETAL_DIR) $(filter arm64,$(ARCH)) $(filter ipq4018,$(PLATFORM))),)
         ifeq ($(ARCH),arm)
           BAREMETAL_GCC    := arm-none-eabi-gcc
           BAREMETAL_NM     := arm-none-eabi-nm
-          BAREMETAL_CFLAGS := -mcpu=$(MARCH) -marm -mfloat-abi=$(MABI)
+          BAREMETAL_CFLAGS := -mcpu=$(MARCH) -marm -mfloat-abi=$(MABI) $(if $(filter 1,$(STRICT_ALIGN)),-mno-unaligned-access)
         else ifeq ($(ARCH),thumb)
           BAREMETAL_GCC    := arm-none-eabi-gcc
           BAREMETAL_NM     := arm-none-eabi-nm
@@ -924,10 +941,15 @@ ifeq ($(COMPILER),ldc)
         endif
       endif
 
+      # A bare cross-gcc finds hosted headers (assert.h, string.h) for vendor C only through picolibc's specs.
+      ifneq ($(and $(BAREMETAL_GCC),$(URT_BUILDING)),)
+        PICOLIBC_SPECS_FILE := $(filter /%,$(shell $(BAREMETAL_GCC) --print-file-name=picolibc.specs 2>/dev/null))
+        BAREMETAL_SPECS     := $(if $(PICOLIBC_SPECS_FILE),--specs=picolibc.specs)
+      endif
+
       ifdef BAREMETAL_DIR
         ifneq ($(URT_BUILDING),)
         BAREMETAL_LIBGCC ?= $(shell $(BAREMETAL_GCC) $(BAREMETAL_CFLAGS) --print-libgcc-file-name)
-        PICOLIBC_SPECS_FILE := $(filter /%,$(shell $(BAREMETAL_GCC) --print-file-name=picolibc.specs 2>/dev/null))
         # picolibc and nothing else: urt's C bindings follow its ABI (CRuntime_Picolibc). Debian makes it
         # the sysroot; Ubuntu keeps it outside, where --print-file-name finds newlib instead.
         PICOLIBC_MULTIDIR := $(shell $(BAREMETAL_GCC) $(BAREMETAL_CFLAGS) --print-multi-directory 2>/dev/null)
@@ -939,15 +961,6 @@ ifeq ($(COMPILER),ldc)
           $(error No picolibc for $(BAREMETAL_GCC) $(BAREMETAL_CFLAGS); install picolibc, or set BAREMETAL_LIBC and BAREMETAL_LIBM)
         endif
         endif
-        # Vendor C deps (tlsf, mbedtls shim) include hosted headers (assert.h,
-        # string.h). A bare cross-gcc (CI's gcc-<arch>) only finds those via
-        # picolibc's specs; a full newlib toolchain has them by default. Add
-        # the specs only when picolibc is present. Probe for the specs file
-        # itself, not libc.a -- on the bare CI gcc libc.a is unfindable without
-        # the specs (the very problem this solves), so a libc.a probe fails
-        # exactly where it must succeed; --print-file-name=picolibc.specs
-        # returns an absolute path iff the file is installed.
-        BAREMETAL_SPECS  := $(if $(PICOLIBC_SPECS_FILE),--specs=picolibc.specs)
         endif
         # Caller adds: -L-T<linker_script> + any vendor blob archives.
         # TODO: drop -L--allow-multiple-definition once we migrate intentional

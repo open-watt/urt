@@ -42,9 +42,17 @@ struct GenericTimer
 
     static GenericTimer from_cpu()
     {
-        ulong el, rate;
-        asm nothrow @nogc { "mrs %0, CurrentEL; mrs %1, cntfrq_el0" : "=r"(el), "=r"(rate); }
-        return GenericTimer(cast(uint)rate, el == 8);
+        version (AArch64)
+        {
+            ulong el, rate;
+            asm nothrow @nogc { "mrs %0, CurrentEL; mrs %1, cntfrq_el0" : "=r"(el), "=r"(rate); }
+            return GenericTimer(cast(uint)rate, el == 8);
+        }
+        else
+        {
+            // qcom-ipq4019.dtsi states the timer clock rather than trusting CNTFRQ.
+            return GenericTimer(48_000_000, false);
+        }
     }
 
     uint frequency() const => _frequency;
@@ -52,12 +60,21 @@ struct GenericTimer
 
     ulong read() const
     {
-        ulong value;
-        if (_el2)
-            asm nothrow @nogc { "isb; mrs %0, cntpct_el0" : "=r"(value) :: "memory"; }
+        version (AArch64)
+        {
+            ulong value;
+            if (_el2)
+                asm nothrow @nogc { "isb; mrs %0, cntpct_el0" : "=r"(value) :: "memory"; }
+            else
+                asm nothrow @nogc { "isb; mrs %0, cntvct_el0" : "=r"(value) :: "memory"; }
+            return value;
+        }
         else
-            asm nothrow @nogc { "isb; mrs %0, cntvct_el0" : "=r"(value) :: "memory"; }
-        return value;
+        {
+            uint low, high;
+            asm nothrow @nogc { "isb; mrrc p15, 1, %0, %1, c14" : "=r"(low), "=r"(high) :: "memory"; }
+            return (ulong(high) << 32) | low;
+        }
     }
 
     ulong nanoseconds(ulong count) const
@@ -77,19 +94,29 @@ struct GenericTimer
 
     void arm(ulong count) const
     {
-        immutable ulong enable = 1;
-        if (_el2)
-            asm nothrow @nogc { "msr cnthp_cval_el2, %0; msr cnthp_ctl_el2, %1; isb" :: "r"(count), "r"(enable) : "memory"; }
+        version (AArch64)
+        {
+            immutable ulong enable = 1;
+            if (_el2)
+                asm nothrow @nogc { "msr cnthp_cval_el2, %0; msr cnthp_ctl_el2, %1; isb" :: "r"(count), "r"(enable) : "memory"; }
+            else
+                asm nothrow @nogc { "msr cntv_cval_el0, %0; msr cntv_ctl_el0, %1; isb" :: "r"(count), "r"(enable) : "memory"; }
+        }
         else
-            asm nothrow @nogc { "msr cntv_cval_el0, %0; msr cntv_ctl_el0, %1; isb" :: "r"(count), "r"(enable) : "memory"; }
+            asm nothrow @nogc { "mcrr p15, 3, %0, %1, c14; mcr p15, 0, %2, c14, c3, 1; isb" :: "r"(cast(uint)count), "r"(cast(uint)(count >> 32)), "r"(1) : "memory"; }
     }
 
     void disable() const
     {
-        if (_el2)
-            asm nothrow @nogc { "msr cnthp_ctl_el2, xzr; isb" ::: "memory"; }
+        version (AArch64)
+        {
+            if (_el2)
+                asm nothrow @nogc { "msr cnthp_ctl_el2, xzr; isb" ::: "memory"; }
+            else
+                asm nothrow @nogc { "msr cntv_ctl_el0, xzr; isb" ::: "memory"; }
+        }
         else
-            asm nothrow @nogc { "msr cntv_ctl_el0, xzr; isb" ::: "memory"; }
+            asm nothrow @nogc { "mcr p15, 0, %0, c14, c3, 1; isb" :: "r"(0) : "memory"; }
     }
 
 private:

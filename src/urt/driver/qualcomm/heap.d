@@ -3,7 +3,8 @@ module urt.driver.qualcomm.heap;
 import urt.driver.baremetal.heap : HeapRegion;
 import urt.mem.alloc : MemFlags;
 
-enum size_t tlsf_control_bytes = 6536;
+version (D_LP64) enum size_t tlsf_control_bytes = 6536;
+else enum size_t tlsf_control_bytes = 3064;
 enum MemFlags c_heap_flags = MemFlags.none;
 
 // EDMA owns dedicated buffers. General allocations do not need a DMA alias.

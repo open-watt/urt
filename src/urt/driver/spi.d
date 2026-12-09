@@ -1,13 +1,30 @@
 // SPI master driver. One device per bus: the wiring, clock, mode, and
-// optional chip-select are fixed at open. cs_gpio = ubyte.max means no
-// chip-select line; the device is permanently selected.
+// optional chip-select are fixed at open. The chip select is either a GPIO
+// (cs_gpio) or one of the controller's own lines (cs_line); with neither
+// the device is permanently selected. A controller drives one device even
+// with several cs_lines: a second open of its port is refused. A pin left
+// at ubyte.max is routed by the backend: fixed by the SoC or set up by the
+// bootloader.
 //
-// Transfers are simultaneous full-duplex: write and read start on the
-// same clock edge, and the transaction runs for max(write, read) bytes.
-// SPI is master-clocked so a transfer's duration is bounded by its
-// length; there is no timeout. The transfer itself is DMA, and
-// completion is signalled from the controller's interrupt -- see the
-// callback contract on SpiOperation.
+// A transfer holds chip select for its whole length: write_data is clocked
+// out, then read_data is clocked in. A duplex transfer instead clocks both
+// on the same edges, and its buffers are the same length. SPI is
+// master-clocked so a transfer's duration is bounded by its length; there
+// is no timeout. Completion is signalled from the controller's interrupt;
+// a controller with none completes in thread context inside spi_submit,
+// yielding a calling fibre while it waits -- see the callback contract on
+// SpiOperation.
+//
+// A bus has one owner: its calls come from one thread and never overlap;
+// only completion arrives from another context.
+//
+// A backend takes the buffers as given, and refuses a transfer whose
+// buffers it cannot use rather than copying them. On ESP32 a buffer over 4
+// bytes must be in internal DMA-capable RAM (not flash, rodata or PSRAM),
+// and a read buffer must meet the chip's DMA receive alignment: 4 bytes on
+// the ESP32, S2, S3, C2, C3, C6 and H2; on the P4, whose internal RAM is
+// cached, the cache line in both address and length, so a shorter read is
+// refused there.
 //
 // Some boards multiplex the data pins with other functions (e.g. push
 // buttons behind a display's MOSI). spi_suspend releases the MOSI pin
@@ -16,8 +33,10 @@
 // output. No operation may be pending across either call.
 //
 // num_spi is a compile-time upper bound used to remove unsupported backends. spi_count() returns the actual number of usable controllers.
+// spi_max_transfer bounds each direction of a transfer; spi_submit refuses a longer one.
 //
-// Each backend exports:
+// Each backend exports the functions below. spi_hw_submit either fails without completing the operation, or succeeds and completes it: later
+// from the interrupt, or before it returns on a backend with no completion event.
 //   uint spi_count();
 //   bool spi_hw_open(ref SpiBus, uint port, ref const SpiBusConfig);
 //   void spi_hw_close(ref SpiBus);
@@ -80,15 +99,15 @@ struct SpiBusConfig
     ubyte mosi_gpio = ubyte.max;
     ubyte miso_gpio = ubyte.max;
     ubyte cs_gpio = ubyte.max;
+    ubyte cs_line = ubyte.max;
 }
 
 struct SpiTransfer
 {
     // The operation and both buffers must remain alive and unmoved until completion. The write buffer must not be modified while pending.
-    // When both directions are present the buffers must be the same length (the transfer is simultaneous, not write-then-read).
-    // Backends may require buffers larger than 4 bytes to reside in DMA-capable RAM (not flash/rodata).
     const(void)[] write_data;
     void[] read_data;
+    bool duplex;
 }
 
 struct SpiOperation
@@ -154,7 +173,7 @@ Result spi_open(ref SpiBus bus, ubyte port, ref const SpiBusConfig config)
         return InternalResult.unsupported;
     else
     {
-        if (port >= spi_count() || config.sck_gpio == ubyte.max || (config.mosi_gpio == ubyte.max && config.miso_gpio == ubyte.max) || config.frequency == 0)
+        if (port >= spi_count() || !config_valid(config))
             return InternalResult.invalid_parameter;
         if (bus.is_open)
             return InternalResult.already_exists;
@@ -186,10 +205,7 @@ Result spi_submit(ref SpiBus bus, ref SpiOperation operation, ref const SpiTrans
         return InternalResult.unsupported;
     else
     {
-        if (!bus.is_open || operation.state != SpiOperationState.idle || bus._operation !is null ||
-            (transfer.write_data.length == 0 && transfer.read_data.length == 0) ||
-            (transfer.write_data.length != 0 && transfer.read_data.length != 0 &&
-             transfer.write_data.length != transfer.read_data.length))
+        if (!bus.is_open || operation.state != SpiOperationState.idle || bus._operation !is null || !transfer_valid(transfer, spi_max_transfer))
             return InternalResult.invalid_parameter;
 
         operation._error = SpiError.none;
@@ -295,4 +311,43 @@ unittest
     atomicStore!(MemoryOrder.release)(operation._state, SpiOperationState.pending);
     assert(!spi_complete(operation, SpiOperationState.cancelled, SpiError.none, SpiCallbackContext.thread));
     assert(operation.state == SpiOperationState.cancelled);
+
+    SpiBusConfig config;
+    assert(config_valid(config));
+    config.cs_gpio = 5;
+    assert(config_valid(config));
+    config.cs_line = 0;
+    assert(!config_valid(config));
+    config.cs_gpio = ubyte.max;
+    assert(config_valid(config));
+    config.frequency = 0;
+    assert(!config_valid(config));
+
+    ubyte[8] tx, rx;
+    SpiTransfer transfer;
+    assert(!transfer_valid(transfer, 8));
+    transfer.write_data = tx[];
+    transfer.read_data = rx[0 .. 4];
+    assert(transfer_valid(transfer, 8));
+    transfer.duplex = true;
+    assert(!transfer_valid(transfer, 8));
+    transfer.read_data = rx[];
+    assert(transfer_valid(transfer, 8));
+    assert(!transfer_valid(transfer, 7));
+    transfer.duplex = false;
+    transfer.write_data = null;
+    assert(transfer_valid(transfer, 8));
+    assert(!transfer_valid(transfer, 7));
+}
+
+
+private:
+
+bool config_valid(ref const SpiBusConfig config)
+    => config.frequency != 0 && (config.cs_gpio == ubyte.max || config.cs_line == ubyte.max);
+
+bool transfer_valid(ref const SpiTransfer transfer, size_t max_transfer)
+{
+    immutable write = transfer.write_data.length, read = transfer.read_data.length;
+    return (write || read) && write <= max_transfer && read <= max_transfer && (!transfer.duplex || write == read);
 }

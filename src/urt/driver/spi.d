@@ -53,6 +53,8 @@ import urt.result : Result, InternalResult;
 
 version (Espressif)
     public import urt.driver.esp32.spi;
+else version (MT7621)
+    public import urt.driver.mt7621.spi;
 else
 {
     enum uint num_spi = 0;

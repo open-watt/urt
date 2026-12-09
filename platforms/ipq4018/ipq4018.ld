@@ -1,0 +1,66 @@
+ENTRY(_start)
+
+PHDRS
+{
+    ram PT_LOAD FLAGS(7);
+    tls PT_TLS;
+}
+
+MEMORY
+{
+    RAM (rwx) : ORIGIN = runtime_base, LENGTH = runtime_ram_size
+}
+
+SECTIONS
+{
+    .text : ALIGN(32) {
+        _text_start = .;
+        KEEP(*(.text.start))
+        *(.text .text.*)
+        _text_end = .;
+    } > RAM :ram
+    .rodata : ALIGN(8) { *(.rodata .rodata.*) } > RAM :ram
+    .ARM.extab : ALIGN(4) { *(.ARM.extab*) } > RAM :ram
+    .ARM.exidx : ALIGN(4) {
+        __exidx_start = .;
+        *(.ARM.exidx*)
+        __exidx_end = .;
+    } > RAM :ram
+    .init_array : ALIGN(4) {
+        __init_array_start = .;
+        KEEP(*(SORT_BY_INIT_PRIORITY(.init_array.*)))
+        KEEP(*(.init_array))
+        __init_array_end = .;
+    } > RAM :ram
+    .data : ALIGN(8) { *(.data .data.*) *(.sdata .sdata.*) *(.got .got.*) } > RAM :ram
+    .tcb : ALIGN(8) { QUAD(0); } > RAM :ram
+    .tdata : ALIGN(8) { *(.tdata .tdata.*) } > RAM :ram :tls
+    .tbss (NOLOAD) : ALIGN(8) {
+        _tbss_start = .;
+        *(.tbss .tbss.*)
+        . = ALIGN(4);
+        _tbss_end = .;
+    } > RAM :ram :tls
+    _tls_base = ((SIZEOF(.tdata) ? ADDR(.tdata) : ADDR(.tbss)) - 8) & ~(MAX(ALIGNOF(.tdata), ALIGNOF(.tbss)) - 1);
+    .bss (ADDR(.tbss) + SIZEOF(.tbss)) (NOLOAD) : ALIGN(8) {
+        _bss_start = .;
+        *(.bss .bss.*) *(.sbss .sbss.*) *(COMMON)
+        . = ALIGN(4);
+        _bss_end = .;
+    } :ram
+    .persist (NOLOAD) : ALIGN(8) {
+        _persist_start = .;
+        *(.persist .persist.*)
+        _persist_end = .;
+    } :ram
+
+    __heap_start = ALIGN(_persist_end, 16);
+    _irq_stack_top = ORIGIN(RAM) + LENGTH(RAM);
+    _fault_stack_top = _irq_stack_top - 8K;
+    _stack_top = _fault_stack_top - 4K;
+    _stack_low = _stack_top - 64K;
+    __heap_end = _stack_low;
+    ASSERT(__heap_end > __heap_start, "IPQ4018 image exceeds the runtime RAM window")
+
+    /DISCARD/ : { *(.note.*) *(.comment) }
+}

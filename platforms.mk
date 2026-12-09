@@ -911,10 +911,13 @@ ifeq ($(COMPILER),ldc)
       else ifeq ($(PLATFORM),mt7621)
         BAREMETAL_DIR  := $(URT_SRCDIR)/urt/driver/mt7621
         BAREMETAL_SRCS := start.S
+      else ifeq ($(PLATFORM),ipq4018)
+        BAREMETAL_DIR  := $(URT_SRCDIR)/urt/driver/ipq4018
+        BAREMETAL_SRCS := start.S memory.S
       endif
 
-      # ARM64 and IPQ4018 build vendor C objects even when the caller owns startup and linking.
-      ifneq ($(strip $(BAREMETAL_DIR) $(filter arm64,$(ARCH)) $(filter ipq4018,$(PLATFORM))),)
+      # ARM64 builds vendor C objects even when the caller owns startup and linking.
+      ifneq ($(strip $(BAREMETAL_DIR) $(filter arm64,$(ARCH))),)
         ifeq ($(ARCH),arm)
           BAREMETAL_GCC    := arm-none-eabi-gcc
           BAREMETAL_NM     := arm-none-eabi-nm

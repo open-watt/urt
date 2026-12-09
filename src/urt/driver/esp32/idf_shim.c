@@ -882,6 +882,39 @@ static uint16_t IRAM_ATTR adc1_read_isr(unsigned channel)
 
 #endif
 
+// -- Worker tasks: each runs a blocking IDF call per request from its queue, and a zeroed request stops it --
+
+typedef struct {
+    TaskHandle_t task;
+    SemaphoreHandle_t done;
+    StaticSemaphore_t done_storage;
+} urt_worker_t;
+
+static bool urt_worker_start(urt_worker_t *worker, TaskFunction_t run, const char *name, uint32_t stack, void *context)
+{
+    if (!worker->done)
+        worker->done = xSemaphoreCreateBinaryStatic(&worker->done_storage);
+    if (!worker->done)
+        return false;
+    xSemaphoreTake(worker->done, 0);
+    return xTaskCreate(run, name, stack, context, tskIDLE_PRIORITY + 2, &worker->task) == pdPASS;
+}
+
+static void urt_worker_stop(urt_worker_t *worker, QueueHandle_t queue, const void *stop_request)
+{
+    configASSERT(xTaskGetCurrentTaskHandle() != worker->task);
+    xQueueSend(queue, stop_request, portMAX_DELAY);
+    xSemaphoreTake(worker->done, portMAX_DELAY);
+    worker->task = NULL;
+}
+
+static void urt_worker_exit(urt_worker_t *worker)
+{
+    xSemaphoreGive(worker->done);
+    vTaskDelete(NULL);
+}
+
+
 // -- I2C master wrappers --
 
 #include "driver/i2c_master.h"
@@ -916,9 +949,7 @@ typedef struct {
     uint32_t frequency;
     uint8_t address_mode;
     QueueHandle_t queue;
-    TaskHandle_t worker;
-    SemaphoreHandle_t worker_done;
-    StaticSemaphore_t worker_done_storage;
+    urt_worker_t worker;
     atomic_bool initialized;
 } urt_i2c_context_t;
 
@@ -982,8 +1013,7 @@ static void urt_i2c_worker(void *argument)
         request.callback(request.callback_context, urt_i2c_result(result));
     }
 
-    xSemaphoreGive(context->worker_done);
-    vTaskDelete(NULL);
+    urt_worker_exit(&context->worker);
 }
 
 uint32_t urt_i2c_count(void)
@@ -1015,13 +1045,7 @@ void *urt_i2c_open(unsigned port, int sda_gpio, int scl_gpio, bool internal_pull
     if (!context->queue)
         goto fail;
 
-    if (!context->worker_done)
-        context->worker_done = xSemaphoreCreateBinaryStatic(&context->worker_done_storage);
-    if (!context->worker_done)
-        goto fail;
-    xSemaphoreTake(context->worker_done, 0);
-
-    if (xTaskCreate(urt_i2c_worker, "urt-i2c", I2C_WORKER_STACK, context, tskIDLE_PRIORITY + 2, &context->worker) != pdPASS)
+    if (!urt_worker_start(&context->worker, urt_i2c_worker, "urt-i2c", I2C_WORKER_STACK, context))
         goto fail;
     return context;
 
@@ -1044,11 +1068,8 @@ void urt_i2c_close(void *context_ptr)
     if (!context || !atomic_exchange_explicit(&context->initialized, false, memory_order_acq_rel))
         return;
 
-    configASSERT(xTaskGetCurrentTaskHandle() != context->worker);
     urt_i2c_request_t request = {0};
-    xQueueSend(context->queue, &request, portMAX_DELAY);
-    xSemaphoreTake(context->worker_done, portMAX_DELAY);
-    context->worker = NULL;
+    urt_worker_stop(&context->worker, context->queue, &request);
 
     if (context->device) {
         i2c_master_bus_rm_device(context->device);

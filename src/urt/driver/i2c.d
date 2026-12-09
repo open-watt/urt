@@ -166,6 +166,7 @@ Result i2c_open(ref I2cBus bus, ubyte port, ref const I2cBusConfig config)
     }
 }
 
+// Never from a completion callback: on ESP that runs on the bus's worker task, which close waits for.
 void i2c_close(ref I2cBus bus)
 {
     assert(bus._operation is null, "an I2C bus cannot close while an operation is pending");

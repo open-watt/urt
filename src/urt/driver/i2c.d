@@ -1,6 +1,7 @@
 module urt.driver.i2c;
 
 import urt.atomic;
+import urt.attribute : critical;
 import urt.result : Result, InternalResult;
 import urt.time;
 
@@ -11,6 +12,10 @@ else version (MT7621)
     public import urt.driver.mt7621.i2c;
 else version (Beken)
     public import urt.driver.bk7231.i2c;
+else version (STM32F7)
+    public import urt.driver.stm32.i2c;
+else version (STM32H7)
+    public import urt.driver.stm32.i2c;
 else
 {
     enum uint num_i2c = 0;
@@ -51,6 +56,7 @@ enum I2cOperationState : uint
     error,
 }
 
+// Both pins unset selects the controller's own pins. Opening the bus, a timeout and a cancel clock out a slave holding SDA and issue a STOP.
 struct I2cBusConfig
 {
     uint frequency = 100_000;
@@ -61,7 +67,7 @@ struct I2cBusConfig
 
 struct I2cTransfer
 {
-    // The operation and both buffers must remain alive and unmoved until completion. The write buffer must not be modified while pending.
+    // The operation and buffers stay alive, unmoved and unwritten until completion. A write and a read are joined by a repeated start, or refused.
     ushort address;
     I2cAddressMode address_mode;
     const(void)[] write_data;
@@ -72,10 +78,7 @@ struct I2cTransfer
 struct I2cOperation
 {
 nothrow @nogc:
-    // Completion is published and the callback runs immediately in the backend's completion context. The receiver must marshal work that is unsafe in
-    // that context, and the callback must not block. An interrupt callback returns whether the platform should yield to a thread woken by the callback;
-    // thread-context backends ignore the result. Other threads must first observe is_done, which performs an acquire load, before reading the result or
-    // reusing the operation, its buffers, or its bus. Completion state is published and bus ownership is released before the callback begins.
+    // Runs once completion is published and the bus released, in the completion context: in an ISR it is @critical, never blocks, allocates or resubmits, and returns whether to yield. Other threads observe is_done first.
     alias Callback = bool function(ref I2cOperation operation, I2cCallbackContext context) nothrow @nogc;
 
     void* user_data;
@@ -150,8 +153,7 @@ Result i2c_open(ref I2cBus bus, ubyte port, ref const I2cBusConfig config)
         return InternalResult.unsupported;
     else
     {
-        if (port >= i2c_count() || config.sda_gpio == ubyte.max || config.scl_gpio == ubyte.max || config.sda_gpio == config.scl_gpio ||
-            config.frequency == 0)
+        if (port >= i2c_count() || config.frequency == 0 || !pins_valid(config))
             return InternalResult.invalid_parameter;
         if (bus.is_open || (_open_ports & (1u << port)))
             return InternalResult.already_exists;
@@ -233,7 +235,7 @@ Result i2c_cancel(ref I2cBus bus, ref I2cOperation operation)
     }
 }
 
-package bool i2c_complete(ref I2cOperation operation, I2cError error, I2cCallbackContext context, bool write_acked = false, bool cancelled = false)
+@critical package bool i2c_complete(ref I2cOperation operation, I2cError error, I2cCallbackContext context, bool write_acked = false, bool cancelled = false)
 {
     if (!operation.is_pending)
         return false;
@@ -251,11 +253,63 @@ package bool i2c_complete(ref I2cOperation operation, I2cError error, I2cCallbac
     return operation.callback ? operation.callback(operation, context) : false;
 }
 
+package bool i2c_clear_bus(alias pull_low, alias level)(uint sda, uint scl, Duration half)
+{
+    // One stretch budget across the pulses and the STOP bounds the latency of a recovery in interrupt context.
+    immutable stretch_deadline = getTime() + 1.msecs;
+    void hold()
+    {
+        immutable edge = getTime() + half;
+        while (getTime() < edge)
+        {}
+    }
+
+    bool release_scl()
+    {
+        pull_low(scl, false);
+        while (!level(scl))
+        {
+            if (getTime() >= stretch_deadline)
+                return false;
+        }
+        hold();
+        return true;
+    }
+
+    pull_low(sda, false);
+    if (!release_scl())
+        return false;
+    for (uint i = 0; i < 9 && !level(sda); ++i)
+    {
+        pull_low(scl, true);
+        hold();
+        if (!release_scl())
+            return false;
+    }
+    pull_low(scl, true);
+    hold();
+    pull_low(sda, true);
+    hold();
+    immutable bool stopped = release_scl();
+    pull_low(sda, false);
+    hold();
+    return stopped && level(scl) && level(sda);
+}
+
+
+private:
 
 static if (num_i2c != 0)
 {
     static assert(num_i2c <= 32);
-    private __gshared uint _open_ports;
+    __gshared uint _open_ports;
+}
+
+bool pins_valid(ref const I2cBusConfig config)
+{
+    if (config.sda_gpio == ubyte.max || config.scl_gpio == ubyte.max)
+        return config.sda_gpio == config.scl_gpio;
+    return config.sda_gpio != config.scl_gpio;
 }
 
 
@@ -285,6 +339,12 @@ unittest
     assert(!i2c_complete(operation, I2cError.none, I2cCallbackContext.thread, true, true));
     assert(operation.state == I2cOperationState.cancelled);
     assert(operation.write_acked == has_i2c_cancel);
+
+    assert(pins_valid(I2cBusConfig()));
+    assert(pins_valid(I2cBusConfig(100_000, 3, 4)));
+    assert(!pins_valid(I2cBusConfig(100_000, 3, ubyte.max)));
+    assert(!pins_valid(I2cBusConfig(100_000, ubyte.max, 4)));
+    assert(!pins_valid(I2cBusConfig(100_000, 3, 3)));
 
     // A backend nominates a bus it accepts as `test_i2c_config` for this to run on its hardware.
     static if (num_i2c != 0 && __traits(compiles, test_i2c_config))

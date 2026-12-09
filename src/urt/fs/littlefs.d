@@ -2,6 +2,9 @@ module urt.fs.littlefs;
 
 version (UseLittleFS):
 
+version (Espressif) {} else
+    import urt.driver.flash : FlashPartition, FlashUse, find_flash_partition, flash_erase, flash_program, flash_read;
+
 nothrow @nogc:
 
 
@@ -97,6 +100,29 @@ static nothrow @nogc:
         => urt_littlefs_dir_close(fd);
 }
 
+
+version (Espressif) {} else
+{
+    private __gshared FlashPartition fs_partition;
+
+    extern(C) bool urt_flash_fs_region(uint* size, uint* erase_size)
+    {
+        if (!find_flash_partition(FlashUse.filesystem, fs_partition))
+            return false;
+        *size = fs_partition.size;
+        *erase_size = fs_partition.erase_size;
+        return true;
+    }
+
+    extern(C) bool urt_flash_read(uint offset, ubyte* buffer, uint size)
+        => flash_read(fs_partition, offset, buffer[0 .. size]);
+
+    extern(C) bool urt_flash_program(uint offset, const(ubyte)* data, uint size)
+        => flash_program(fs_partition, offset, data[0 .. size]);
+
+    extern(C) bool urt_flash_erase(uint offset, uint size)
+        => flash_erase(fs_partition, offset, size);
+}
 
 private extern(C)
 {

@@ -3,13 +3,17 @@ module urt.driver.bk7231.ota;
 version (BK7231N):
 
 import urt.crc : Algorithm, calculate_crc;
+import urt.driver.flash : FlashPartition, FlashUse, find_flash_partition, flash_erase, flash_program;
 import urt.driver.ota : ota_activation_unknown;
 import urt.mem : memcpy;
 
 nothrow @nogc:
 
 bool ota_supported()
-    => urt_beken_ota_layout_matches();
+{
+    FlashPartition partition;
+    return find_flash_partition(FlashUse.update, partition) && partition.address == ota_start && partition.size == ota_size;
+}
 
 size_t ota_partition_size()
     => download_capacity;
@@ -20,7 +24,7 @@ int ota_begin(size_t image_size, ref uint handle)
     if (transfer.total || image_size <= header_size || image_size > download_capacity || !ota_supported())
         return -1;
     // An old header must disappear before any new payload can reach flash.
-    if (urt_beken_ota_flash_change(0, null, sector_size) != 0)
+    if (!flash_erase(ota_partition, 0, sector_size))
         return -1;
     transfer = Transfer.init;
     transfer.total = image_size;
@@ -49,9 +53,9 @@ int ota_write(uint handle, const(ubyte)[] data)
         size_t offset = transfer.received;
         size_t room = sector_size - offset % sector_size;
         size_t count = data.length < room ? data.length : room;
-        if (room == sector_size && urt_beken_ota_flash_change(offset, null, sector_size) != 0)
+        if (room == sector_size && !flash_erase(ota_partition, offset, sector_size))
             return -1;
-        if (urt_beken_ota_flash_change(offset, data.ptr, count) != 0)
+        if (!flash_program(ota_partition, offset, data[0 .. count]))
             return -1;
         transfer.crc = calculate_crc!(Algorithm.crc32_iso_hdlc)(data[0 .. count], transfer.crc);
         transfer.received += count;
@@ -68,11 +72,10 @@ int ota_end(uint handle)
     if (transfer.received != transfer.total || !valid_header() || transfer.crc != header_u32(76))
         return -1;
     // Publish the validated header only after the full payload is durable.
-    int err = urt_beken_ota_flash_change(0, transfer.header.ptr, header_size);
-    if (!err)
+    if (flash_program(ota_partition, 0, transfer.header[]))
         return 0;
     // A readback or protection error can occur after the bootable header was written.
-    return urt_beken_ota_flash_change(0, null, sector_size) == 0 ? err : ota_activation_unknown;
+    return flash_erase(ota_partition, 0, sector_size) ? -1 : ota_activation_unknown;
 }
 
 void ota_abort(uint handle)
@@ -83,9 +86,11 @@ void ota_abort(uint handle)
 
 private:
 
+enum ota_start = 0x12A000;
+enum ota_size = 0xA6000;
 enum sector_size = 4096;
 enum header_size = 96;
-enum download_capacity = 0xA6000 - 0x8000;
+enum download_capacity = ota_size - 0x8000;
 enum application_capacity = 0x108700 - 96;
 
 struct Transfer
@@ -97,8 +102,8 @@ struct Transfer
 
 __gshared Transfer transfer;
 
-extern(C) bool urt_beken_ota_layout_matches();
-extern(C) int urt_beken_ota_flash_change(size_t offset, const(void)* data, size_t length);
+// The bootloader takes the image from a fixed address, whatever the SDK's table says.
+static immutable FlashPartition ota_partition = { address: ota_start, size: ota_size, erase_size: sector_size, program_size: 1, use: FlashUse.update };
 
 uint header_u32(size_t offset)
 {

@@ -27,6 +27,8 @@ import urt.time;
 
 version (Espressif)
     public import urt.driver.esp32.sdmmc;
+else version (STM32)
+    public import urt.driver.stm32.sdmmc;
 else
 {
     enum uint num_sdmmc = 0;

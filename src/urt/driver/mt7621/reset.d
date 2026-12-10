@@ -17,17 +17,6 @@ noreturn chip_reset()
     {}
 }
 
-version (RouterBoot)
-{
-    bool bootloader_reset()
-    {
-        import urt.driver.routerboot : netboot_once;
-        if (!netboot_once())
-            return false;
-        chip_reset();
-    }
-}
-
 ResetCause chip_reset_cause()
     => _cause;
 

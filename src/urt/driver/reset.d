@@ -139,6 +139,7 @@ version (Embedded)
     else version (STM32)    import backend = urt.driver.stm32.reset;
     else version (Beken)    import backend = urt.driver.bk7231.reset;
     else version (MT7621)   import backend = urt.driver.mt7621.reset;
+    else version (IPQ4018)  import backend = urt.driver.ipq4018.reset;
     else version (IPQ6010)  import backend = urt.driver.ipq6010.reset;
     else version (BL808)    import backend = urt.driver.bl808.reset;
     else version (BL618)    import backend = urt.driver.bl618.reset;

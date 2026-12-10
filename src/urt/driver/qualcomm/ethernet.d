@@ -1,8 +1,12 @@
-module urt.driver.ipq6010.ethernet;
+module urt.driver.qualcomm.ethernet;
 
-import urt.driver.arm64.timer : GenericTimer;
+import urt.driver.qualcomm.timer : GenericTimer;
 import urt.driver.ethernet : EthernetConfig, EthLinkInfo, EthLinkEvent, EthSpeed, EthRxCallback, EthLinkCallback, EthReadyCallback, EthRxInfo, eth_max_frame;
-import urt.driver.ipq6010.datapath : start_dma, poll_rx, transmit, tx_stalled;
+
+version (IPQ4018)
+    import urt.driver.ipq4018.datapath : start_dma, poll_rx, transmit, tx_stalled, set_rx_ready;
+else version (IPQ6010)
+    import urt.driver.ipq6010.datapath : start_dma, poll_rx, transmit, tx_stalled, set_rx_ready;
 
 nothrow @nogc:
 
@@ -16,17 +20,14 @@ uint eth_hw_ports(ubyte) => 1;
 
 bool eth_hw_open(ubyte, ubyte port, ref const EthernetConfig cfg, EthRxCallback rx, EthLinkCallback link, void* context)
 {
-    if (port != cpu_port)
-        return false;
-    ubyte[6] address;
-    if (!eth_hw_get_hardware_address(0, port, address) || !ensure_started())
+    if (port != cpu_port || !ensure_started())
         return false;
     _port.open = true;
     _port.context = context;
     _port.rx = rx;
     _port.link = link;
     _port.promiscuous = cfg.promiscuous;
-    _port.address = address;
+    _port.address = _hardware_address;
     return true;
 }
 
@@ -39,7 +40,7 @@ bool eth_hw_close(ubyte, ubyte port)
     return true;
 }
 
-bool eth_hw_tx(ubyte, ubyte port, const(ubyte)[] frame, bool insert_checksum) => port == cpu_port && !insert_checksum && _started && _port.up && transmit(_timer, cpu_port, frame);
+bool eth_hw_tx(ubyte, ubyte port, const(ubyte)[] frame, bool insert_checksum) => port == cpu_port && !insert_checksum && frame.length <= eth_max_frame && _started && _port.up && transmit(_timer, cpu_port, frame);
 
 bool eth_hw_checksum_insertable(ubyte, ubyte, const(ubyte)[]) => false;
 
@@ -90,9 +91,9 @@ void set_conduit_link(bool up, const ref EthLinkInfo info)
     _conduit_up = up;
 }
 
-void eth_hw_set_ready_callback(EthReadyCallback)
+void eth_hw_set_ready_callback(EthReadyCallback callback)
 {
-    // The bring-up driver services EDMA from the application's heartbeat.
+    set_rx_ready(callback);
 }
 
 bool eth_hw_service(ubyte, size_t budget)
@@ -121,7 +122,7 @@ bool eth_hw_service(ubyte, size_t budget)
         {
             ++_port.drops;
             _started = false;
-            return false;
+            return true;
         }
         if (!consumed)
             return false;
@@ -157,7 +158,7 @@ struct Port
 }
 
 __gshared Port _port;
-__gshared ubyte[eth_max_frame] _frame;
+align(8) __gshared ubyte[eth_max_frame] _frame;
 __gshared EthLinkInfo _link_info;
 __gshared GenericTimer _timer;
 __gshared bool _started, _conduit_up;

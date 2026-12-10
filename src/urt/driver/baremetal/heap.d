@@ -7,7 +7,7 @@ else version (Beken)     { static import urt.driver.bk7231.heap; alias topology 
 else version (STM32)     { static import urt.driver.stm32.heap; alias topology = urt.driver.stm32.heap; }
 else version (RP2350)    { static import urt.driver.rp2350.heap; alias topology = urt.driver.rp2350.heap; }
 else version (MT7621)    { static import urt.driver.mt7621.heap; alias topology = urt.driver.mt7621.heap; }
-else version (IPQ6010)   { static import urt.driver.ipq6010.heap; alias topology = urt.driver.ipq6010.heap; }
+else version (Qualcomm)  { static import urt.driver.qualcomm.heap; alias topology = urt.driver.qualcomm.heap; }
 else version (BareMetal) static assert(false, "No heap topology for this bare-metal platform");
 
 version (BareMetal):

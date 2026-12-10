@@ -6,8 +6,8 @@ version (Espressif)
     public import urt.driver.esp32.ethernet;
 else version (MT7621)
     public import urt.driver.mt7621.ethernet;
-else version (IPQ6010)
-    public import urt.driver.ipq6010.ethernet;
+else version (Qualcomm)
+    public import urt.driver.qualcomm.ethernet;
 else
 {
     enum uint num_ethernet = 0;

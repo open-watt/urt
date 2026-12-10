@@ -154,7 +154,7 @@ irq_entry:
     mrs x1, fpsr
     str x0, [sp, #512]
     str x1, [sp, #520]
-    bl ipq6010_irq
+    bl qgic2_irq
     ldr x0, [sp, #512]
     ldr x1, [sp, #520]
     msr fpcr, x0

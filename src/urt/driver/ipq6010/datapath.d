@@ -1,11 +1,18 @@
 module urt.driver.ipq6010.datapath;
 
-import urt.driver.arm64.timer : GenericTimer;
+import urt.driver.ethernet : EthReadyCallback;
+import urt.driver.irq : irq_handler_set, irq_line_enable, irq_line_set_priority;
+import urt.driver.qualcomm.timer : GenericTimer;
 import urt.driver.ipq6010.edma : Descriptor, prepare_rx, prepare_tx, completed_rx, metadata_size;
 
 import core.volatile : volatileLoad, volatileStore;
 
 nothrow @nogc:
+
+void set_rx_ready(EthReadyCallback callback)
+{
+    rx_ready = callback;
+}
 
 bool start_dma(const ref GenericTimer timer)
 {
@@ -55,7 +62,13 @@ bool start_dma(const ref GenericTimer timer)
     write(rx_ring + 0x18, 1);
     write(tx_ring + 0x10, 1);
     if ((read(port_control) & port_enable) && (read(fill_ring + 0x1c) & 1) && (read(rx_ring + 0x18) & 1) && (read(tx_ring + 0x10) & 1))
+    {
+        irq_handler_set(rx_irq, &rx_interrupt);
+        irq_line_set_priority(rx_irq, 0xa0);
+        irq_line_enable(rx_irq);
+        write(rx_interrupt_mask, 1);
         return true;
+    }
     stop_rings();
     return false;
 }
@@ -64,7 +77,10 @@ size_t poll_rx(scope ubyte[] frame, out bool consumed, out bool restart)
 {
     immutable index = read(rx_ring + consumer) & rx_mask;
     if (index == (read(rx_ring + producer) & rx_mask))
+    {
+        write(rx_interrupt_mask, 1);
         return 0;
+    }
     consumed = true;
     barrier();
     const desc = Descriptor(volatileLoad(&dma.rx_desc[index].address), volatileLoad(&dma.rx_desc[index].flags));
@@ -141,7 +157,8 @@ private:
 enum uint tx_ring = 0x1000, txc_ring = 0x79000;
 enum uint tx_entries = 8, fill_entries = 8;
 enum uint rx_ring = 0x48000, fill_ring = 0x30000;
-enum uint rx_interrupt_control = 0x4900c + 15 * 0x1000;
+enum uint rx_interrupt_mask = 0x49004 + 15 * 0x1000, rx_interrupt_control = 0x4900c + 15 * 0x1000;
+enum uint rx_irq = 32 + 346;
 enum uint rx_entries = 16, buffer_size = 2048;
 enum uint tx_mask = tx_entries - 1, rx_mask = rx_entries - 1, fill_mask = fill_entries - 1;
 enum uint ring_base = 0, producer = 4, consumer = 8, ring_size = 12;
@@ -159,6 +176,7 @@ align(64) __gshared DmaArena dma;
 __gshared uint rx_slot;
 __gshared bool rx_posted, tx_in_flight;
 __gshared ulong tx_started;
+__gshared EthReadyCallback rx_ready;
 
 extern(C) extern __gshared uint ipq6010_dma_bias;
 
@@ -173,6 +191,13 @@ uint read(uint offset) => volatileLoad(cast(uint*)(0x3ab0_0000u + offset));
 void write(uint offset, uint value)
 {
     volatileStore(cast(uint*)(0x3ab0_0000u + offset), value);
+}
+
+void rx_interrupt(uint)
+{
+    write(rx_interrupt_mask, 0);
+    if (rx_ready)
+        rx_ready();
 }
 
 void barrier()
@@ -228,7 +253,7 @@ bool enable_clocks(const ref GenericTimer timer)
 void stop_rings()
 {
     write(port_control, 0);
-    write(0x60, 0); // Keep EDMA interrupts masked in the polled backend.
+    write(0x60, 0);
     foreach (ring; 0u .. 24u)
     {
         write(0x91004 + ring * 0x1000, 0);

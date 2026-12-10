@@ -28,18 +28,9 @@ uint eth_hw_ports(uint mac)
 // Runs before any interface opens, so early output can already leave the box.
 void eth_hw_init()
 {
-    version (RouterBoot)
-        import urt.driver.routerboot : board_mac;
-    else
-        static bool board_mac(ref ubyte[6])
-            => false;
-    if (!board_mac(_base_mac))
-    {
-        immutable adrh = mmio_read(fe_base + gdma1_mac_adrh);
-        immutable adrl = mmio_read(fe_base + gdma1_mac_adrl);
-        _base_mac = [cast(ubyte)(adrh >> 8), cast(ubyte)adrh, cast(ubyte)(adrl >> 24), cast(ubyte)(adrl >> 16),
-                     cast(ubyte)(adrl >> 8), cast(ubyte)adrl];
-    }
+    immutable adrh = mmio_read(fe_base + gdma1_mac_adrh);
+    immutable adrl = mmio_read(fe_base + gdma1_mac_adrl);
+    _base_mac = [cast(ubyte)(adrh >> 8), cast(ubyte)adrh, cast(ubyte)(adrl >> 24), cast(ubyte)(adrl >> 16), cast(ubyte)(adrl >> 8), cast(ubyte)adrl];
 
     import urt.driver.mt7621 : sysctl_base, sysc_rstctrl;
     enum uint rst_eth_fe_ppe0 = (1 << 23) | (1 << 6) | (1u << 31);
@@ -188,7 +179,7 @@ bool eth_hw_tx(uint mac, uint port, const(ubyte)[] frame, bool insert_checksum)
 bool eth_hw_checksum_insertable(uint mac, uint port, const(ubyte)[] frame)
     => false;
 
-// Front port n takes the base address plus n and GE2 follows the front ports, as RouterOS numbers etherN and sfp1.
+// Front port n takes the base address plus n and GE2 follows the front ports.
 bool eth_hw_get_hardware_address(uint mac, uint port, ref ubyte[6] address)
 {
     if (_base_mac == typeof(_base_mac).init)
@@ -199,6 +190,11 @@ bool eth_hw_get_hardware_address(uint mac, uint port, ref ubyte[6] address)
     address[4] = cast(ubyte)(low >> 8);
     address[5] = cast(ubyte)low;
     return true;
+}
+
+void set_base_address(ref const ubyte[6] address)
+{
+    _base_mac = address;
 }
 
 // Frames from the CPU carry their own source address, and GDMA1 forwards every frame to the CPU.

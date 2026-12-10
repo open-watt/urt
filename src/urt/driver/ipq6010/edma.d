@@ -58,13 +58,8 @@ bool completed_rx(const ref Descriptor completion, scope const(ubyte)[] buffer, 
         return false;
 
     immutable source_port = rx_source_port(buffer);
-    // EDMA includes the four-byte FCS in the received length.
-    enum fcs_size = 4;
-    immutable packet = completion.flags & rx_length_mask;
-    if (packet < 14 + fcs_size || packet > buffer.length - metadata_size)
-        return false;
-    immutable received = packet - fcs_size;
-    if (!source_port || received > max_frame_size)
+    immutable received = completion.flags & rx_length_mask;
+    if (!source_port || received < 14 || received > max_frame_size || received > buffer.length - metadata_size)
         return false;
 
     port = source_port;
@@ -118,7 +113,7 @@ unittest
 
     buffer[4] = 3;
     buffer[5] = 0x20;
-    descriptor.flags = 1522;
+    descriptor.flags = 1518;
     uint port;
     size_t length;
     assert(completed_rx(descriptor, buffer[], address, port, length));
@@ -127,9 +122,9 @@ unittest
     assert(completed_rx(descriptor, buffer[], address, port, length));
     descriptor.address = address;
     assert(!completed_rx(descriptor, buffer[], address + 64, port, length));
-    descriptor.flags = 1523;
+    descriptor.flags = 1519;
     assert(!completed_rx(descriptor, buffer[], address, port, length));
-    descriptor.flags = 1522;
+    descriptor.flags = 1518;
     assert(!completed_rx(descriptor, buffer[0 .. 64], address, port, length));
     buffer[5] = 0x10;
     assert(!completed_rx(descriptor, buffer[], address, port, length));

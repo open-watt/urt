@@ -16,6 +16,13 @@ noreturn chip_reset()
         wait_event();
 }
 
+void persist_writeback(const(void)* p, size_t n)
+{
+    for (size_t a = cast(size_t)p & ~size_t(63); a < cast(size_t)p + n; a += 64)
+        asm nothrow @nogc { "dc cvac, %0" : : "r"(a) : "memory"; }
+    asm nothrow @nogc { "dsb sy" ::: "memory"; }
+}
+
 private void wait_event()
 {
     asm nothrow @nogc { "wfe"; }

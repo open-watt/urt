@@ -14,6 +14,7 @@ PHDRS
 MEMORY
 {
     RAM (rwx) : ORIGIN = 0x80001000, LENGTH = 512M - 4K
+    UNCACHED (rw) : ORIGIN = 0xA0000000, LENGTH = 512M
 }
 
 SECTIONS
@@ -84,8 +85,19 @@ SECTIONS
     _stack_low = _stack_top - _stack_size;
     _stack_guard = _stack_low - 4K;
 
+    /* RouterBOOT keeps DDR this high across a reset; KSEG1 addresses it, so every store reaches DRAM. */
+    _persist_page = _stack_guard - 4K;
+    .persist (_persist_page + 0x20000000) (NOLOAD) :
+    {
+        _persist_start = .;
+        *(.persist .persist.*)
+        _persist_end = .;
+    } > UNCACHED :NONE
+    __reset_record = _persist_page + 0x20000000 + 4K - 16;
+    ASSERT(_persist_end <= __reset_record, "MT7621 @persist overflows its page")
+
     __heap_start = ALIGN(_bss_end, 16);
-    __heap_end   = _stack_guard;
+    __heap_end   = _persist_page;
     ASSERT(__heap_end > __heap_start, "image does not fit the board's RAM")
 
     /DISCARD/ :

@@ -70,6 +70,8 @@ ipq6010_map_runtime:
 8:
     adrp x17, ipq6010_dma_bias
     str w15, [x17, :lo12:ipq6010_dma_bias]
+    /* The page below the image holds @persist and the reset record. */
+    sub x3, x3, #4096
     lsr x10, x3, #21
     lsr x11, x4, #21
     ldr x8, =__firmware_start

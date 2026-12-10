@@ -18,6 +18,13 @@ noreturn chip_reset()
         wait_for_reset();
 }
 
+void persist_writeback(const(void)* p, size_t n)
+{
+    for (size_t a = cast(size_t)p & ~size_t(31); a < cast(size_t)p + n; a += 32)
+        asm nothrow @nogc { "mcr p15, 0, %0, c7, c10, 1" : : "r"(a) : "memory"; }
+    asm nothrow @nogc { "dsb sy" ::: "memory"; }
+}
+
 private void wait_for_reset()
 {
     asm nothrow @nogc { "wfi"; }

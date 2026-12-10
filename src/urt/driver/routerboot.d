@@ -111,7 +111,7 @@ private:
 version (MT7621)
 {
     import urt.driver.mt7621 : mmio_read;
-    import urt.driver.mt7621.spi_nor : nor_erase_sector, nor_program;
+    import urt.driver.mt7621.spi_nor : nor_busy, nor_erase_sector, nor_program;
     enum uint nor_window = 0xBFC0_0000;
 }
 else
@@ -143,6 +143,8 @@ uint soft_config_crc(ref Sector s)
 bool load(uint magic, ref Sector s)
 {
     immutable k = magic == soft_config_magic;
+    if (nor_busy())
+        return false;
     if (_found[k] == uint.max)
     {
         _found[k] = 0;
@@ -198,5 +200,6 @@ unittest
     assert(nor_read(_found[1] - nor_window, pio[]));
     assert(pio[0 .. 4] == s[0 .. 4] && pio[8 .. $] == s[8 .. pio.length]);
     assert(mmio_read(_found[1]) == soft_config_magic);
-    assert((nor_status() & 1) == 0);
+    ubyte sr;
+    assert(nor_status(sr) && (sr & 1) == 0);
 }

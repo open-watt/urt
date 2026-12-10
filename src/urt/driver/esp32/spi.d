@@ -9,14 +9,15 @@ nothrow @nogc:
 
 // SPI1 drives the flash; only the general-purpose controllers are exposed. spi_count() returns the actual number for the active chip variant.
 enum uint num_spi = 2;
+enum size_t spi_max_transfer = 4096;
 
 uint spi_count() => urt_spi_count();
 
 bool spi_hw_open(ref SpiBus bus, uint port, ref const SpiBusConfig config)
 {
-    if (port >= spi_count())
+    if (config.sck_gpio == ubyte.max || (config.mosi_gpio == ubyte.max && config.miso_gpio == ubyte.max) || config.cs_line != ubyte.max)
         return false;
-    bus.driver_data = urt_spi_open(port, config.sck_gpio, gpio_arg(config.mosi_gpio), gpio_arg(config.miso_gpio), gpio_arg(config.cs_gpio), config.frequency, config.mode);
+    bus.driver_data = urt_spi_open(port, config.sck_gpio, gpio_arg(config.mosi_gpio), gpio_arg(config.miso_gpio), gpio_arg(config.cs_gpio), config.frequency, config.mode, spi_max_transfer);
     return bus.driver_data !is null;
 }
 
@@ -28,7 +29,7 @@ void spi_hw_close(ref SpiBus bus)
 
 Result spi_hw_submit(ref SpiBus bus, ref SpiOperation operation, ref const SpiTransfer transfer)
 {
-    int result = urt_spi_submit(bus.driver_data, transfer.write_data.ptr, transfer.write_data.length, cast(void*)transfer.read_data.ptr, transfer.read_data.length, &spi_operation_complete, &operation);
+    int result = urt_spi_submit(bus.driver_data, transfer.write_data.ptr, transfer.write_data.length, cast(void*)transfer.read_data.ptr, transfer.read_data.length, transfer.duplex, &spi_operation_complete, &operation);
     return result == 0 ? Result.success : InternalResult.failed;
 }
 
@@ -62,9 +63,9 @@ int gpio_arg(ubyte gpio)
 extern(C)
 {
     uint urt_spi_count();
-    void* urt_spi_open(uint port, int sck_gpio, int mosi_gpio, int miso_gpio, int cs_gpio, uint frequency, ubyte mode);
+    void* urt_spi_open(uint port, int sck_gpio, int mosi_gpio, int miso_gpio, int cs_gpio, uint frequency, ubyte mode, size_t max_transfer);
     void urt_spi_close(void* bus);
-    int urt_spi_submit(void* bus, const(void)* write_data, size_t write_length, void* read_data, size_t read_length, SpiCompletion callback, void* callback_context);
+    int urt_spi_submit(void* bus, const(void)* write_data, size_t write_length, void* read_data, size_t read_length, bool duplex, SpiCompletion callback, void* callback_context);
     int urt_spi_suspend(void* bus);
     int urt_spi_resume(void* bus);
 }

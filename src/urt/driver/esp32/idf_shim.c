@@ -1087,6 +1087,9 @@ int urt_i2c_submit(void *context_ptr, uint16_t address, uint8_t address_mode, ui
 // -- SPI master wrappers --
 
 #include "driver/spi_master.h"
+#include "esp_idf_version.h"
+#include "esp_memory_utils.h"
+#include "esp_private/spi_common_internal.h"
 #include "esp_rom_gpio.h"
 #include "soc/gpio_sig_map.h"
 #include "soc/spi_periph.h"
@@ -1100,7 +1103,7 @@ typedef struct {
     spi_device_handle_t device;
     spi_host_device_t host;
     int mosi_gpio;
-    spi_transaction_t transaction;
+    spi_transaction_t transactions[2];
     urt_spi_callback_t callback;
     void *callback_context;
     void *read_data;
@@ -1115,7 +1118,7 @@ static void IRAM_ATTR urt_spi_post(spi_transaction_t *transaction)
 {
     urt_spi_context_t *context = transaction->user;
     if (!context)
-        return;                 // priming transfer at open: no caller to notify
+        return;                 // priming transfer, or the write phase ahead of a read: no caller to notify
 
     // Only the descriptor-resident small-transfer path needs a copy out; DMA wrote straight into the caller's buffer.
     uint8_t *destination = context->read_data;
@@ -1131,7 +1134,7 @@ uint32_t urt_spi_count(void)
     return OW_SPI_COUNT;
 }
 
-void *urt_spi_open(unsigned port, int sck_gpio, int mosi_gpio, int miso_gpio, int cs_gpio, uint32_t frequency, uint8_t mode)
+void *urt_spi_open(unsigned port, int sck_gpio, int mosi_gpio, int miso_gpio, int cs_gpio, uint32_t frequency, uint8_t mode, size_t max_transfer)
 {
     if (port >= OW_SPI_COUNT)
         return NULL;
@@ -1148,7 +1151,7 @@ void *urt_spi_open(unsigned port, int sck_gpio, int mosi_gpio, int miso_gpio, in
         .miso_io_num = miso_gpio,
         .quadwp_io_num = -1,
         .quadhd_io_num = -1,
-        .max_transfer_sz = 4096,
+        .max_transfer_sz = (int)max_transfer,
     };
     bool bus_initialized = false;
     if (spi_bus_initialize(context->host, &bus_config, SPI_DMA_CH_AUTO) != ESP_OK)
@@ -1159,12 +1162,18 @@ void *urt_spi_open(unsigned port, int sck_gpio, int mosi_gpio, int miso_gpio, in
         .clock_speed_hz = (int)frequency,
         .mode = mode,
         .spics_io_num = cs_gpio,
-        .queue_size = 1,
+        .queue_size = 2,
         .flags = SPI_DEVICE_NO_RETURN_RESULT,
         .post_cb = urt_spi_post,
     };
     if (spi_bus_add_device(context->host, &device_config, &context->device) != ESP_OK)
         goto fail;
+    // The device owns the bus, and SPI_TRANS_CS_KEEP_ACTIVE requires it acquired.
+    if (spi_device_acquire_bus(context->device, portMAX_DELAY) != ESP_OK)
+    {
+        spi_bus_remove_device(context->device);
+        goto fail;
+    }
 
     // SCLK only settles at the mode's idle level once a transaction has run. A device with no
     // chip-select has no frame delimiter, so it counts the first edge after open as data and
@@ -1189,34 +1198,36 @@ void urt_spi_close(void *context_ptr)
     if (!context || !atomic_exchange_explicit(&context->initialized, false, memory_order_acq_rel))
         return;
 
+    spi_device_release_bus(context->device);
     spi_bus_remove_device(context->device);
     context->device = NULL;
     spi_bus_free(context->host);
 }
 
-int urt_spi_submit(void *context_ptr, const void *write_data, size_t write_length, void *read_data, size_t read_length, urt_spi_callback_t callback, void *callback_context)
+#if ESP_IDF_VERSION != ESP_IDF_VERSION_VAL(6, 1, 0)
+#error "urt_spi_rx_needs_bounce mirrors ESP-IDF v6.1.0's spicommon_dma_setup_priv_buffer: re-audit it against this IDF"
+#endif
+
+// spicommon_dma_setup_priv_buffer's test for a receive buffer it must replace with one it allocates.
+static bool urt_spi_rx_needs_bounce(spi_host_device_t host, const void *buffer, size_t length)
 {
-    urt_spi_context_t *context = context_ptr;
-    if (!context || !atomic_load_explicit(&context->initialized, memory_order_acquire) || !callback || (write_length == 0 && read_length == 0))
-        return -1;
-    // spi_device_queue_trans takes a FreeRTOS queue with task-context semantics, so a completion callback cannot resubmit directly.
-    if (xPortInIsrContext())
-        return -1;
+    const spi_bus_attr_t *bus = spi_bus_get_attr(host);
+    const spi_dma_ctx_t *dma = spi_bus_get_dma_ctx(host);
+    size_t alignment = dma->dma_align_rx_int > bus->cache_align_int ? dma->dma_align_rx_int : bus->cache_align_int;
+    uintptr_t bits = (uintptr_t)buffer | (bus->cache_align_int > 1 ? length : 0);
+    return !esp_ptr_dma_capable(buffer) || (bits & (alignment - 1));
+}
 
+// Small transfers ride inside the descriptor, so command bytes may live in flash rather than DMA-capable RAM. A buffer the IDF
+// would bounce is refused instead: with SPI_DEVICE_NO_RETURN_RESULT it never copies a bounce back nor frees it.
+static void urt_spi_prepare(urt_spi_context_t *context, spi_transaction_t *transaction, const void *write_data, size_t write_length, void *read_data, size_t read_length)
+{
     size_t length = write_length > read_length ? write_length : read_length;
-    spi_transaction_t *transaction = &context->transaction;
     memset(transaction, 0, sizeof(*transaction));
+    transaction->flags = SPI_TRANS_DMA_BUFFER_ALIGN_MANUAL;
     transaction->length = length * 8;
-    transaction->user = context;
-
-    context->callback = callback;
-    context->callback_context = callback_context;
-    context->read_data = read_data;
-    context->read_length = 0;
-
     if (length <= 4)
     {
-        // Small transfers ride inside the descriptor, so command bytes may live in flash rather than DMA-capable RAM.
         if (write_length)
         {
             transaction->flags |= SPI_TRANS_USE_TXDATA;
@@ -1235,7 +1246,37 @@ int urt_spi_submit(void *context_ptr, const void *write_data, size_t write_lengt
         if (read_length)
             transaction->rxlength = read_length * 8;
     }
+}
 
+int urt_spi_submit(void *context_ptr, const void *write_data, size_t write_length, void *read_data, size_t read_length, bool duplex, urt_spi_callback_t callback, void *callback_context)
+{
+    urt_spi_context_t *context = context_ptr;
+    if (!context || !atomic_load_explicit(&context->initialized, memory_order_acquire) || !callback || (write_length == 0 && read_length == 0))
+        return -1;
+    // spi_device_queue_trans takes a FreeRTOS queue with task-context semantics, so a completion callback cannot resubmit directly.
+    if (xPortInIsrContext())
+        return -1;
+
+    context->callback = callback;
+    context->callback_context = callback_context;
+    context->read_data = read_data;
+    context->read_length = 0;
+
+    spi_transaction_t *transaction = context->transactions;
+    if (!duplex && write_length && read_length)
+    {
+        // Once the write phase is queued holding CS, the read phase must not be refused.
+        if (urt_spi_rx_needs_bounce(context->host, read_length <= 4 ? context->transactions[1].rx_data : read_data, read_length))
+            return -1;
+        urt_spi_prepare(context, transaction, write_data, write_length, NULL, 0);
+        transaction->flags |= SPI_TRANS_CS_KEEP_ACTIVE;
+        if (spi_device_queue_trans(context->device, transaction, 0) != ESP_OK)
+            return -1;
+        ++transaction;
+        write_length = 0;
+    }
+    urt_spi_prepare(context, transaction, write_data, write_length, read_data, read_length);
+    transaction->user = context;
     return spi_device_queue_trans(context->device, transaction, 0) == ESP_OK ? 0 : -1;
 }
 

@@ -4,6 +4,13 @@ ipq6010_runtime_entry:
     adrp x0, _stack_top
     add x0, x0, :lo12:_stack_top
     mov sp, x0
+    adrp x1, _stack_low
+    add x1, x1, :lo12:_stack_low
+    ldr x2, =0xa5a5a5a5a5a5a5a5
+11:
+    stp x2, x2, [x1], #16
+    cmp x1, x0
+    b.lo 11b
     mrs x9, CurrentEL
     bl ipq6010_map_runtime
 

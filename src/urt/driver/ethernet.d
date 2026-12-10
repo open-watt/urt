@@ -290,6 +290,23 @@ Result eth_set_link_mode(ref EthPort p, bool autonegotiate, EthSpeed speed, bool
     }
 }
 
+// The complete forwarding state of a MAC's front ports, one group per port. Group 0 is standalone, to and
+// from the CPU only; ports sharing a group also forward to each other, with learning, and still flood to the CPU.
+Result eth_set_port_groups(ubyte mac, scope const(ubyte)[] groups)
+{
+    static if (num_ethernet == 0)
+        assert(false, "no ethernet MAC on this platform");
+    else
+    {
+        if (mac >= num_ethernet || groups.length != eth_hw_ports(mac))
+            return InternalResult.invalid_parameter;
+        static if (__traits(compiles, eth_hw_set_port_groups(mac, groups)))
+            return eth_hw_set_port_groups(mac, groups) ? Result.success : InternalResult.failed;
+        else
+            return InternalResult.unsupported;
+    }
+}
+
 // Deliver queued frames and link events of every port on the MAC in caller context; returns true
 // when work remains after budget callbacks, false for a MAC with no port open.
 bool eth_service(ubyte mac, size_t budget = 32)

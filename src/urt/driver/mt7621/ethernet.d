@@ -28,10 +28,6 @@ uint eth_hw_ports(uint mac)
 // Runs before any interface opens, so early output can already leave the box.
 void eth_hw_init()
 {
-    immutable adrh = mmio_read(fe_base + gdma1_mac_adrh);
-    immutable adrl = mmio_read(fe_base + gdma1_mac_adrl);
-    _base_mac = [cast(ubyte)(adrh >> 8), cast(ubyte)adrh, cast(ubyte)(adrl >> 24), cast(ubyte)(adrl >> 16), cast(ubyte)(adrl >> 8), cast(ubyte)adrl];
-
     import urt.driver.mt7621 : sysctl_base, sysc_rstctrl;
     enum uint rst_eth_fe_ppe0 = (1 << 23) | (1 << 6) | (1u << 31);
     mmio_write(sysctl_base + sysc_rstctrl, mmio_read(sysctl_base + sysc_rstctrl) | rst_eth_fe_ppe0);
@@ -179,23 +175,9 @@ bool eth_hw_tx(uint mac, uint port, const(ubyte)[] frame, bool insert_checksum)
 bool eth_hw_checksum_insertable(uint mac, uint port, const(ubyte)[] frame)
     => false;
 
-// Front port n takes the base address plus n and GE2 follows the front ports.
-bool eth_hw_get_hardware_address(uint mac, uint port, ref ubyte[6] address)
-{
-    if (_base_mac == typeof(_base_mac).init)
-        return false;
-    address = _base_mac;
-    immutable low = (address[3] << 16 | address[4] << 8 | address[5]) + (mac == 0 ? port : num_front_ports);
-    address[3] = cast(ubyte)(low >> 16);
-    address[4] = cast(ubyte)(low >> 8);
-    address[5] = cast(ubyte)low;
-    return true;
-}
-
-void set_base_address(ref const ubyte[6] address)
-{
-    _base_mac = address;
-}
+// The writable GDMA station registers do not identify individual ports.
+bool eth_hw_get_hardware_address(uint, uint, ref ubyte[6])
+    => false;
 
 // Frames from the CPU carry their own source address, and GDMA1 forwards every frame to the CPU.
 bool eth_hw_set_address(uint mac, uint port, ref const ubyte[6] address)
@@ -339,8 +321,6 @@ enum uint fe_irq  = 3;
 enum uint switch_irq = 23;
 
 enum uint gdma1_fwd_cfg   = 0x500;
-enum uint gdma1_mac_adrl  = 0x508;
-enum uint gdma1_mac_adrh  = 0x50C;
 enum uint gdma2_fwd_cfg   = 0x1500;
 enum uint cdmp_ig_ctrl    = 0x400;
 enum uint cdmp_eg_ctrl    = 0x404;
@@ -494,7 +474,6 @@ enum ushort ccr_bx1000_rgmii_75 = 3;
 enum ushort dbg0_rx_clk_delay = 1 << 15;
 enum ushort dbg5_tx_clk_delay = 1 << 8;
 
-__gshared ubyte[6] _base_mac;
 __gshared bool _ready;
 __gshared uint* _tx;
 __gshared uint* _rx;

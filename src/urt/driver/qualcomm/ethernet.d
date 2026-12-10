@@ -16,7 +16,8 @@ enum bool has_eth_gigabit = true;
 enum bool has_eth_pin_select = false;
 enum bool has_eth_tx_checksum = false;
 
-uint eth_hw_ports(ubyte) => 1;
+uint eth_hw_ports(ubyte)
+    => 1;
 
 bool eth_hw_open(ubyte, ubyte port, ref const EthernetConfig cfg, EthRxCallback rx, EthLinkCallback link, void* context)
 {
@@ -27,7 +28,6 @@ bool eth_hw_open(ubyte, ubyte port, ref const EthernetConfig cfg, EthRxCallback 
     _port.rx = rx;
     _port.link = link;
     _port.promiscuous = cfg.promiscuous;
-    _port.address = _hardware_address;
     return true;
 }
 
@@ -40,22 +40,14 @@ bool eth_hw_close(ubyte, ubyte port)
     return true;
 }
 
-bool eth_hw_tx(ubyte, ubyte port, const(ubyte)[] frame, bool insert_checksum) => port == cpu_port && !insert_checksum && frame.length <= eth_max_frame && _started && _port.up && transmit(_timer, cpu_port, frame);
+bool eth_hw_tx(ubyte, ubyte port, const(ubyte)[] frame, bool insert_checksum)
+    => port == cpu_port && !insert_checksum && frame.length <= eth_max_frame && _started && _port.up && transmit(_timer, cpu_port, frame);
 
-bool eth_hw_checksum_insertable(ubyte, ubyte, const(ubyte)[]) => false;
+bool eth_hw_checksum_insertable(ubyte, ubyte, const(ubyte)[])
+    => false;
 
-bool eth_hw_get_hardware_address(ubyte, ubyte port, ref ubyte[6] address)
-{
-    if (port != cpu_port || _hardware_address == typeof(_hardware_address).init)
-        return false;
-    address = _hardware_address;
-    return true;
-}
-
-void set_conduit_address(ref const ubyte[6] address)
-{
-    _hardware_address = address;
-}
+bool eth_hw_get_hardware_address(ubyte, ubyte, ref ubyte[6])
+    => false;
 
 bool eth_hw_set_address(ubyte, ubyte port, ref const ubyte[6] address)
 {
@@ -81,7 +73,8 @@ bool eth_hw_get_link(ubyte, ubyte port, ref EthLinkInfo info)
     return _started && _port.up;
 }
 
-bool eth_hw_set_link_mode(ubyte, ubyte, bool, EthSpeed, bool) => false;
+bool eth_hw_set_link_mode(ubyte, ubyte, bool, EthSpeed, bool)
+    => false;
 
 // The board supplies external reachability for this conduit. Deliver the
 // resulting Ethernet event from eth_service, like other Ethernet backends.
@@ -162,7 +155,6 @@ align(8) __gshared ubyte[eth_max_frame] _frame;
 __gshared EthLinkInfo _link_info;
 __gshared GenericTimer _timer;
 __gshared bool _started, _conduit_up;
-__gshared ubyte[6] _hardware_address;
 
 bool ensure_started()
 {

@@ -699,25 +699,6 @@ else ifeq ($(USE_LWIP),1)
     DFLAGS := $(DFLAGS) $(VERSION_FLAG)lwIP
 endif
 
-# ESP and the BL808 M0 default to LittleFS; USE_SPIFFS=1 selects SPIFFS. Do not mount both on the same partition.
-ifeq ($(USE_SPIFFS),)
-    USE_SPIFFS := 0
-endif
-ifeq ($(USE_LITTLEFS),)
-  ifeq ($(USE_SPIFFS),1)
-    USE_LITTLEFS := 0
-  else ifneq ($(filter esp%,$(PLATFORM)),)
-    USE_LITTLEFS := 1
-  else ifeq ($(PLATFORM),bl808)
-    USE_LITTLEFS := 1
-  else
-    USE_LITTLEFS := 0
-  endif
-endif
-ifeq ($(USE_SPIFFS),1)
-    DFLAGS := $(DFLAGS) $(VERSION_FLAG)UseSpiffs
-endif
-
 # An EMAC is only a network port where a board wires a PHY to it, so the driver is a
 # board decision, never a chip default. One switch feeds both the D driver and the C shim.
 ifeq ($(USE_ETHERNET),)
@@ -725,9 +706,6 @@ ifeq ($(USE_ETHERNET),)
 endif
 ifeq ($(USE_ETHERNET),1)
     DFLAGS := $(DFLAGS) $(VERSION_FLAG)UseEthernet
-endif
-ifeq ($(USE_LITTLEFS),1)
-    DFLAGS := $(DFLAGS) $(VERSION_FLAG)UseLittleFS
 endif
 
 ifeq ($(CONFIG),unittest)

@@ -8,59 +8,10 @@ import urt.time;
 
 public import urt.result;
 
-// Backend selection is additive: each enabled backend is consulted in turn.
-version (UseSpiffs)   version = HasFileBackend;
-version (UseLittleFS) version = HasFileBackend;
-version (UseTuyaUF)   version = HasFileBackend;
-
-version (HasFileBackend)
-{
-    import urt.meta : AliasSeq;
-
-    version (UseLittleFS)
-    {
-        import urt.fs.littlefs;
-        private alias LittleFsBackends = AliasSeq!(LittleFsBackend);
-    }
-    else
-        private alias LittleFsBackends = AliasSeq!();
-
-    version (UseSpiffs)
-    {
-        import urt.fs.spiffs;
-        private alias SpiffsBackends = AliasSeq!(SpiffsBackend);
-    }
-    else
-        private alias SpiffsBackends = AliasSeq!();
-
-    version (UseTuyaUF)
-    {
-        import urt.fs.tuya_uf : TuyaUfBackend;
-        private alias TuyaUfBackends = AliasSeq!(TuyaUfBackend);
-    }
-    else
-        private alias TuyaUfBackends = AliasSeq!();
-
-    // The first backend is the default for new files.
-    private alias FileBackends = AliasSeq!(LittleFsBackends, SpiffsBackends, TuyaUfBackends);
-
-    private enum has_flat_backend = {
-        bool flat;
-        static foreach (B; FileBackends)
-            flat |= B.flat;
-        return flat;
-    }();
-    static if (has_flat_backend)
-        private import urt.fs.flat_directory : FlatDirectory;
-
-    private enum : int { seek_set = 0, seek_cur = 1, seek_end = 2 }
-}
-
 alias SystemTime = void;
 
 version (Windows)             enum bool file_supports_rename = true;
 else version (Posix)          enum bool file_supports_rename = true;
-else version (HasFileBackend) enum bool file_supports_rename = FileBackends[0].supports_rename;
 else                          enum bool file_supports_rename = false;
 
 version(Windows)
@@ -163,11 +114,7 @@ struct File
     else version (Posix)
         int fd = -1;
     else version (FreeStanding)
-    {
         int fd = -1;
-        version (HasFileBackend)
-            ubyte backend = ubyte.max;
-    }
     else
         static assert(0, "File: not implemented for this platform");
 }
@@ -198,16 +145,7 @@ struct Directory
     else version (Posix)
         DIR* dir;
     else version (FreeStanding)
-    {
         int fd = -1;
-        version (HasFileBackend)
-        {
-            ubyte backend = ubyte.max;
-            char[256] name_buffer = void;
-            static if (has_flat_backend)
-                private FlatDirectory flat_directory;
-        }
-    }
     else
         static assert(0, "Directory: not implemented for this platform");
 }
@@ -224,13 +162,6 @@ bool file_exists(const(char)[] path)
         stat_t st;
         return stat(path.tstringz, &st) == 0 && S_ISREG(st.st_mode);
     }
-    else version (HasFileBackend)
-    {
-        static foreach (B; FileBackends)
-            if (B.exists(path))
-                return true;
-        return false;
-    }
     else
         return false;
 }
@@ -246,15 +177,6 @@ Result delete_file(const(char)[] path)
     {
         if (unlink(path.tstringz) == -1)
             return errno_result();
-    }
-    else version (HasFileBackend)
-    {
-        static foreach (B; FileBackends)
-        {
-            if (B.exists(path))
-                return B.remove(path) ? Result.success : InternalResult.failed;
-        }
-        return InternalResult.failed;
     }
     else
         return InternalResult.unsupported; // no filesystem on this platform
@@ -273,15 +195,6 @@ Result rename_file(const(char)[] oldPath, const(char)[] newPath)
     {
         if (int result = rename(oldPath.tstringz, newPath.tstringz) != 0)
            return posix_result(result);
-    }
-    else version (HasFileBackend)
-    {
-        static foreach (B; FileBackends)
-        {
-            if (B.exists(oldPath))
-                return B.rename(oldPath, newPath) ? Result.success : InternalResult.failed;
-        }
-        return InternalResult.failed;
     }
     else
         return InternalResult.unsupported; // no filesystem on this platform
@@ -439,22 +352,6 @@ Result get_file_attributes(const(char)[] path, out FileAttributes outAttributes)
         outAttributes.accessTime = from_unix_time_ns(st.st_atim.tv_sec * 1_000_000_000UL + st.st_atim.tv_nsec);
         outAttributes.writeTime = from_unix_time_ns(st.st_mtim.tv_sec * 1_000_000_000UL + st.st_mtim.tv_nsec);
     }
-    else version (HasFileBackend)
-    {
-        static foreach (B; FileBackends)
-        {
-            if (B.exists(path))
-            {
-                ulong size;
-                if (!B.stat(path, size))
-                    return InternalResult.failed;
-                outAttributes.attributes = FileAttributeFlag.None;
-                outAttributes.size = size;
-                return Result.success;
-            }
-        }
-        return InternalResult.failed;
-    }
     else
         return InternalResult.unsupported; // no filesystem on this platform
 
@@ -498,14 +395,6 @@ Result get_attributes(ref const File file, out FileAttributes outAttributes)
     {
         // TODO
         assert(false);
-    }
-    else version (HasFileBackend)
-    {
-        if (file.fd < 0)
-            return InternalResult.invalid_parameter;
-        outAttributes.attributes = FileAttributeFlag.None;
-        outAttributes.size = file.get_size();
-        return Result.success;
     }
     else
         return InternalResult.unsupported; // no filesystem on this platform
@@ -572,16 +461,6 @@ Result create_directory(const(char)[] path)
             return Result.success;
         r = errno_result();
     }
-    else version (HasFileBackend)
-    {
-        // create in the backend new files land in (the first); a flat
-        // namespace has no directories, the name simply works as a prefix
-        alias B = FileBackends[0];
-        static if (is(typeof(B.mkdir)))
-            return B.mkdir(path) ? Result.success : InternalResult.failed;
-        else
-            return Result.success;
-    }
     else
     {
         return InternalResult.unsupported; // no filesystem on this platform
@@ -604,15 +483,6 @@ Result remove_directory(const(char)[] path)
     {
         if (urt.internal.sys.posix.rmdir(tconcat(path, "\0").ptr) != 0)
             return errno_result();
-    }
-    else version (HasFileBackend)
-    {
-        static foreach (B; FileBackends)
-        {
-            if (B.exists(path))
-                return B.remove(path) ? Result.success : InternalResult.failed;
-        }
-        return InternalResult.failed;
     }
     else
         return InternalResult.unsupported; // no filesystem on this platform
@@ -641,8 +511,6 @@ Result sync_directory(const(char)[] path)
         urt.internal.sys.posix.close(fd);
         return r;
     }
-    else version (HasFileBackend)
-        return Result.success; // backend operations commit atomically, entries included
     else
         return InternalResult.unsupported; // no filesystem on this platform
 }
@@ -667,62 +535,10 @@ Result open(ref Directory dir, const(char)[] path)
         if (dir.dir is null)
             return errno_result();
     }
-    else version (HasFileBackend)
-    {
-        static foreach (i, B; FileBackends)
-        {
-            if (dir.fd < 0)
-            {
-                static if (B.flat)
-                {
-                    dir.fd = dir.flat_directory.open!B(path);
-                    if (dir.fd >= 0)
-                        dir.backend = i;
-                }
-                else
-                {
-                    int fd = B.dir_open(path);
-                    if (fd >= 0)
-                    {
-                        dir.fd = fd;
-                        dir.backend = i;
-                    }
-                }
-            }
-        }
-        if (dir.fd < 0)
-        {
-            static foreach (B; FileBackends)
-            {
-                if (B.available())
-                    return InternalResult.failed;
-            }
-            return InternalResult.unsupported;
-        }
-    }
     else
         return InternalResult.unsupported; // no filesystem on this platform
 
     return Result.success;
-}
-
-// A flat backend can scan a directory prefix before its first file exists.
-Result open_for_create(ref Directory dir, const(char)[] path)
-{
-    version (Windows)             enum flat = false;
-    else version (Posix)          enum flat = false;
-    else version (HasFileBackend) enum flat = FileBackends[0].flat;
-    else                          enum flat = false;
-    static if (flat)
-    {
-        dir.fd = dir.flat_directory.open!(FileBackends[0], true)(path);
-        if (dir.fd < 0)
-            return InternalResult.failed;
-        dir.backend = 0;
-        return Result.success;
-    }
-    else
-        return dir.open(path);
 }
 
 // Returns false at the end of the directory, so a failure to open and an
@@ -808,44 +624,6 @@ bool read(ref Directory dir, out DirEntry entry)
             return true;
         }
     }
-    else version (HasFileBackend)
-    {
-        if (dir.fd < 0)
-            return false;
-        static foreach (i, B; FileBackends)
-        {
-            if (dir.backend == i)
-            {
-                static if (B.flat)
-                {
-                    bool is_dir;
-                    if (!dir.flat_directory.read!B(dir.fd, dir.name_buffer[], entry.name, entry.size, is_dir))
-                        return false;
-                    if (is_dir)
-                        entry.attributes |= FileAttributeFlag.Directory;
-                    return true;
-                }
-                else
-                for (;;)
-                {
-                    bool is_dir;
-                    ulong size;
-                    ptrdiff_t len = B.dir_read(dir.fd, dir.name_buffer[], size, is_dir);
-                    if (len <= 0)
-                        return false;
-                    const(char)[] name = dir.name_buffer[0 .. len];
-                    if (name == "." || name == "..")
-                        continue;
-                    entry.name = name;
-                    entry.size = size;
-                    if (is_dir)
-                        entry.attributes |= FileAttributeFlag.Directory;
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
     else
         return false;
 }
@@ -867,23 +645,6 @@ void close(ref Directory dir)
         closedir(dir.dir);
         dir.dir = null;
     }
-    else version (HasFileBackend)
-    {
-        if (dir.fd < 0)
-            return;
-        static foreach (i, B; FileBackends)
-        {
-            if (dir.backend == i)
-            {
-                static if (B.flat)
-                    B.scan_close(dir.fd);
-                else
-                    B.dir_close(dir.fd);
-            }
-        }
-        dir.fd = -1;
-        dir.backend = ubyte.max;
-    }
 }
 
 bool is_open(ref const Directory dir)
@@ -892,8 +653,6 @@ bool is_open(ref const Directory dir)
         return dir.handle != INVALID_HANDLE_VALUE;
     else version (Posix)
         return dir.dir !is null;
-    else version (HasFileBackend)
-        return dir.fd >= 0;
     else
         return false;
 }
@@ -1028,45 +787,6 @@ Result open(ref File file, const(char)[] path, FileOpenMode mode, FileOpenFlags 
         if (mode == FileOpenMode.WriteAppend || mode == FileOpenMode.ReadWriteAppend)
             lseek(file.fd, 0, SEEK_END);
     }
-    else version (HasFileBackend)
-    {
-        const bool write = mode != FileOpenMode.ReadExisting;
-        const bool truncate = mode == FileOpenMode.WriteTruncate || mode == FileOpenMode.ReadWriteTruncate;
-        const bool create = mode != FileOpenMode.ReadExisting && mode != FileOpenMode.ReadWriteExisting;
-
-        // Prefer the backend already holding it, so writes land on the copy
-        // that reads will find.
-        static foreach (i, B; FileBackends)
-        {
-            if (file.fd < 0 && B.exists(path))
-            {
-                int fd = B.open(path, write, truncate);
-                if (fd >= 0)
-                {
-                    file.fd = fd;
-                    file.backend = i;
-                }
-            }
-        }
-        if (file.fd < 0 && create)
-        {
-            int fd = FileBackends[0].open(path, true, truncate);
-            if (fd >= 0)
-            {
-                file.fd = fd;
-                file.backend = 0;
-            }
-        }
-        if (file.fd < 0)
-        {
-            static foreach (B; FileBackends)
-            {
-                if (B.available())
-                    return InternalResult.failed;
-            }
-            return InternalResult.unsupported;
-        }
-    }
     else
         return InternalResult.unsupported; // no filesystem on this platform
 
@@ -1079,8 +799,6 @@ bool is_open(ref const File file)
         return file.handle != INVALID_HANDLE_VALUE;
     else version (Posix)
         return file.fd != -1;
-    else version (HasFileBackend)
-        return file.fd >= 0;
     else
         return false;
 }
@@ -1101,18 +819,6 @@ void close(ref File file)
         urt.internal.sys.posix.close(file.fd);
         file.fd = -1;
     }
-    else version (HasFileBackend)
-    {
-        if (file.fd < 0)
-            return;
-        static foreach (i, B; FileBackends)
-        {
-            if (file.backend == i)
-                B.close(file.fd);
-        }
-        file.fd = -1;
-        file.backend = ubyte.max;
-    }
 }
 
 ulong get_size(ref const File file)
@@ -1130,17 +836,6 @@ ulong get_size(ref const File file)
         if (fstat(file.fd, &fs))
             return 0;
         return fs.st_size;
-    }
-    else version (HasFileBackend)
-    {
-        if (file.fd < 0)
-            return 0;
-        static foreach (i, B; FileBackends)
-        {
-            if (file.backend == i)
-                return B.size(file.fd);
-        }
-        return 0;
     }
     else
         return 0;
@@ -1191,16 +886,6 @@ Result set_size(ref File file, ulong size)
         if (ftruncate(file.fd, size))
             return errno_result();
     }
-    else version (HasFileBackend)
-    {
-        if (file.fd < 0)
-            return InternalResult.invalid_parameter;
-        static foreach (i, B; FileBackends)
-        {
-            if (file.backend == i && !B.set_size(file.fd, size))
-                return InternalResult.failed;
-        }
-    }
     else
         return InternalResult.unsupported; // no filesystem on this platform
     return Result.success;
@@ -1218,21 +903,6 @@ ulong get_pos(ref const File file)
     }
     else version (Posix)
         return lseek(file.fd, 0, SEEK_CUR);
-    else version (HasFileBackend)
-    {
-        if (file.fd >= 0)
-        {
-            static foreach (i, B; FileBackends)
-            {
-                if (file.backend == i)
-                {
-                    long pos = B.seek(file.fd, 0, seek_cur);
-                    return pos < 0 ? 0 : cast(ulong)pos;
-                }
-            }
-        }
-        return 0;
-    }
     else
         return 0;
 }
@@ -1251,16 +921,6 @@ Result set_pos(ref File file, ulong offset)
         off_t rc = lseek(file.fd, offset, SEEK_SET);
         if (rc < 0)
             return errno_result();
-    }
-    else version (HasFileBackend)
-    {
-        if (file.fd < 0)
-            return InternalResult.invalid_parameter;
-        static foreach (i, B; FileBackends)
-        {
-            if (file.backend == i && B.seek(file.fd, cast(long)offset, seek_set) < 0)
-                return InternalResult.failed;
-        }
     }
     else
         return InternalResult.unsupported; // no filesystem on this platform
@@ -1287,21 +947,6 @@ Result read(ref File file, void[] buffer, out size_t bytesRead)
         if (n < 0)
             return errno_result();
         bytesRead = n;
-    }
-    else version (HasFileBackend)
-    {
-        if (file.fd < 0)
-            return InternalResult.invalid_parameter;
-        static foreach (i, B; FileBackends)
-        {
-            if (file.backend == i)
-            {
-                ptrdiff_t n = B.read(file.fd, buffer);
-                if (n < 0)
-                    return InternalResult.failed;
-                bytesRead = n;
-            }
-        }
     }
     else
         return InternalResult.unsupported; // no filesystem on this platform
@@ -1335,26 +980,6 @@ Result read_at(ref File file, void[] buffer, ulong offset, out size_t bytesRead)
             return errno_result();
         bytesRead = n;
     }
-    else version (HasFileBackend)
-    {
-        if (file.fd < 0)
-            return InternalResult.invalid_parameter;
-        static foreach (i, B; FileBackends)
-        {
-            if (file.backend == i)
-            {
-                // no pread; emulate it and put the position back
-                long restore = B.seek(file.fd, 0, seek_cur);
-                if (restore < 0 || B.seek(file.fd, cast(long)offset, seek_set) < 0)
-                    return InternalResult.failed;
-                ptrdiff_t n = B.read(file.fd, buffer);
-                B.seek(file.fd, restore, seek_set);
-                if (n < 0)
-                    return InternalResult.failed;
-                bytesRead = n;
-            }
-        }
-    }
     else
         return InternalResult.unsupported; // no filesystem on this platform
     return Result.success;
@@ -1375,21 +1000,6 @@ Result write(ref File file, const(void)[] data, out size_t bytesWritten)
         if (n < 0)
             return errno_result();
         bytesWritten = n;
-    }
-    else version (HasFileBackend)
-    {
-        if (file.fd < 0)
-            return InternalResult.invalid_parameter;
-        static foreach (i, B; FileBackends)
-        {
-            if (file.backend == i)
-            {
-                ptrdiff_t n = B.write(file.fd, data);
-                if (n < 0)
-                    return InternalResult.failed;
-                bytesWritten = n;
-            }
-        }
     }
     else
         return InternalResult.unsupported; // no filesystem on this platform
@@ -1419,26 +1029,6 @@ Result write_at(ref File file, const(void)[] data, ulong offset, out size_t byte
             return errno_result();
         bytesWritten = n;
     }
-    else version (HasFileBackend)
-    {
-        if (file.fd < 0)
-            return InternalResult.invalid_parameter;
-        static foreach (i, B; FileBackends)
-        {
-            if (file.backend == i)
-            {
-                // no pwrite; emulate it and put the position back
-                long restore = B.seek(file.fd, 0, seek_cur);
-                if (restore < 0 || B.seek(file.fd, cast(long)offset, seek_set) < 0)
-                    return InternalResult.failed;
-                ptrdiff_t n = B.write(file.fd, data);
-                B.seek(file.fd, restore, seek_set);
-                if (n < 0)
-                    return InternalResult.failed;
-                bytesWritten = n;
-            }
-        }
-    }
     else
         return InternalResult.unsupported; // no filesystem on this platform
     return Result.success;
@@ -1455,16 +1045,6 @@ Result flush(ref File file)
     {
         if (fsync(file.fd))
             return errno_result();
-    }
-    else version (HasFileBackend)
-    {
-        if (file.fd < 0)
-            return InternalResult.invalid_parameter;
-        static foreach (i, B; FileBackends)
-        {
-            if (file.backend == i && !B.sync(file.fd))
-                return InternalResult.failed;
-        }
     }
     else
         return InternalResult.unsupported; // no filesystem on this platform

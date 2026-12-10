@@ -29,6 +29,7 @@ ipq6010_runtime_entry:
     msr cptr_el2, x0
 2:
     isb
+    bl qualcomm_fault_init
     bl irq_init
     bl qualcomm_timer_init
     cbz w0, 3f

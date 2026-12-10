@@ -1,5 +1,7 @@
 module urt.driver.ipq6010.reset;
 
+public import urt.driver.qualcomm.watchdog : chip_reset_cause, reports_watchdog_cause;
+
 nothrow @nogc:
 
 noreturn chip_reset()

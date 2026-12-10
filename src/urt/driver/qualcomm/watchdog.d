@@ -26,7 +26,14 @@ void wdt_latch_reset()
     _watchdog_reset = (volatileLoad(cast(uint*)(base + status)) & 1) != 0;
 }
 
-bool reset_by_watchdog() => _watchdog_reset;
+enum bool reports_watchdog_cause = true;
+
+auto chip_reset_cause()
+{
+    import urt.driver.reset : ResetCause;
+
+    return _watchdog_reset ? ResetCause.watchdog : ResetCause.unknown;
+}
 
 private:
 

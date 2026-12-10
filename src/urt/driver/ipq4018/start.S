@@ -213,7 +213,7 @@ fault:
     cpsid aif
     cps #0x13
     ldr sp, =_fault_stack_top
-    b ipq4018_fault
+    b qualcomm_fault
 
     .ltorg
     .section .note.GNU-stack, "", %progbits

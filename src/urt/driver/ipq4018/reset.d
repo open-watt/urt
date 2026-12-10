@@ -2,17 +2,9 @@ module urt.driver.ipq4018.reset;
 
 import core.volatile : volatileStore;
 
+public import urt.driver.qualcomm.watchdog : chip_reset_cause, reports_watchdog_cause;
+
 nothrow @nogc:
-
-enum bool reports_watchdog_cause = true;
-
-auto chip_reset_cause()
-{
-    import urt.driver.qualcomm.watchdog : reset_by_watchdog;
-    import urt.driver.reset : ResetCause;
-
-    return reset_by_watchdog() ? ResetCause.watchdog : ResetCause.unknown;
-}
 
 noreturn chip_reset()
 {

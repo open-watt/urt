@@ -28,8 +28,6 @@ extern(C) void sys_init()
 {
     import urt.driver.mt7621.reset : latch_reset_cause;
     latch_reset_cause();
-    import urt.driver.mt7621.heap : dma_window_init;
-    dma_window_init();
     cpu_hz = cpu_rate();
     import urt.driver.mt7621.watchdog : wdt_stop;
     wdt_stop();
@@ -51,7 +49,7 @@ extern(C) void sys_init()
 // "MT7621 ver:1 eco:3", read from the chip's own name and revision registers, as Linux reports it.
 string chip_id()
 {
-    __gshared char[24] buf;
+    __gshared char[32] buf;
     __gshared size_t len;
     if (!len)
     {
@@ -72,6 +70,11 @@ string chip_id()
         foreach (c; " eco:")
             buf[len++] = c;
         buf[len++] = cast(char)('0' + (rev & 0xF));
+        uint config;
+        asm nothrow @nogc { "mfc0 %0, $16, 0" : "=r"(config); }
+        foreach (c; " K0:")
+            buf[len++] = c;
+        buf[len++] = cast(char)('0' + (config & 7));
     }
     return cast(string)buf[0 .. len];
 }

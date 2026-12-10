@@ -36,7 +36,7 @@ ipq6010_runtime_entry:
     .section .text.ipq6010_map_runtime, "ax"
     .global ipq6010_map_runtime
 
-    /* Image and DMA RAM use Normal NC. */
+    /* MAIR indices: 0 Device, 1 Normal non-cacheable, 2 Normal write-back. */
 ipq6010_map_runtime:
     mrs x9, CurrentEL
     adrp x0, _translation_tables
@@ -64,6 +64,8 @@ ipq6010_map_runtime:
     str w15, [x17, :lo12:ipq6010_dma_bias]
     lsr x10, x3, #21
     lsr x11, x4, #21
+    ldr x8, =__firmware_start
+    lsr x18, x8, #21
     add x7, x1, #8192
     mov x5, #0
 4:
@@ -83,12 +85,33 @@ block_target:
     cmp x16, x11
     b.hi outside_block
     b.eq split_block
-    orr x6, x6, #4
+    orr x6, x6, #8
+    b normal_block
+normal_block:
     orr x6, x6, #0x300
     b 5f
 outside_block:
     cmp x5, #512
-    csel x6, xzr, x6, hs
+    b.lo 5f
+    lsl x13, x5, #21
+    ldr x17, =__low_ram_start
+    cmp x13, x17
+    b.lo excluded_block
+    cmp x5, x18
+    b.eq split_block
+    cmp x13, x8
+    b.lo ram_block
+    ldr x17, =__firmware_end
+    cmp x13, x17
+    b.lo excluded_block
+ram_block:
+    ldr x17, =__heap_end
+    cmp x13, x17
+    b.hs excluded_block
+    orr x6, x6, #8
+    b normal_block
+excluded_block:
+    mov x6, xzr
 5:
     str x6, [x1, x5, lsl #3]
     add x5, x5, #1
@@ -108,7 +131,7 @@ page_loop:
     b.lo outside_page
     cmp x13, x4
     b.hi outside_page
-    orr x14, x14, #4
+    orr x14, x14, #8
     orr x14, x14, #0x300
     b store_page
 outside_page:
@@ -116,8 +139,18 @@ outside_page:
     add x13, x13, x12, lsl #12
     orr x14, x13, #0x400
     orr x14, x14, #3
-    tst x13, #0x40000000
-    csel x14, xzr, x14, ne
+    // Only the actual runtime is aliased into the low device window.
+    // Adjacent physical DDR pages belong to the cached ordinary heap.
+    tbz x13, #30, store_page
+    cmp x5, x18
+    b.ne ordinary_page
+    cmp x13, x8
+    b.lo ordinary_page
+    mov x14, xzr
+    b store_page
+ordinary_page:
+    orr x14, x14, #8
+    orr x14, x14, #0x300
 store_page:
     str x14, [x7, x12, lsl #3]
     add x12, x12, #1
@@ -141,11 +174,13 @@ tables_ready:
 10:
     dsb sy
     mov x1, #0x4400
+    movk x1, #0xff, lsl #16
     cmp x9, #4
     b.ne 6f
     msr mair_el1, x1
-    /* 39-bit TTBR0, 4 KiB granules, TTBR1 walks disabled. */
-    ldr x2, =0x80990019
+    /* TTBR0 tables live in inner-shareable write-back DDR. Use the same
+       attributes for the walker (SH0=3, ORGN0=IRGN0=1) at either EL. */
+    ldr x2, =0x80993519
     msr tcr_el1, x2
     msr ttbr0_el1, x0
     isb
@@ -155,11 +190,12 @@ tables_ready:
     mrs x0, sctlr_el1
     bic x0, x0, #0x80000
     orr x0, x0, #1
+    orr x0, x0, #4
     msr sctlr_el1, x0
     b 7f
 6:
     msr mair_el2, x1
-    ldr x2, =0x80800019
+    ldr x2, =0x80803519
     msr tcr_el2, x2
     msr ttbr0_el2, x0
     isb
@@ -169,9 +205,62 @@ tables_ready:
     mrs x0, sctlr_el2
     bic x0, x0, #0x80000
     orr x0, x0, #1
+    orr x0, x0, #4
     msr sctlr_el2, x0
 7:
     isb
+    ret
+
+    /* The ordinary heap supplies whole aligned 2 MiB blocks. Runtime
+       aliases, firmware and snapshot boundary blocks cannot be allocated. */
+    .section .text.dma_set_cacheable, "ax"
+    .global dma_set_cacheable
+dma_set_cacheable:
+    add x1, x0, x1
+    dsb sy
+    cbnz w2, 2f
+    mrs x4, ctr_el0
+    ubfx x4, x4, #16, #4
+    mov x5, #4
+    lsl x4, x5, x4
+    mov x3, x0
+1:
+    dc civac, x3
+    add x3, x3, x4
+    cmp x3, x1
+    b.lo 1b
+    dsb sy
+2:
+    adrp x4, _translation_tables
+    add x4, x4, #4096
+    mrs x5, CurrentEL
+3:
+    lsr x3, x0, #21
+    add x3, x4, x3, lsl #3
+    ldr x6, [x3]
+    bic x6, x6, #12
+    cmp w2, #0
+    cinc x7, xzr, ne
+    add x6, x6, #4
+    add x6, x6, x7, lsl #2
+    str xzr, [x3]
+    dsb sy
+    lsr x7, x0, #12
+    cmp x5, #4
+    b.ne 4f
+    tlbi vaae1, x7
+    b 5f
+4:
+    tlbi vae2, x7
+5:
+    dsb sy
+    isb
+    str x6, [x3]
+    dsb sy
+    isb
+    add x0, x0, #0x200000
+    cmp x0, x1
+    b.lo 3b
     ret
 
     .section .bss.ipq6010_dma_bias, "aw", %nobits

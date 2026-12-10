@@ -16,7 +16,10 @@ void set_rx_ready(EthReadyCallback callback)
 
 bool start_dma(const ref GenericTimer timer)
 {
-    if (!timer.frequency || !enable_clocks(timer))
+    import urt.mem.alloc : alloc_zeroed, MemFlags;
+    if (!dma)
+        dma = cast(DmaArena*)alloc_zeroed(DmaArena.sizeof, DmaArena.alignof, MemFlags.dma).ptr;
+    if (!dma || !timer.frequency || !enable_clocks(timer))
         return false;
 
     // RouterBOOT supplies PPE and bus settings. Preserve its routing but
@@ -172,7 +175,7 @@ struct DmaArena
     align(64) ubyte[buffer_size] tx_buffer;
 }
 
-align(64) __gshared DmaArena dma;
+__gshared DmaArena* dma;
 __gshared uint rx_slot;
 __gshared bool rx_posted, tx_in_flight;
 __gshared ulong tx_started;

@@ -11,7 +11,7 @@ else version (BL808_M0)
 version (SlicedWorker):
 
 import urt.async : PreemptibleWorker, PreemptibleWorkerPort;
-import urt.driver.timer : mtime_read, oneshot_set, timer_cancel, TimerRequest;
+import urt.driver.timer : mtime_read, oneshot_set, timer_cancel, TimerCallback, TimerRequest;
 import urt.fibre : Fibre;
 import urt.time : Duration, usecs;
 
@@ -19,14 +19,12 @@ nothrow @nogc:
 
 package(urt.driver):
 
-alias SliceExpire = void function() nothrow @nogc;
-
 __gshared PreemptibleWorker* active_worker;
 __gshared Fibre* active_fibre;
 __gshared uint active_slice;
 
 // expire runs in the timer IRQ that ends a slice.
-PreemptibleWorkerPort slice_port(SliceExpire expire)
+PreemptibleWorkerPort slice_port(TimerCallback expire)
 {
     slice_expire = expire;
     return PreemptibleWorkerPort(&slice_resume, &slice_disarm, null);
@@ -56,7 +54,7 @@ bool slice_preempt(bool parkable)
 
 private:
 __gshared TimerRequest slice_timer;
-__gshared SliceExpire slice_expire;
+__gshared TimerCallback slice_expire;
 
 void slice_resume(void*, ref PreemptibleWorker worker, ref Fibre fibre, Duration quantum, uint slice)
 {

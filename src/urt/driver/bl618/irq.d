@@ -264,7 +264,7 @@ unittest
 
         __gshared uint magic;
         __gshared size_t irq_sp;
-        static void probe()
+        static void probe(void*)
         {
             uint local;
             irq_sp = cast(size_t)&local;

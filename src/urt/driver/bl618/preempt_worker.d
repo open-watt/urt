@@ -19,7 +19,7 @@ private:
 // The fibre's saved context at the stack base, and the trampoline, unpark, yield and co_swap frames below the park.
 enum size_t park_reserve = 512;
 
-void expire()
+void expire(void*)
 {
     clic_irq_tail = &e907_worker_park;
 }
@@ -130,13 +130,13 @@ unittest
                 ++load_off_irq_stack;
         }
 
-        static void load() nothrow @nogc
+        static void load(void*) nothrow @nogc
         {
             ++load_ticks;
             check_irq_stack();
         }
 
-        static void peer() nothrow @nogc
+        static void peer(void*) nothrow @nogc
         {
             check_irq_stack();
             volatileStore(&peer_fired, ubyte(1));

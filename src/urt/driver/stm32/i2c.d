@@ -10,7 +10,7 @@ import urt.driver.i2c : I2cAddressMode, I2cBus, I2cBusConfig, I2cCallbackContext
 import urt.driver.irq : irq_critical, irq_handler_set, irq_line_disable, irq_line_enable;
 import urt.driver.stm32 : clock_enable, pclk1_hz, rcc_apb1enr, rcc_base, reg_clear, reg_read, reg_write;
 import urt.driver.stm32.gpio : gpio_input_read, gpio_output_init, gpio_output_set, gpio_release, gpio_set_function, gpio_set_pull;
-import urt.driver.timer : TimerCallback, TimerRequest, oneshot_set, timer_cancel;
+import urt.driver.timer : TimerRequest, oneshot_set, timer_cancel;
 import urt.result : Result, InternalResult;
 import urt.time : getTime, usecs;
 
@@ -74,7 +74,7 @@ Result i2c_hw_submit(ref I2cBus bus, ref I2cOperation operation, ref const I2cTr
     j.flags = (j.flags & Flag.pullups) | (j.write.length ? 0 : Flag.reading);
 
     auto guard = irq_critical();
-    if (!oneshot_set(_timeouts[port], (getTime() + transfer.timeout).ticks, expirers[port]))
+    if (!oneshot_set(_timeouts[port], (getTime() + transfer.timeout).ticks, &expire, &j))
         return InternalResult.failed;
     j.operation = &operation;
     immutable bool reading = (j.flags & Flag.reading) != 0;
@@ -199,7 +199,6 @@ struct Job
 
 __gshared Job[num_i2c] _jobs;
 __gshared TimerRequest[num_i2c] _timeouts;
-immutable TimerCallback[num_i2c] expirers = [&expire!0, &expire!1, &expire!2, &expire!3];
 
 version (STM32H7)
     enum long filter_max_ps = 260_000;
@@ -328,8 +327,9 @@ I2cOperation* detach(uint port)
     return operation;
 }
 
-void expire(uint port)()
+void expire(void* context)
 {
+    immutable uint port = cast(uint)(cast(Job*)context - _jobs.ptr);
     I2cOperation* operation;
     bool write_acked;
     {

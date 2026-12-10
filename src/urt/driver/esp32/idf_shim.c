@@ -882,6 +882,39 @@ static uint16_t IRAM_ATTR adc1_read_isr(unsigned channel)
 
 #endif
 
+// -- Worker tasks: each runs a blocking IDF call per request from its queue, and a zeroed request stops it --
+
+typedef struct {
+    TaskHandle_t task;
+    SemaphoreHandle_t done;
+    StaticSemaphore_t done_storage;
+} urt_worker_t;
+
+static bool urt_worker_start(urt_worker_t *worker, TaskFunction_t run, const char *name, uint32_t stack, void *context)
+{
+    if (!worker->done)
+        worker->done = xSemaphoreCreateBinaryStatic(&worker->done_storage);
+    if (!worker->done)
+        return false;
+    xSemaphoreTake(worker->done, 0);
+    return xTaskCreate(run, name, stack, context, tskIDLE_PRIORITY + 2, &worker->task) == pdPASS;
+}
+
+static void urt_worker_stop(urt_worker_t *worker, QueueHandle_t queue, const void *stop_request)
+{
+    configASSERT(xTaskGetCurrentTaskHandle() != worker->task);
+    xQueueSend(queue, stop_request, portMAX_DELAY);
+    xSemaphoreTake(worker->done, portMAX_DELAY);
+    worker->task = NULL;
+}
+
+static void urt_worker_exit(urt_worker_t *worker)
+{
+    xSemaphoreGive(worker->done);
+    vTaskDelete(NULL);
+}
+
+
 // -- I2C master wrappers --
 
 #include "driver/i2c_master.h"
@@ -916,9 +949,7 @@ typedef struct {
     uint32_t frequency;
     uint8_t address_mode;
     QueueHandle_t queue;
-    TaskHandle_t worker;
-    SemaphoreHandle_t worker_done;
-    StaticSemaphore_t worker_done_storage;
+    urt_worker_t worker;
     atomic_bool initialized;
 } urt_i2c_context_t;
 
@@ -982,8 +1013,7 @@ static void urt_i2c_worker(void *argument)
         request.callback(request.callback_context, urt_i2c_result(result));
     }
 
-    xSemaphoreGive(context->worker_done);
-    vTaskDelete(NULL);
+    urt_worker_exit(&context->worker);
 }
 
 uint32_t urt_i2c_count(void)
@@ -1015,13 +1045,7 @@ void *urt_i2c_open(unsigned port, int sda_gpio, int scl_gpio, bool internal_pull
     if (!context->queue)
         goto fail;
 
-    if (!context->worker_done)
-        context->worker_done = xSemaphoreCreateBinaryStatic(&context->worker_done_storage);
-    if (!context->worker_done)
-        goto fail;
-    xSemaphoreTake(context->worker_done, 0);
-
-    if (xTaskCreate(urt_i2c_worker, "urt-i2c", I2C_WORKER_STACK, context, tskIDLE_PRIORITY + 2, &context->worker) != pdPASS)
+    if (!urt_worker_start(&context->worker, urt_i2c_worker, "urt-i2c", I2C_WORKER_STACK, context))
         goto fail;
     return context;
 
@@ -1044,11 +1068,8 @@ void urt_i2c_close(void *context_ptr)
     if (!context || !atomic_exchange_explicit(&context->initialized, false, memory_order_acq_rel))
         return;
 
-    configASSERT(xTaskGetCurrentTaskHandle() != context->worker);
     urt_i2c_request_t request = {0};
-    xQueueSend(context->queue, &request, portMAX_DELAY);
-    xSemaphoreTake(context->worker_done, portMAX_DELAY);
-    context->worker = NULL;
+    urt_worker_stop(&context->worker, context->queue, &request);
 
     if (context->device) {
         i2c_master_bus_rm_device(context->device);
@@ -1299,6 +1320,240 @@ int urt_spi_resume(void *context_ptr)
     esp_rom_gpio_connect_out_signal(context->mosi_gpio, spi_periph_signal[context->host].spid_out, false, false);
     return 0;
 }
+
+
+// -- ISR-armable one-shot timers --
+
+void *urt_isr_oneshot_create(esp_timer_cb_t callback, void *context)
+{
+    const esp_timer_create_args_t args = {
+        .callback = callback,
+        .arg = context,
+        .dispatch_method = ESP_TIMER_TASK,
+        .name = "urt-isr-oneshot",
+    };
+    esp_timer_handle_t timer;
+    return esp_timer_create(&args, &timer) == ESP_OK ? timer : NULL;
+}
+
+// An arm on the other core either completes before the delete takes the handle or finds none.
+static portMUX_TYPE isr_oneshot_lock = portMUX_INITIALIZER_UNLOCKED;
+
+void IRAM_ATTR urt_isr_oneshot_arm(void **slot, uint64_t usecs)
+{
+    portENTER_CRITICAL_SAFE(&isr_oneshot_lock);
+    esp_timer_handle_t timer = *slot;
+    if (timer)
+    {
+        esp_timer_stop(timer);
+        esp_timer_start_once(timer, usecs);
+    }
+    portEXIT_CRITICAL_SAFE(&isr_oneshot_lock);
+}
+
+void urt_isr_oneshot_delete(void **slot)
+{
+    portENTER_CRITICAL(&isr_oneshot_lock);
+    esp_timer_handle_t timer = *slot;
+    *slot = NULL;
+    portEXIT_CRITICAL(&isr_oneshot_lock);
+    if (!timer)
+        return;
+    esp_timer_stop_blocking(timer, portMAX_DELAY);
+    esp_timer_delete(timer);
+}
+
+// -- SD/MMC host wrappers --
+
+// IDF's host layer only; the card protocol runs in D. esp_driver_sdmmc is optional, and without it there are no hosts.
+typedef bool (*urt_sdmmc_callback_t)(void *context, int result, const uint32_t response[4]);
+
+#if SOC_SDMMC_HOST_SUPPORTED && __has_include("driver/sdmmc_host.h")
+#include "driver/sdmmc_host.h"
+
+#define SDMMC_WORKER_STACK 4096
+
+typedef struct {
+    sdmmc_command_t command;
+    urt_sdmmc_callback_t callback;
+    void *callback_context;
+} urt_sdmmc_request_t;
+
+typedef struct {
+    QueueHandle_t queue;
+    urt_worker_t worker;
+    int slot;
+    atomic_bool initialized;
+} urt_sdmmc_context_t;
+
+static urt_sdmmc_context_t sdmmc_contexts[SOC_SDMMC_NUM_SLOTS];
+
+static int urt_sdmmc_result(esp_err_t result)
+{
+    if (result == ESP_OK)
+        return 0;
+    if (result == ESP_ERR_TIMEOUT)
+        return 1;
+    if (result == ESP_ERR_INVALID_CRC)
+        return 2;
+    return 3;
+}
+
+static uint32_t urt_sdmmc_khz(uint32_t frequency)
+{
+    return frequency < 1000 ? 1 : frequency / 1000;
+}
+
+static void urt_sdmmc_worker(void *argument)
+{
+    urt_sdmmc_context_t *context = argument;
+    urt_sdmmc_request_t request;
+
+    while (xQueueReceive(context->queue, &request, portMAX_DELAY) == pdTRUE) {
+        if (!request.callback)
+            break;
+        esp_err_t result = sdmmc_host_do_transaction(context->slot, &request.command);
+        if (result == ESP_OK)
+            result = request.command.error;
+        request.callback(request.callback_context, urt_sdmmc_result(result), request.command.response);
+    }
+
+    urt_worker_exit(&context->worker);
+}
+
+uint32_t urt_sdmmc_count(void)
+{
+    return SOC_SDMMC_NUM_SLOTS;
+}
+
+void *urt_sdmmc_open(unsigned slot, uint8_t width, uint32_t frequency, const int *pins)
+{
+    if (slot >= SOC_SDMMC_NUM_SLOTS)
+        return NULL;
+
+    urt_sdmmc_context_t *context = &sdmmc_contexts[slot];
+    if (atomic_exchange_explicit(&context->initialized, true, memory_order_acq_rel))
+        return NULL;
+    context->slot = slot;
+
+    // All-zero pins select the dedicated IO_MUX pads, which only the ESP32's slots and the P4's slot 0 have.
+    sdmmc_slot_config_t config = {
+        .cd = SDMMC_SLOT_NO_CD,
+        .wp = SDMMC_SLOT_NO_WP,
+        .width = width,
+    };
+    if (pins[0] >= 0) {
+        config.clk = pins[0];
+        config.cmd = pins[1];
+        config.d0 = pins[2];
+        config.d1 = pins[3];
+        config.d2 = pins[4];
+        config.d3 = pins[5];
+        config.d4 = pins[6];
+        config.d5 = pins[7];
+        config.d6 = pins[8];
+        config.d7 = pins[9];
+    }
+
+    bool slot_initialized = false;
+    if (sdmmc_host_init() != ESP_OK || sdmmc_host_init_slot(slot, &config) != ESP_OK)
+        goto fail;
+    slot_initialized = true;
+    if (sdmmc_host_set_bus_width(slot, 1) != ESP_OK || sdmmc_host_set_card_clk(slot, urt_sdmmc_khz(frequency)) != ESP_OK)
+        goto fail;
+
+    context->queue = xQueueCreate(1, sizeof(urt_sdmmc_request_t));
+    if (!context->queue)
+        goto fail;
+
+    if (!urt_worker_start(&context->worker, urt_sdmmc_worker, "urt-sdmmc", SDMMC_WORKER_STACK, context))
+        goto fail;
+    return context;
+
+fail:
+    if (context->queue) {
+        vQueueDelete(context->queue);
+        context->queue = NULL;
+    }
+    if (slot_initialized)
+        sdmmc_host_deinit_slot(slot);
+    atomic_store_explicit(&context->initialized, false, memory_order_release);
+    return NULL;
+}
+
+void urt_sdmmc_close(void *context_ptr)
+{
+    urt_sdmmc_context_t *context = context_ptr;
+    if (!context || !atomic_exchange_explicit(&context->initialized, false, memory_order_acq_rel))
+        return;
+
+    urt_sdmmc_request_t request = {0};
+    urt_worker_stop(&context->worker, context->queue, &request);
+    vQueueDelete(context->queue);
+    context->queue = NULL;
+    sdmmc_host_deinit_slot(context->slot);
+}
+
+int urt_sdmmc_set_clock(void *context_ptr, uint32_t frequency)
+{
+    urt_sdmmc_context_t *context = context_ptr;
+    return sdmmc_host_set_card_clk(context->slot, urt_sdmmc_khz(frequency)) == ESP_OK ? 0 : -1;
+}
+
+int urt_sdmmc_set_bus_width(void *context_ptr, uint8_t width)
+{
+    urt_sdmmc_context_t *context = context_ptr;
+    return sdmmc_host_set_bus_width(context->slot, width) == ESP_OK ? 0 : -1;
+}
+
+int urt_sdmmc_submit(void *context_ptr, uint8_t index, uint32_t argument, uint8_t response, const void *data, size_t length, bool read,
+                     size_t alignment, uint16_t block_size, uint32_t timeout_ms, urt_sdmmc_callback_t callback, void *callback_context)
+{
+    static const int response_flags[] = {
+        SCF_RSP_R0, SCF_RSP_R1, SCF_RSP_R1B | SCF_WAIT_BUSY, SCF_RSP_R2, SCF_RSP_R3, SCF_RSP_R6, SCF_RSP_R7,
+    };
+    urt_sdmmc_context_t *context = context_ptr;
+    if (!context || !atomic_load_explicit(&context->initialized, memory_order_acquire) || !callback ||
+        response >= sizeof(response_flags) / sizeof(response_flags[0]))
+        return -1;
+
+    // IDF waits timeout_ms / portTICK_PERIOD_MS ticks, so a shorter timeout would expire at once.
+    urt_sdmmc_request_t request = {
+        .command = {
+            .opcode = index,
+            .arg = argument,
+            .flags = response_flags[response],
+            .timeout_ms = timeout_ms < portTICK_PERIOD_MS ? portTICK_PERIOD_MS : timeout_ms,
+        },
+        .callback = callback,
+        .callback_context = callback_context,
+    };
+    if (length) {
+        request.command.data = (void *)data;
+        request.command.datalen = length;
+        request.command.buflen = (length + alignment - 1) & ~(alignment - 1);
+        request.command.blklen = block_size;
+        request.command.flags |= SCF_CMD_ADTC | (read ? SCF_CMD_READ : 0);
+    }
+    return xQueueSend(context->queue, &request, 0) == pdTRUE ? 0 : -1;
+}
+
+#else
+
+uint32_t urt_sdmmc_count(void) { return 0; }
+void *urt_sdmmc_open(unsigned slot, uint8_t width, uint32_t frequency, const int *pins) { (void)slot; (void)width; (void)frequency; (void)pins; return NULL; }
+void urt_sdmmc_close(void *context) { (void)context; }
+int urt_sdmmc_set_clock(void *context, uint32_t frequency) { (void)context; (void)frequency; return -1; }
+int urt_sdmmc_set_bus_width(void *context, uint8_t width) { (void)context; (void)width; return -1; }
+int urt_sdmmc_submit(void *context, uint8_t index, uint32_t argument, uint8_t response, const void *data, size_t length, bool read,
+                     size_t alignment, uint16_t block_size, uint32_t timeout_ms, urt_sdmmc_callback_t callback, void *callback_context)
+{
+    (void)context; (void)index; (void)argument; (void)response; (void)data; (void)length; (void)read;
+    (void)alignment; (void)block_size; (void)timeout_ms; (void)callback; (void)callback_context;
+    return -1;
+}
+
+#endif
 
 
 // -- UART driver --

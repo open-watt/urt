@@ -85,7 +85,7 @@ void set_duty(ref Channel c, uint duty)
         drive(c, duty != 0);
 }
 
-@isr_safe @critical void tick()
+@isr_safe @critical void tick(void*)
 {
     foreach (ref c; _channels)
     {

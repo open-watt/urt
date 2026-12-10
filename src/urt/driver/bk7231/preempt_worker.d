@@ -33,7 +33,7 @@ void disarm(void* context)
     volatileStore(&arm_worker_irq_target, 0u);
 }
 
-void expire()
+void expire(void*)
 {
     // IRQ exit confirms the interrupted SVC stack belongs to this worker.
     volatileStore(&arm_worker_irq_target, cast(uint)&arm_worker_irq_tail);

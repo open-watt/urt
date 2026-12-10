@@ -138,7 +138,7 @@ ulong mtime_read()
     return (cast(ulong)hi << 32) | lo;
 }
 
-alias TimerCallback = void function() @nogc nothrow;
+alias Timer2Callback = void function() @nogc nothrow;
 
 // Timer1 is relative and repeats until disabled. The shared dispatcher
 // checks the absolute deadline after each interval, including long waits.
@@ -157,10 +157,10 @@ void timer_compare_arm(ulong deadline)
     reg_write(TIMER0_2_CTL, ctl | TIMER1_EN);
 }
 
-private __gshared TimerCallback timer2_callback;
+private __gshared Timer2Callback timer2_callback;
 
 // Timer2 serves a driver's own deadlines: cb runs from interrupt context every period while set; null stops it.
-void timer2_set_periodic(ulong period_ticks, TimerCallback cb)
+void timer2_set_periodic(ulong period_ticks, Timer2Callback cb)
 {
     auto guard = irq_critical();
     timer2_callback = cb;

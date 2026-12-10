@@ -51,12 +51,15 @@ import urt.atomic;
 import urt.attribute : critical;
 import urt.result : Result, InternalResult;
 
+version (IPQ4018) version = QualcommQup;
+else version (IPQ6010) version = QualcommQup;
+
 version (Espressif)
     public import urt.driver.esp32.spi;
 else version (MT7621)
     public import urt.driver.mt7621.spi;
-else version (IPQ6010)
-    public import urt.driver.ipq6010.spi;
+else version (QualcommQup)
+    public import urt.driver.qualcomm.spi;
 else
 {
     enum uint num_spi = 0;

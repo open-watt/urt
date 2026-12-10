@@ -1,5 +1,5 @@
-// The BLSP1 QUP core, shared by its SPI and I2C modes: clocks, the state machine and the FIFOs. Linux ipq6018.dtsi, gcc-ipq6018.c, spi-qup.c.
-module urt.driver.ipq6010.qup;
+// The BLSP1 QUP core, shared by its SPI and I2C modes: clocks, the state machine and the FIFOs. See Linux's IPQ clock drivers and spi-qup.c.
+module urt.driver.qualcomm.qup;
 
 import urt.time : get_time, usecs;
 
@@ -10,6 +10,7 @@ nothrow @nogc:
 enum uint qup_config = 0x0000;
 enum uint qup_state = 0x0004;
 enum uint qup_io_m_modes = 0x0008;
+enum uint qup_sw_reset = 0x000C;
 enum uint qup_operational = 0x0018;
 enum uint qup_error_flags = 0x001C;
 enum uint qup_operational_mask = 0x0028;
@@ -28,7 +29,10 @@ enum uint op_in_service = 1 << 9, op_out_service = 1 << 8, op_in_fifo_not_empty 
 // GPLL0/16 for 50 MHz or more, else the fastest XO division at or under the request; slower needs the RCG's M/N counter.
 uint qup_clock_on(uint apps_cbcr, uint apps_rcgr, uint frequency)
 {
-    immutable fast = frequency >= gpll0_hz / 16;
+    version (IPQ4018)
+        enum fast = false;
+    else
+        immutable fast = frequency >= gpll0_hz / 16;
     immutable source_hz = fast ? gpll0_hz : xo_hz;
     immutable divider = fast ? rcg_divider_max : (2 * xo_hz + frequency - 1) / frequency - 1;
     if (divider > rcg_divider_max)
@@ -103,7 +107,16 @@ private:
 
 private:
 
-enum uint xo_hz = 24_000_000;
+version (IPQ4018)
+{
+    enum uint xo_hz = 48_000_000;
+    enum uint branch_ena_vote = 0x06000;
+}
+else
+{
+    enum uint xo_hz = 24_000_000;
+    enum uint branch_ena_vote = 0x0b004;
+}
 enum uint gpll0_hz = 800_000_000;
 enum uint rcg_src_xo = 0, rcg_src_gpll0 = 1;
 // CFG is `source << 8 | divider`, with the divider in half steps less one.
@@ -111,7 +124,6 @@ enum uint rcg_divider_max = 31;
 
 enum size_t gcc_base = 0x0180_0000;
 enum uint blsp1_ahb_halt = 0x01008;
-enum uint branch_ena_vote = 0x0b004;
 enum uint rcg_cfg = 4;
 enum uint rcg_update = 1 << 0;
 enum uint clock_enable = 1 << 0, clock_off = 1u << 31, blsp1_ahb_vote = 1 << 10;

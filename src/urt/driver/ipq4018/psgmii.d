@@ -5,18 +5,21 @@ import urt.driver.qualcomm.timer : GenericTimer;
 
 nothrow @nogc:
 
-// advance() returns a timer delay in milliseconds, or zero once both PLLs
-// have locked and the external PHYs can carry traffic.
+// advance() returns a delay in milliseconds, or zero once both PLLs have locked and the external PHYs can
+// carry traffic. A delay of calibration_restart means a step timed out and the sequence starts over.
+enum uint calibration_restart = 1000;
+
 struct Calibration
 {
     nothrow @nogc:
 
     uint advance(const ref GenericTimer timer, uint phy)
     {
-        enum uint clock = 0x0181_2010, reset = 0x0181_2008;
+        enum uint clock = 0x0181_2010, reset = 0x0181_2008, tcsr_ess_interface = 0x0195_3000;
         final switch (step)
         {
         case Step.start:
+            write(tcsr_ess_interface, 0); // All five PHYs use PSGMII.
             write(clock, read(clock) | 1);
             deadline = timer.read() + timer.ticks_at(100_000_000);
             step = Step.clock;
@@ -135,7 +138,7 @@ private:
         if (timer.read() < limit)
             return delay;
         this = Calibration.init;
-        return 1000;
+        return calibration_restart;
     }
 }
 

@@ -6,8 +6,10 @@ version (Espressif)
     public import urt.driver.esp32.ethernet;
 else version (MT7621)
     public import urt.driver.mt7621.ethernet;
-else version (Qualcomm)
+else version (IPQ4018)
     public import urt.driver.qualcomm.ethernet;
+else version (IPQ6010)
+    public import urt.driver.ipq6010.ethernet;
 else
 {
     enum uint num_ethernet = 0;
@@ -267,6 +269,20 @@ Result eth_set_link_mode(ref EthPort p, bool autonegotiate, EthSpeed speed, bool
             return InternalResult.unsupported;
         return eth_hw_set_link_mode(p.mac, p.port, autonegotiate, speed, full_duplex) ? Result.success : InternalResult.failed;
     }
+}
+
+// The complete forwarding state of a MAC's front ports, one group id per port. Group 0 is
+// standalone: the port forwards only to and from the CPU. Ports sharing a nonzero group also
+// forward to each other in hardware, with learning; their broadcast, multicast and unknown
+// unicast still reach the CPU attributed to the source port.
+Result eth_set_port_groups(ubyte mac, scope const(ubyte)[] groups)
+{
+    if (mac >= num_ethernet || groups.length != eth_ports(mac))
+        return InternalResult.invalid_parameter;
+    static if (__traits(compiles, eth_hw_set_port_groups(mac, groups)))
+        return eth_hw_set_port_groups(mac, groups) ? Result.success : InternalResult.failed;
+    else
+        return InternalResult.unsupported;
 }
 
 // Deliver queued frames and link events of every port on the MAC in caller context; returns true

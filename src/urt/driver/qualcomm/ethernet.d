@@ -1,12 +1,10 @@
 module urt.driver.qualcomm.ethernet;
 
+version (IPQ4018):
+
 import urt.driver.qualcomm.timer : GenericTimer;
 import urt.driver.ethernet : EthernetConfig, EthLinkInfo, EthLinkEvent, EthSpeed, EthRxCallback, EthLinkCallback, EthReadyCallback, EthRxInfo, eth_max_frame;
-
-version (IPQ4018)
-    import urt.driver.ipq4018.datapath : start_dma, poll_rx, transmit, tx_stalled, set_rx_ready;
-else version (IPQ6010)
-    import urt.driver.ipq6010.datapath : start_dma, poll_rx, transmit, tx_stalled, set_rx_ready;
+import urt.driver.ipq4018.datapath : start_dma, poll_rx, transmit, tx_stalled, set_rx_ready;
 
 nothrow @nogc:
 

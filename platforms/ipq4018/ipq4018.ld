@@ -48,13 +48,16 @@ SECTIONS
         . = ALIGN(4);
         _bss_end = .;
     } :ram
-    .persist (NOLOAD) : ALIGN(8) {
+    /* RouterBOOT leaves the page below the runtime alone across a reset or a watchdog bite. */
+    .persist (runtime_base - 4K) (NOLOAD) : {
         _persist_start = .;
         *(.persist .persist.*)
         _persist_end = .;
-    } :ram
+    } :NONE
+    __reset_record = runtime_base - 16;
+    ASSERT(_persist_end <= __reset_record, "IPQ4018 @persist overflows the page below the runtime")
 
-    __l1 = ALIGN(_persist_end, 16K);
+    __l1 = ALIGN(_bss_end, 16K);
     __heap_start = __l1 + 16K;
     _irq_stack_top = ORIGIN(RAM) + LENGTH(RAM);
     _fault_stack_top = _irq_stack_top - 8K;
@@ -62,7 +65,7 @@ SECTIONS
     _stack_low = _stack_top - 64K;
     __heap_end = _stack_low;
     __low_ram_start = 0x80000000;
-    __low_ram_end = ORIGIN(RAM);
+    __low_ram_end = _persist_start;
     ASSERT(__heap_end > __heap_start, "IPQ4018 image exceeds the runtime RAM window")
     __ddr_end = 0x80000000 + ddr_size;
     ASSERT(_irq_stack_top <= __ddr_end, "IPQ4018 runtime RAM window exceeds DDR")

@@ -4,6 +4,13 @@ ipq6010_runtime_entry:
     adrp x0, _stack_top
     add x0, x0, :lo12:_stack_top
     mov sp, x0
+    adrp x1, _stack_low
+    add x1, x1, :lo12:_stack_low
+    ldr x2, =0xa5a5a5a5a5a5a5a5
+11:
+    stp x2, x2, [x1], #16
+    cmp x1, x0
+    b.lo 11b
     mrs x9, CurrentEL
     bl ipq6010_map_runtime
 
@@ -22,6 +29,7 @@ ipq6010_runtime_entry:
     msr cptr_el2, x0
 2:
     isb
+    bl qualcomm_fault_init
     bl irq_init
     bl qualcomm_timer_init
     cbz w0, 3f
@@ -62,6 +70,8 @@ ipq6010_map_runtime:
 8:
     adrp x17, ipq6010_dma_bias
     str w15, [x17, :lo12:ipq6010_dma_bias]
+    /* The page below the image holds @persist and the reset record. */
+    sub x3, x3, #4096
     lsr x10, x3, #21
     lsr x11, x4, #21
     ldr x8, =__firmware_start

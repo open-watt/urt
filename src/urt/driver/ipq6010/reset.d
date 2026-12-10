@@ -1,5 +1,7 @@
 module urt.driver.ipq6010.reset;
 
+public import urt.driver.qualcomm.watchdog : chip_reset_cause, reports_watchdog_cause;
+
 nothrow @nogc:
 
 noreturn chip_reset()
@@ -12,6 +14,13 @@ noreturn chip_reset()
     }
     for (;;)
         wait_event();
+}
+
+void persist_writeback(const(void)* p, size_t n)
+{
+    for (size_t a = cast(size_t)p & ~size_t(63); a < cast(size_t)p + n; a += 64)
+        asm nothrow @nogc { "dc cvac, %0" : : "r"(a) : "memory"; }
+    asm nothrow @nogc { "dsb sy" ::: "memory"; }
 }
 
 private void wait_event()

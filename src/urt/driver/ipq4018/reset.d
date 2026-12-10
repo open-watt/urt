@@ -2,17 +2,9 @@ module urt.driver.ipq4018.reset;
 
 import core.volatile : volatileStore;
 
+public import urt.driver.qualcomm.watchdog : chip_reset_cause, reports_watchdog_cause;
+
 nothrow @nogc:
-
-enum bool reports_watchdog_cause = true;
-
-auto chip_reset_cause()
-{
-    import urt.driver.qualcomm.watchdog : reset_by_watchdog;
-    import urt.driver.reset : ResetCause;
-
-    return reset_by_watchdog() ? ResetCause.watchdog : ResetCause.unknown;
-}
 
 noreturn chip_reset()
 {
@@ -24,6 +16,13 @@ noreturn chip_reset()
     asm nothrow @nogc { "dsb sy" ::: "memory"; }
     for (;;)
         wait_for_reset();
+}
+
+void persist_writeback(const(void)* p, size_t n)
+{
+    for (size_t a = cast(size_t)p & ~size_t(31); a < cast(size_t)p + n; a += 32)
+        asm nothrow @nogc { "mcr p15, 0, %0, c7, c10, 1" : : "r"(a) : "memory"; }
+    asm nothrow @nogc { "dsb sy" ::: "memory"; }
 }
 
 private void wait_for_reset()

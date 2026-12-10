@@ -110,13 +110,20 @@ vectors:
     .balign 128
     .endm
     .rept 4
-    vector halt
+    vector fault_entry
     .endr
-    vector halt
+    vector fault_entry
     vector irq_entry
     .rept 10
-    vector halt
+    vector fault_entry
     .endr
+
+fault_entry:
+    msr daifset, #0xf
+    adrp x0, fault_stack_top
+    add x0, x0, :lo12:fault_stack_top
+    mov sp, x0
+    b qualcomm_fault
 
     .type irq_entry, %function
     .global ipq6010_boot_irq_entry
@@ -194,5 +201,10 @@ irq_entry:
     /* RouterBOOT copies file bytes only. Keep the stack inside that range. */
     .space 2048
 stack_top:
+
+    .section .bss.ipq6010_fault_stack, "aw", %nobits
+    .balign 16
+    .space 1024
+fault_stack_top:
 
     .section .note.GNU-stack,"",%progbits

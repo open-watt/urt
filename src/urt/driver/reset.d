@@ -87,6 +87,7 @@ void reset_record_begin()
             r.set(ResetMark.updated, [0, 0]);
         volatileStore(&r.build, build);
         volatileStore(&r.layout, layout);
+        writeback_persist();
     }
 }
 
@@ -150,7 +151,14 @@ enum bool has_system_reset = __traits(compiles, backend.chip_reset());
 enum bool has_download_mode = __traits(compiles, backend.bootloader_reset());
 
 static if (has_system_reset)
-    alias system_reset = backend.chip_reset;
+{
+    noreturn system_reset()
+    {
+        static if (has_reset_record)
+            writeback_persist();
+        backend.chip_reset();
+    }
+}
 else
 {
     noreturn system_reset()
@@ -159,6 +167,12 @@ else
         {}
     }
 }
+
+// Retained RAM behind a write-back cache keeps only what was cleaned to DRAM before the reset.
+static if (__traits(compiles, backend.persist_writeback(null, 0)))
+    alias persist_writeback = backend.persist_writeback;
+else
+    void persist_writeback(const(void)*, size_t) {}
 
 static if (has_download_mode)
     alias system_reset_to_bootloader = backend.bootloader_reset;
@@ -205,6 +219,7 @@ void reset_record_scratch(ubyte[2] value)
         RecordWord w = RecordWord(r);
         w.scratch = value;
         w.store(r);
+        persist_writeback(r, ResetRecord.sizeof);
     }
 }
 
@@ -281,7 +296,7 @@ static if (has_reset_record)
             w.mark = m;
             w.check = cast(ubyte)~m;
             w.store(&this);
-            store_magic();
+            commit();
         }
 
         void set(ResetMark m, ubyte[2] scratch)
@@ -291,13 +306,14 @@ static if (has_reset_record)
             w.check = cast(ubyte)~m;
             w.scratch = scratch;
             w.store(&this);
-            store_magic();
+            commit();
         }
 
-        private void store_magic()
+        private void commit()
         {
             import core.volatile : volatileStore;
             volatileStore(&magic, magic_value);
+            persist_writeback(&this, ResetRecord.sizeof);
         }
     }
 
@@ -373,6 +389,13 @@ static if (has_reset_record)
         ubyte[] p = floating_persist();
         size_t[2] bounds = [cast(size_t)p.ptr, p.length];
         return fnv1a(cast(const(ubyte)[])bounds[]);
+    }
+
+    void writeback_persist()
+    {
+        ubyte[] p = floating_persist();
+        persist_writeback(p.ptr, p.length);
+        persist_writeback(record(), ResetRecord.sizeof);
     }
 
     void zero_floating_persist(const(ResetRecord)* keep)

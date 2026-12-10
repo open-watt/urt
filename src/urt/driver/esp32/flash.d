@@ -2,7 +2,7 @@ module urt.driver.esp32.flash;
 
 version (Espressif):
 
-import urt.driver.flash : FlashPartition, FlashUse;
+import urt.driver.flash : FlashAttributes, FlashPartition, FlashUse;
 
 nothrow @nogc:
 
@@ -35,6 +35,10 @@ bool partition(size_t index, out FlashPartition partition)
     partition.erase_size = e.erase_size;
     partition.program_size = 1;
     partition.name = e.label[0 .. 16];
+    if (e.encrypted)
+        partition.attributes |= FlashAttributes.encrypted;
+    if (e.readonly)
+        partition.attributes |= FlashAttributes.read_only;
     partition.use = e.type == 0 ? FlashUse.application : e.type == 2 ? FlashUse.bootloader : e.type == 1 && e.subtype >= 0x81 && e.subtype <= 0x83 ? FlashUse.filesystem : FlashUse.other;
     return true;
 }

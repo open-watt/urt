@@ -13,6 +13,13 @@ enum FlashUse : ubyte
     filesystem,
 }
 
+enum FlashAttributes : ubyte
+{
+    none = 0,
+    encrypted = 1,
+    read_only = 2,
+}
+
 struct FlashPartition
 {
 nothrow @nogc:
@@ -22,6 +29,7 @@ nothrow @nogc:
     char[16] label = 0;
     ushort program_size;
     FlashUse use;
+    FlashAttributes attributes;
 
     const(char)[] name() const
     {

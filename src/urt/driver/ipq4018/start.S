@@ -53,6 +53,7 @@ svc_entry:
     ldr r2, =0xa5a5a5a5
     bl fill_range
 
+    bl ipq4018_map_runtime
     bl ipq4018_init
     ldr r4, =__init_array_start
     ldr r5, =__init_array_end
@@ -116,6 +117,72 @@ cache_done:
     dsb sy
     isb
     bx lr
+
+    .global ipq4018_enable_translation
+ipq4018_enable_translation:
+    dsb sy
+    mov r1, #0
+    mcr p15, 0, r1, c2, c0, 2  /* short descriptors, TTBR0 only */
+    mcr p15, 0, r0, c2, c0, 0
+    mcr p15, 0, r1, c8, c7, 0
+    mov r1, #1
+    mcr p15, 0, r1, c3, c0, 0  /* domain zero client */
+    mrc p15, 0, r0, c1, c0, 1
+    orr r0, r0, #0x40         /* Cortex-A7 SMP, cacheable shareable RAM */
+    mcr p15, 0, r0, c1, c0, 1
+    dsb sy
+    isb
+    mrc p15, 0, r0, c1, c0, 0
+    bic r0, r0, #0x30000000   /* TEX remap and access flag disabled */
+    orr r0, r0, #5            /* M and C */
+    mcr p15, 0, r0, c1, c0, 0
+    isb
+    bx lr
+
+    /* r0 and r1 cover exclusively owned, whole sections. No code, stack
+       or live translation table lies inside the changing mapping. */
+    .global dma_set_cacheable
+    .type dma_set_cacheable, %function
+dma_set_cacheable:
+    push {r4-r7, lr}
+    add r1, r0, r1
+    dsb sy
+    cmp r2, #0
+    bne 2f
+    mov r3, r0
+    mrc p15, 0, r4, c0, c0, 1  /* CTR.DminLine */
+    ubfx r4, r4, #16, #4
+    mov r5, #4
+    lsl r4, r5, r4
+1:
+    mcr p15, 0, r3, c7, c14, 1
+    add r3, r3, r4
+    cmp r3, r1
+    blo 1b
+    dsb sy
+2:
+    ldr r4, =__l1
+    mov r5, #0
+3:
+    add r6, r4, r0, lsr #18
+    ldr r7, [r6]
+    bic r7, r7, #12
+    cmp r2, #0
+    orrne r7, r7, #12
+    str r5, [r6]
+    mcr p15, 0, r6, c7, c10, 1 /* walker may bypass the data cache */
+    dsb sy
+    mcr p15, 0, r0, c8, c7, 1
+    dsb sy
+    isb
+    str r7, [r6]
+    mcr p15, 0, r6, c7, c10, 1
+    dsb sy
+    isb
+    add r0, r0, #0x100000
+    cmp r0, r1
+    blo 3b
+    pop {r4-r7, pc}
 
     .global __aeabi_read_tp
     .type __aeabi_read_tp, %function

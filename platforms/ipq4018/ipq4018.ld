@@ -54,12 +54,15 @@ SECTIONS
         _persist_end = .;
     } :ram
 
-    __heap_start = ALIGN(_persist_end, 16);
+    __l1 = ALIGN(_persist_end, 16K);
+    __heap_start = __l1 + 16K;
     _irq_stack_top = ORIGIN(RAM) + LENGTH(RAM);
     _fault_stack_top = _irq_stack_top - 8K;
     _stack_top = _fault_stack_top - 4K;
     _stack_low = _stack_top - 64K;
     __heap_end = _stack_low;
+    __low_ram_start = 0x80000000;
+    __low_ram_end = ORIGIN(RAM);
     ASSERT(__heap_end > __heap_start, "IPQ4018 image exceeds the runtime RAM window")
     __ddr_end = 0x80000000 + ddr_size;
     ASSERT(_irq_stack_top <= __ddr_end, "IPQ4018 runtime RAM window exceeds DDR")

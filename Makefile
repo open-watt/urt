@@ -39,7 +39,7 @@ ifeq ($(CONFIG),unittest)
     DFLAGS := $(DFLAGS) -L--defsym=__ram_size=64M
   else ifeq ($(PLATFORM),ipq4018)
     BAREMETAL_LD := platforms/ipq4018/ipq4018.ld
-    DFLAGS := $(DFLAGS) -L--defsym=runtime_base=0x80208000 -L--defsym=runtime_ram_size=16M -L--defsym=ddr_size=128M
+    DFLAGS := $(DFLAGS) -L--defsym=runtime_base=0x80208000 -L--defsym=runtime_ram_size=0x6df8000 -L--defsym=ddr_size=128M
   endif
   ifdef BAREMETAL_LD
     DFLAGS := $(DFLAGS) -L-T$(BAREMETAL_LD) -main

@@ -19,12 +19,8 @@ import urt.hash : fnv1a64;
 ulong chip_unique_id()
 {
     ubyte[6] mac = void;
-    if (!read_mac(mac))
-    {
-        reload_efuse_r0();
-        if (!read_mac(mac))
-            return 0;
-    }
+    if (!chip_mac_address(mac))
+        return 0;
 
     // The two BL808 cores run separate instances off the one MAC, and discovery drops any announce bearing our
     // own id. Only the low bit separates them, so the pair still reads as one chip in the last hex digits.
@@ -36,6 +32,15 @@ ulong chip_unique_id()
         id = core_tag + 1;
 
     return id ^ core_tag;
+}
+
+bool chip_mac_address(ref ubyte[6] mac)
+{
+    if (read_mac(mac))
+        return true;
+
+    reload_efuse_r0();
+    return read_mac(mac);
 }
 
 

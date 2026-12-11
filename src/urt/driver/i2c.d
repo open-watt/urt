@@ -16,6 +16,10 @@ else version (STM32F7)
     public import urt.driver.stm32.i2c;
 else version (STM32H7)
     public import urt.driver.stm32.i2c;
+else version (BL618)
+    public import urt.driver.bl_common.i2c;
+else version (BL808_M0)
+    public import urt.driver.bl_common.i2c;
 else
 {
     enum uint num_i2c = 0;

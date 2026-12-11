@@ -9,6 +9,8 @@ else version (Beken)
     public import urt.driver.bk7231.wifi;
 else version (BL808_M0)
     public import urt.driver.bl808_m0.wifi;
+else version (BL618WifiAdapter)
+    public import urt.driver.bl618.wifi;
 else
     enum uint num_wifi = 0;
 

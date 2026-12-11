@@ -125,7 +125,7 @@ private enum uint TX_FIFO_THRESHOLD = FIFO_DEPTH / 2;
 bool uart_hw_open(uint port, ref const UartConfig cfg, UartRxCallback rx_cb, UartTxCallback tx_cb)
 {
     immutable id = port - first_uart;
-    immutable uint period = bit_period(cfg.baud_rate);
+    immutable uint period = active_bit_period(cfg.baud_rate);
     if (!period || !_ports.acquire(id, cfg))
         return false;
 
@@ -153,7 +153,7 @@ bool uart_hw_open(uint port, ref const UartConfig cfg, UartRxCallback rx_cb, Uar
 bool uart_hw_reconfigure(uint port, ref const UartConfig cfg)
 {
     immutable id = port - first_uart;
-    immutable uint period = bit_period(cfg.baud_rate);
+    immutable uint period = active_bit_period(cfg.baud_rate);
     if (!period)
         return false;
     immutable base = uart_base[id];
@@ -326,7 +326,16 @@ version (McuUarts)
     // which runs whatever MCU_PBCLK is doing.
     void uart0_early_init(uint tx_pin, uint rx_pin, uint baud)
     {
+        enum uint UART_CLK_EN = 1 << 4;
+        enum uint UART_CLK_DIV = 7;
+        version (BL618)
+        {
+            reg_write(GLB_BASE, GLB_CGEN1, reg_read(GLB_BASE, GLB_CGEN1) | (1u << 16));
+            reg_write(GLB_BASE, GLB_UART_CFG0, reg_read(GLB_BASE, GLB_UART_CFG0) & ~(UART_CLK_EN | UART_CLK_DIV));
+        }
         reg_write(HBN_GLB, 0, (reg_read(HBN_GLB, 0) & ~HBN_UART_CLK_SEL) | HBN_UART_CLK_SEL2);
+        version (BL618)
+            reg_write(GLB_BASE, GLB_UART_CFG0, reg_read(GLB_BASE, GLB_UART_CFG0) | UART_CLK_EN);
         pin_uart(tx_pin, false);
         pin_uart(rx_pin, true);
         route_signal(pin_to_slot(tx_pin), UART0_TXD);
@@ -341,7 +350,7 @@ void uart_console_init(uint baud)
     reg_write(base, UTX_CONFIG, reg_read(base, UTX_CONFIG) & ~CR_UTX_EN);
     reg_write(base, URX_CONFIG, reg_read(base, URX_CONFIG) & ~CR_URX_EN);
     reg_write(base, INT_MASK, INT_MASK_ALL);
-    immutable uint period = bit_period(baud);
+    immutable uint period = active_bit_period(baud);
     reg_write(base, BIT_PRD, (period - 1) << 16 | (period - 1));
     reg_write(base, UTX_CONFIG, CR_UTX_FRM_EN | (uint(7) << CR_UTX_BIT_CNT_D_SHIFT) | (uint(1) << CR_UTX_BIT_CNT_P_SHIFT));
     reg_write(base, URX_CONFIG, uint(7) << CR_URX_BIT_CNT_D_SHIFT);
@@ -404,10 +413,19 @@ void uart0_hex(size_t val)
 private:
 
 // UART clocks per bit, rounded; BIT_PRD holds it less one in 16 bits for each direction.
-uint bit_period(uint baud) pure
+uint active_bit_period(uint baud)
 {
-    immutable ulong p = (ulong(uart_clock_hz) + baud / 2) / baud;
-    return p >= 1 && p <= 0x1_0000 && uart_rate_close(baud, uart_clock_hz, p) ? cast(uint)p : 0;
+    version (BL618)
+        if ((reg_read(HBN_GLB, 0) & 1) == 0)
+            return bit_period(baud, 32_000_000);
+
+    return bit_period(baud);
+}
+
+uint bit_period(uint baud, uint clock_hz = uart_clock_hz) pure
+{
+    immutable ulong p = (ulong(clock_hz) + baud / 2) / baud;
+    return p >= 1 && p <= 0x1_0000 && uart_rate_close(baud, clock_hz, p) ? cast(uint)p : 0;
 }
 
 uint reg_read(uint base, uint offset)
@@ -422,6 +440,8 @@ version (McuUarts)
 {
     enum uint GLB_BASE      = 0x2000_0000;
     enum uint GLB_GPIO_CFG0 = 0x8C4;
+    enum uint GLB_CGEN1     = 0x584;
+    enum uint GLB_UART_CFG0 = 0x150;
     enum uint GLB_UART_CFG1 = 0x154;
     enum uint HBN_GLB       = 0x2000_F030;
 
@@ -445,7 +465,13 @@ version (McuUarts)
 
     // start.d swaps the UART signal groups of GPIO12-23 and GPIO36-45
     uint pin_to_slot(uint pin)
-        => (pin >= 12 && pin <= 23) || (pin >= 36 && pin <= 45) ? (pin + 6) % 12 : pin % 12;
+    {
+        version (BL808_M0)
+            if ((pin >= 12 && pin <= 23) || (pin >= 36 && pin <= 45))
+                return (pin + 6) % 12;
+
+        return pin % 12;
+    }
 
     // The vendor drops the output enable before reconfiguring the pad.
     void pin_uart(uint pin, bool input)

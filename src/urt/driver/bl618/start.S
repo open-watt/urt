@@ -154,6 +154,15 @@ _start:
     bltu    a0, a2, .Lbss_zero
 .Lbss_done:
 
+    la      a0, __wifi_bss_start
+    la      a2, __wifi_bss_end
+    bgeu    a0, a2, .Lwifi_bss_done
+.Lwifi_bss_zero:
+    sw      zero, 0(a0)
+    addi    a0, a0, 4
+    bltu    a0, a2, .Lwifi_bss_zero
+.Lwifi_bss_done:
+
     /* -- 4. Caches ------------------------------------------------- */
 
     /* TODO: D-cache and branch prediction OFF -- we set only IE (bit 0).
@@ -205,8 +214,8 @@ _start:
  * regs[] layout expected by bl_common.exception._crash_handler, then dump
  * and spin. mtvec is redirected to a no-op so a double-fault here doesn't
  * recurse. */
-    .section .text, "ax"
-    .align  2
+    .section .text.early_trap, "ax"
+    .align  6
     .global _trap_exception
     .type   _trap_exception, @function
 _trap_exception:

@@ -4,10 +4,13 @@ module urt.driver.bl_common.pwm;
 
 import core.volatile : volatileLoad, volatileStore;
 
+import urt.driver.bl_common.clock : peripheral_xclk_hz;
 import urt.driver.bl_common.gpio : gpio_release, gpio_set_function, num_gpio;
 import urt.driver.gpio : GpioLine;
 import urt.driver.pwm : PwmConfig;
 import urt.result : InternalResult, Result;
+
+version (BL618) import urt.driver.bl_common.clock : bl618_xclk_hz;
 
 nothrow @nogc:
 
@@ -26,7 +29,7 @@ bool pwm_hw_shares(uint a, uint b)
 Result pwm_hw_open(uint port, ref const PwmConfig config)
 {
     ushort div;
-    if (!pwm_hw_reaches(port, config.output) || config.period > 0xFFFF || !clock_divider(pwm_clock_hz(), config.frequency, config.period, div))
+    if (!pwm_hw_reaches(port, config.output) || config.period > 0xFFFF || !clock_divider(peripheral_xclk_hz(), config.frequency, config.period, div))
         return InternalResult.invalid_parameter;
 
     version (BL618)
@@ -188,29 +191,6 @@ bool clock_divider(uint source_hz, uint frequency, uint period, out ushort div) 
     return true;
 }
 
-uint pwm_clock_hz()
-{
-    version (BL618)
-        return bl618_xclk_hz(read(0x2000_F030), read(0x2000_F10C));
-    else
-    {
-        import urt.driver.bl808.clock : xclk_hz;
-        return xclk_hz;
-    }
-}
-
-version (BL618)
-uint bl618_xclk_hz(uint hbn_glb, uint hbn_rsv3) pure
-{
-    if (!(hbn_glb & 1))
-        return 32_000_000;
-    // Match the SDK's 40 MHz fallback when ROM has not marked the crystal type valid.
-    if ((hbn_rsv3 & 0xF0) != 0x80)
-        return 40_000_000;
-    static immutable uint[7] crystals = [0, 24_000_000, 32_000_000, 38_400_000, 40_000_000, 26_000_000, 32_000_000];
-    immutable type = hbn_rsv3 & 0xF;
-    return type < crystals.length ? crystals[type] : 0;
-}
 
 unittest
 {

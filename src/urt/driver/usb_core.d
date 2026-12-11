@@ -1,4 +1,5 @@
-// Enumeration and standard requests, for controllers that leave them to software (not xHCI, OS stacks, fixed-function).
+// Enumeration, standard requests and transfer queues, for controllers that leave them to software (not xHCI or OS
+// stacks). A fixed-function controller uses the sessions and queues alone.
 module urt.driver.usb_core;
 
 import urt.driver.usb;
@@ -370,6 +371,20 @@ nothrow @nogc:
         if (was_configured)
             callback(context, UsbEvent.configured, info);
         callback(context, UsbEvent.reset, info);
+    }
+
+    // Also for a controller that takes SET_CONFIGURATION in silicon and reports it.
+    void on_configured(ubyte value)
+    {
+        _configuration = value;
+        close_endpoints(_eps, -1, UsbTransfer.Status.cancelled);
+        if (value)
+            open_endpoints(_eps, configuration_tree(value), -1, 0);
+        UsbEventInfo info;
+        info.peer = host_peer();
+        info.role = UsbRole.device;
+        info.configuration = value;
+        callback(context, UsbEvent.configured, info);
     }
 
     // data is lent for the call.
@@ -777,16 +792,8 @@ private:
                     reply(null, true);
                     return true;
                 }
-                _configuration = value;
-                close_endpoints(_eps, -1, UsbTransfer.Status.cancelled);
-                if (value)
-                    open_endpoints(_eps, configuration_tree(value), -1, 0);
+                on_configured(value);
                 reply(null, false);
-                UsbEventInfo info;
-                info.peer = host_peer();
-                info.role = UsbRole.device;
-                info.configuration = value;
-                callback(context, UsbEvent.configured, info);
                 return true;
 
             case UsbRequest.get_status:

@@ -1,11 +1,12 @@
 module urt.driver.qualcomm.ethernet;
 
-version (IPQ6010):
-
 import urt.driver.ethernet : EthernetConfig, EthLinkCallback, EthLinkEvent, EthLinkInfo, EthReadyCallback, EthRxCallback, EthRxInfo, EthSpeed, eth_max_frame;
 import urt.driver.qualcomm.timer : GenericTimer;
 
-import urt.driver.ipq6010.ports;
+version (IPQ4018)
+    import urt.driver.ipq4018.ports;
+else version (IPQ6010)
+    import urt.driver.ipq6010.ports;
 
 nothrow @nogc:
 
@@ -16,9 +17,11 @@ enum bool has_eth_gigabit = true;
 enum bool has_eth_pin_select = false;
 enum bool has_eth_tx_checksum = false;
 
+// A pending chip finishes on its own and rings the ready callback; a failed one is retried by the next open or service.
 enum SwitchStart : ubyte
 {
     failed,
+    pending,
     running,
 }
 
@@ -27,7 +30,7 @@ uint eth_hw_ports(uint mac)
 
 bool eth_hw_open(uint mac, uint port, ref const EthernetConfig cfg, EthRxCallback rx, EthLinkCallback link, void* context)
 {
-    if (!rx || !ensure_started())
+    if (!rx || (!ensure_started() && _start == SwitchStart.failed))
         return false;
     _ports[port] = Port(rx, link, context);
     _ports[port].promiscuous = cfg.promiscuous;
@@ -38,7 +41,8 @@ bool eth_hw_open(uint mac, uint port, ref const EthernetConfig cfg, EthRxCallbac
 bool eth_hw_close(uint mac, uint port)
 {
     _link_up &= ~(1u << port);
-    set_port_mac(port, false, _ports[port].link_info);
+    version (IPQ6010)
+        set_port_mac(port, false, _ports[port].link_info);
     _ports[port] = Port.init;
     apply_groups();
     return true;
@@ -91,8 +95,11 @@ void eth_hw_set_ready_callback(EthReadyCallback callback)
 
 bool eth_hw_service(uint mac, size_t budget)
 {
-    if (_start == SwitchStart.running && tx_stalled(_timer))
-        _start = SwitchStart.failed;
+    version (IPQ6010)
+    {
+        if (_start == SwitchStart.running && tx_stalled(_timer))
+            _start = SwitchStart.failed;
+    }
     if (!ensure_started())
     {
         foreach (port; 0 .. num_front_ports)
@@ -172,7 +179,12 @@ bool ensure_started()
         _timer = GenericTimer.from_cpu();
         _start = switch_start(_timer);
         if (_start == SwitchStart.running)
+        {
+            // The PSGMII calibration reset the ESS to standalone ports; the PPE keeps its tables across an EDMA reset.
+            version (IPQ4018)
+                _applied[] = 0;
             apply_groups();
+        }
     }
     return _start == SwitchStart.running;
 }
@@ -230,7 +242,8 @@ void set_link(uint port, bool up)
 {
     immutable bit = 1u << port;
     _link_up = cast(ubyte)(up ? _link_up | bit : _link_up & ~bit);
-    set_port_mac(port, up, _ports[port].link_info);
+    version (IPQ6010)
+        set_port_mac(port, up, _ports[port].link_info);
     if (_ports[port].link)
         _ports[port].link(_ports[port].context, up ? EthLinkEvent.up : EthLinkEvent.down);
 }

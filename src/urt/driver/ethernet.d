@@ -7,9 +7,7 @@ version (Espressif)
     public import urt.driver.esp32.ethernet;
 else version (MT7621)
     public import urt.driver.mt7621.ethernet;
-else version (IPQ4018)
-    public import urt.driver.ipq4018.ethernet;
-else version (IPQ6010)
+else version (Qualcomm)
     public import urt.driver.qualcomm.ethernet;
 else
 {

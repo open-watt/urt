@@ -1,6 +1,7 @@
 module urt.driver.ipq4018.datapath;
 
 import urt.driver.ethernet : EthReadyCallback, eth_max_frame;
+import urt.driver.ipq4018.ess : ess_init;
 import urt.driver.irq : irq_handler_set, irq_line_enable, irq_line_set_priority;
 import urt.driver.qualcomm.timer : GenericTimer;
 
@@ -8,38 +9,19 @@ import core.volatile : volatileLoad, volatileStore;
 
 nothrow @nogc:
 
-void set_egress_ports(uint ports)
-{
-    _tx_destination = (ports & 0x7f) << tx_port_shift;
-}
-
 void set_rx_ready(EthReadyCallback callback)
 {
     _ready = callback;
 }
 
-alias ConfigureSwitch = bool function() nothrow @nogc;
-
-void set_calibrated_switch(ConfigureSwitch configure)
+void signal_ready()
 {
-    _configure_switch = configure;
+    if (_ready)
+        _ready();
 }
 
-bool switch_calibrated() => _configure_switch !is null;
-
-bool start_dma(const ref GenericTimer)
-{
-    if (!_configure_switch)
-        return false;
-    if (start_calibrated())
-        return true;
-    // A base may already have been latched. Require a fresh ESS reset and
-    // calibration before another open can enter this sequence.
-    _configure_switch = null;
-    return false;
-}
-
-private bool start_calibrated()
+// Needs the ESS fresh out of reset: a ring base that is already latched refuses the start.
+bool start_dma()
 {
     foreach (queue; 0 .. 16)
         if (dma_read(tx_ring_base + queue * 4))
@@ -69,7 +51,7 @@ private bool start_calibrated()
     dma_write(0x408, 0);
     barrier();
     dma_write(0x400, dma_read(0x400) | (1 << 16));
-    if (!_configure_switch())
+    if (!ess_init())
         return false;
     _rx_tail = rx_consumer();
     if (_rx_tail >= rx_count || (dma_read(misc_irq_status) & 0x1f00))
@@ -90,7 +72,7 @@ private bool start_calibrated()
     return true;
 }
 
-size_t poll_rx(scope ubyte[] frame, out bool consumed, out bool)
+size_t poll_rx(scope ubyte[] frame, out uint port, out bool consumed, out bool)
 {
     dma_write(rx_irq_status, 1u);
     const consumer = rx_consumer();
@@ -106,6 +88,8 @@ size_t poll_rx(scope ubyte[] frame, out bool consumed, out bool)
         return 0;
 
     consumed = true;
+    if (valid)
+        port = rrd_port(buffer);
     size_t received;
     if (valid && count == 1 && length >= 14 && length <= eth_max_frame && length <= frame.length && rx_header_bytes + length <= buffer.length)
     {
@@ -121,9 +105,7 @@ size_t poll_rx(scope ubyte[] frame, out bool consumed, out bool)
     return received;
 }
 
-bool tx_stalled(const ref GenericTimer) => false;
-
-bool transmit(const ref GenericTimer, uint, scope const(ubyte)[] frame)
+bool transmit(const ref GenericTimer, uint port, scope const(ubyte)[] frame)
 {
     const indices = dma_read(tx_index);
     const consumer = indices >> 16;
@@ -136,7 +118,7 @@ bool transmit(const ref GenericTimer, uint, scope const(ubyte)[] frame)
     buffer[0 .. frame.length] = frame[];
     const length = frame.length < 60 ? 60 : frame.length;
     buffer[frame.length .. length] = 0;
-    _tx_ring[head] = TxDescriptor(cast(ushort)length, 0, tx_eop, dma_address(buffer.ptr), _tx_destination);
+    _tx_ring[head] = TxDescriptor(cast(ushort)length, 0, tx_eop, dma_address(buffer.ptr), 1u << (tx_port_shift + port));
     barrier();
     dma_write(tx_software_consumer, consumer);
     dma_write(tx_index, (indices & 0xffff_0000) | next);
@@ -177,8 +159,7 @@ __gshared TxDescriptor* _tx_ring;
 __gshared uint* _rx_ring;
 __gshared ubyte[buffer_bytes]* _buffers;
 __gshared EthReadyCallback _ready;
-__gshared ConfigureSwitch _configure_switch;
-__gshared uint _rx_tail, _tx_destination;
+__gshared uint _rx_tail;
 
 uint dma_read(uint reg) => volatileLoad(cast(uint*)(dma_base + reg));
 
@@ -198,6 +179,7 @@ void barrier()
 ushort rrd(const(ubyte)[] buffer, uint word) => volatileLoad(cast(ushort*)buffer.ptr + word);
 bool rrd_valid(const(ubyte)[] buffer) => (rrd(buffer, 7) & 0x8000) != 0;
 uint rrd_count(const(ubyte)[] buffer) => rrd(buffer, 1) & 0xf;
+uint rrd_port(const(ubyte)[] buffer) => (rrd(buffer, 1) >> 12) & 7;
 uint rrd_length(const(ubyte)[] buffer) => rrd(buffer, 6) & 0x3fff;
 void rrd_clear(ubyte[] buffer) => volatileStore(cast(ushort*)buffer.ptr + 7, cast(ushort)0);
 
@@ -206,8 +188,7 @@ uint rx_consumer() => (dma_read(rx_index) >> 16) & 0xfff;
 void rx_interrupt(uint)
 {
     dma_write(rx_irq_status, 1u);
-    if (_ready)
-        _ready();
+    signal_ready();
 }
 
 void reset_dma_interrupts()

@@ -76,7 +76,7 @@ bool start_dma(const ref GenericTimer timer)
     return false;
 }
 
-size_t poll_rx(scope ubyte[] frame, out bool consumed, out bool restart)
+size_t poll_rx(scope ubyte[] frame, out uint port, out bool consumed, out bool restart)
 {
     immutable index = read(rx_ring + consumer) & rx_mask;
     if (index == (read(rx_ring + producer) & rx_mask))
@@ -111,7 +111,6 @@ size_t poll_rx(scope ubyte[] frame, out bool consumed, out bool restart)
             source_written |= volatileLoad(&buffer[i]) != 0;
         if (volatileLoad(preheader) == expected && source_written)
         {
-            uint port;
             size_t received;
             if (completed_rx(desc, buffer, expected, port, received) && received <= frame.length)
             {
@@ -135,10 +134,18 @@ bool tx_stalled(const ref GenericTimer timer)
     return tx_in_flight && timer.read() - tx_started >= timer.ticks_at(100_000_000);
 }
 
+// TODO: every frame shares one buffer, so a frame waits for the one before it; give each ring slot its own.
 bool transmit(const ref GenericTimer timer, uint port, scope const(ubyte)[] frame)
 {
-    if (tx_in_flight)
+    immutable limit = timer.ticks_at(1_000_000);
+    foreach (i; 0 .. 0x20000)
+    {
+        if (!tx_in_flight)
+            break;
         poll_tx();
+        if (timer.read() - tx_started >= limit)
+            break;
+    }
     if (tx_in_flight)
         return false;
 

@@ -7,7 +7,9 @@ version (Espressif)
     public import urt.driver.esp32.ethernet;
 else version (MT7621)
     public import urt.driver.mt7621.ethernet;
-else version (Qualcomm)
+else version (IPQ4018)
+    public import urt.driver.ipq4018.ethernet;
+else version (IPQ6010)
     public import urt.driver.qualcomm.ethernet;
 else
 {
@@ -305,6 +307,15 @@ Result eth_set_port_groups(ubyte mac, scope const(ubyte)[] groups)
         else
             return InternalResult.unsupported;
     }
+}
+
+// Address flushes that group changes could not complete; the entries they left stay until they age out.
+uint eth_flush_failures(ubyte mac)
+{
+    static if (__traits(compiles, eth_hw_flush_failures(mac)))
+        return mac < num_ethernet ? eth_hw_flush_failures(mac) : 0;
+    else
+        return 0;
 }
 
 // Deliver queued frames and link events of every port on the MAC in caller context; returns true

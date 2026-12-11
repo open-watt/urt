@@ -1,167 +1,236 @@
 module urt.driver.qualcomm.ethernet;
 
-import urt.driver.qualcomm.timer : GenericTimer;
-import urt.driver.ethernet : EthernetConfig, EthLinkInfo, EthLinkEvent, EthSpeed, EthRxCallback, EthLinkCallback, EthReadyCallback, EthRxInfo, eth_max_frame;
+version (IPQ6010):
 
-version (IPQ4018)
-    import urt.driver.ipq4018.datapath : start_dma, poll_rx, transmit, tx_stalled, set_rx_ready;
-else version (IPQ6010)
-    import urt.driver.ipq6010.datapath : start_dma, poll_rx, transmit, tx_stalled, set_rx_ready;
+import urt.driver.ethernet : EthernetConfig, EthLinkCallback, EthLinkEvent, EthLinkInfo, EthReadyCallback, EthRxCallback, EthRxInfo, EthSpeed, eth_max_frame;
+import urt.driver.qualcomm.timer : GenericTimer;
+
+import urt.driver.ipq6010.ports;
 
 nothrow @nogc:
 
 enum uint num_ethernet = 1;
+enum uint num_front_ports = 5;
 enum bool has_eth_timestamp = false;
 enum bool has_eth_gigabit = true;
 enum bool has_eth_pin_select = false;
 enum bool has_eth_tx_checksum = false;
 
-uint eth_hw_ports(ubyte)
-    => 1;
-
-bool eth_hw_open(ubyte, ubyte port, ref const EthernetConfig cfg, EthRxCallback rx, EthLinkCallback link, void* context)
+enum SwitchStart : ubyte
 {
-    if (port != cpu_port || !ensure_started())
+    failed,
+    running,
+}
+
+uint eth_hw_ports(uint mac)
+    => num_front_ports;
+
+bool eth_hw_open(uint mac, uint port, ref const EthernetConfig cfg, EthRxCallback rx, EthLinkCallback link, void* context)
+{
+    if (!rx || !ensure_started())
         return false;
-    _port.open = true;
-    _port.context = context;
-    _port.rx = rx;
-    _port.link = link;
-    _port.promiscuous = cfg.promiscuous;
+    _ports[port] = Port(rx, link, context);
+    _ports[port].promiscuous = cfg.promiscuous;
+    apply_groups();
     return true;
 }
 
-bool eth_hw_close(ubyte, ubyte port)
+bool eth_hw_close(uint mac, uint port)
 {
-    if (port != cpu_port)
-        return false;
-    // Keep ownership of the shared rings across OpenWatt interface restarts.
-    _port = Port.init;
+    _link_up &= ~(1u << port);
+    set_port_mac(port, false, _ports[port].link_info);
+    _ports[port] = Port.init;
+    apply_groups();
     return true;
 }
 
-bool eth_hw_tx(ubyte, ubyte port, const(ubyte)[] frame, bool insert_checksum)
-    => port == cpu_port && !insert_checksum && frame.length <= eth_max_frame && _started && _port.up && transmit(_timer, cpu_port, frame);
+bool eth_hw_tx(uint mac, uint port, const(ubyte)[] frame, bool insert_checksum)
+    => !insert_checksum && _start == SwitchStart.running && (_link_up & (1u << port)) && transmit(_timer, switch_port(port), frame);
 
-bool eth_hw_checksum_insertable(ubyte, ubyte, const(ubyte)[])
+bool eth_hw_checksum_insertable(uint mac, uint port, const(ubyte)[] frame)
     => false;
 
-bool eth_hw_get_hardware_address(ubyte, ubyte, ref ubyte[6])
+bool eth_hw_get_hardware_address(uint mac, uint port, ref ubyte[6] address)
     => false;
 
-bool eth_hw_set_address(ubyte, ubyte port, ref const ubyte[6] address)
+bool eth_hw_set_address(uint mac, uint port, ref const ubyte[6] address)
 {
-    if (port != cpu_port)
-        return false;
-    _port.address = address;
+    _ports[port].address = address;
     return true;
 }
 
-bool eth_hw_set_promiscuous(ubyte, ubyte port, bool enable)
+bool eth_hw_set_promiscuous(uint mac, uint port, bool enable)
 {
-    if (port != cpu_port)
-        return false;
-    _port.promiscuous = enable;
+    _ports[port].promiscuous = enable;
     return true;
 }
 
-bool eth_hw_get_link(ubyte, ubyte port, ref EthLinkInfo info)
+bool eth_hw_get_link(uint mac, uint port, ref EthLinkInfo info)
 {
-    if (port != cpu_port)
-        return false;
-    info = _link_info;
-    return _started && _port.up;
+    info = _ports[port].link_info;
+    return (_link_up & (1u << port)) != 0;
 }
 
-bool eth_hw_set_link_mode(ubyte, ubyte, bool, EthSpeed, bool)
+bool eth_hw_set_link_mode(uint mac, uint port, bool autonegotiate, EthSpeed speed, bool full_duplex)
     => false;
 
-// The board supplies external reachability for this conduit. Deliver the
-// resulting Ethernet event from eth_service, like other Ethernet backends.
-void set_conduit_link(bool up, const ref EthLinkInfo info)
+bool eth_hw_set_port_groups(uint mac, scope const(ubyte)[] groups)
 {
-    _link_info = info;
-    _conduit_up = up;
+    _groups[] = groups[];
+    apply_groups();
+    return true;
 }
+
+uint eth_hw_flush_failures(uint mac)
+    => _flush_failures;
 
 void eth_hw_set_ready_callback(EthReadyCallback callback)
 {
     set_rx_ready(callback);
 }
 
-bool eth_hw_service(ubyte, size_t budget)
+bool eth_hw_service(uint mac, size_t budget)
 {
-    if (!_port.open)
-        return false;
-    if (_started && tx_stalled(_timer))
-        _started = false;
-    immutable ready = ensure_started();
-    immutable up = ready && _conduit_up;
-    if (_port.up != up)
+    if (_start == SwitchStart.running && tx_stalled(_timer))
+        _start = SwitchStart.failed;
+    if (!ensure_started())
     {
-        _port.up = up;
-        if (_port.link)
-            _port.link(_port.context, _port.up ? EthLinkEvent.up : EthLinkEvent.down);
-    }
-    if (!ready || !_port.open)
+        foreach (port; 0 .. num_front_ports)
+        {
+            if (_link_up & (1u << port))
+                set_link(port, false);
+        }
         return false;
+    }
+    service_links();
 
     const EthRxInfo info;
     foreach (i; 0 .. budget)
     {
+        uint source;
         bool consumed, restart;
-        immutable length = poll_rx(_frame[], consumed, restart);
+        immutable length = poll_rx(_frame[], source, consumed, restart);
         if (restart)
         {
-            ++_port.drops;
-            _started = false;
+            _start = SwitchStart.failed;
             return true;
         }
         if (!consumed)
             return false;
-        if (!length)
-            ++_port.drops;
-        else if (_port.up && _port.rx && (_port.promiscuous || (_frame[0] & 1) || _frame[0 .. 6] == _port.address[]))
-            _port.rx(_port.context, _frame[0 .. length], info);
+        immutable port = front_port(source);
+        if (port >= num_front_ports)
+        {
+            foreach (ref open; _ports)
+            {
+                if (open.rx)
+                    ++open.drops;
+            }
+            continue;
+        }
+        Port* p = &_ports[port];
+        if (!length || !p.rx)
+            ++p.drops;
+        else if (p.promiscuous || (_frame[0] & 1) || _frame[0 .. 6] == p.address[])
+            p.rx(p.context, _frame[0 .. length], info);
     }
     return budget != 0;
 }
 
-uint eth_hw_take_rx_drops(ubyte, ubyte port)
+uint eth_hw_take_rx_drops(uint mac, uint port)
 {
-    if (port != cpu_port)
-        return 0;
-    immutable drops = _port.drops;
-    _port.drops = 0;
+    immutable drops = _ports[port].drops;
+    _ports[port].drops = 0;
     return drops;
 }
 
 private:
-
-enum ubyte cpu_port = 0;
 
 struct Port
 {
     EthRxCallback rx;
     EthLinkCallback link;
     void* context;
-    ubyte[6] address;
     uint drops;
-    bool open, up, promiscuous;
+    ubyte[6] address;
+    EthLinkInfo link_info;
+    bool promiscuous;
 }
 
-__gshared Port _port;
-align(8) __gshared ubyte[eth_max_frame] _frame;
-__gshared EthLinkInfo _link_info;
+__gshared Port[num_front_ports] _ports;
 __gshared GenericTimer _timer;
-__gshared bool _started, _conduit_up;
+__gshared ulong _links_polled;
+__gshared uint _flush_failures;
+align(8) __gshared ubyte[eth_max_frame] _frame;
+__gshared ubyte[num_front_ports] _groups, _applied;
+__gshared ubyte _link_up;
+__gshared SwitchStart _start;
 
 bool ensure_started()
 {
-    if (!_started)
+    if (_start != SwitchStart.running)
     {
         _timer = GenericTimer.from_cpu();
-        _started = start_dma(_timer);
+        _start = switch_start(_timer);
+        if (_start == SwitchStart.running)
+            apply_groups();
     }
-    return _started;
+    return _start == SwitchStart.running;
+}
+
+void apply_groups()
+{
+    ubyte[num_front_ports] next;
+    foreach (port, ref group; next)
+    {
+        foreach (other; 0 .. num_front_ports)
+        {
+            if (other != port && _ports[port].rx && _ports[other].rx && _groups[other] == _groups[port])
+                group = _groups[port];
+        }
+    }
+    if (_start != SwitchStart.running || next == _applied)
+        return;
+    if (!set_port_groups(_applied, next))
+        ++_flush_failures;
+    _applied = next;
+}
+
+// TODO: no link interrupt is known for the QCA8075, so links are sampled when the MAC is serviced.
+void service_links()
+{
+    immutable now = _timer.read();
+    if (now - _links_polled < _timer.ticks_at(100_000_000))
+        return;
+    _links_polled = now;
+    foreach (port; 0 .. num_front_ports)
+    {
+        if (!_ports[port].rx)
+            continue;
+        EthLinkInfo info;
+        bool lost;
+        immutable up = port_link(_timer, port, info, lost);
+        immutable was_up = (_link_up & (1u << port)) != 0;
+        if (was_up && (lost || !up))
+        {
+            const owner = _ports[port].context;
+            const rx = _ports[port].rx;
+            set_link(port, false);
+            if (_ports[port].rx !is rx || _ports[port].context !is owner)
+                continue;
+        }
+        if (up && (lost || !was_up))
+        {
+            _ports[port].link_info = info;
+            set_link(port, true);
+        }
+    }
+}
+
+void set_link(uint port, bool up)
+{
+    immutable bit = 1u << port;
+    _link_up = cast(ubyte)(up ? _link_up | bit : _link_up & ~bit);
+    set_port_mac(port, up, _ports[port].link_info);
+    if (_ports[port].link)
+        _ports[port].link(_ports[port].context, up ? EthLinkEvent.up : EthLinkEvent.down);
 }

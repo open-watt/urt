@@ -1,7 +1,7 @@
 module urt.driver.ipq6010.datapath;
 
 import urt.driver.dma;
-import urt.driver.ethernet : EthReadyCallback;
+import urt.driver.ethernet : EthReadyCallback, EthSpeed;
 import urt.driver.irq : irq_handler_set, irq_line_enable, irq_line_set_priority;
 import urt.driver.qualcomm.timer : GenericTimer;
 import urt.driver.ipq6010.edma : Descriptor, prepare_rx, prepare_tx, completed_rx, metadata_size;
@@ -13,6 +13,20 @@ nothrow @nogc:
 void set_rx_ready(EthReadyCallback callback)
 {
     rx_ready = callback;
+}
+
+// A port's MAC takes its receive and transmit clocks from the 125 MHz PSGMII lane, divided to 25 MHz at 100 Mb/s and 2.5 MHz at 10.
+void set_port_clocks(uint port, EthSpeed speed)
+{
+    foreach (direction; 0 .. 2)
+    {
+        immutable source = port_clock + 0x10 * (port - 1) + 8 * direction;
+        immutable divider = port_clock_divider + 0x10 * (port - 1) + 4 * direction;
+        gcc_write(source + 4, (gcc_read(source + 4) & ~clock_select) | (speed == EthSpeed.s1000m ? lane_div_1 : lane_div_5));
+        gcc_write(divider, (gcc_read(divider) & ~0xf) | (speed == EthSpeed.s10m ? 9 : 0));
+        gcc_write(source, gcc_read(source) | clock_update);
+    }
+    barrier();
 }
 
 bool start_dma(const ref GenericTimer timer)
@@ -74,7 +88,7 @@ bool start_dma(const ref GenericTimer timer)
     return false;
 }
 
-size_t poll_rx(scope ubyte[] frame, out bool consumed, out bool restart)
+size_t poll_rx(scope ubyte[] frame, out uint port, out bool consumed, out bool restart)
 {
     immutable index = read(rx_ring + consumer) & rx_mask;
     if (index == (read(rx_ring + producer) & rx_mask))
@@ -110,7 +124,6 @@ size_t poll_rx(scope ubyte[] frame, out bool consumed, out bool restart)
             source_written |= volatileLoad(&buffer[i]) != 0;
         if (volatileLoad(preheader) == expected && source_written)
         {
-            uint port;
             size_t received;
             if (completed_rx(desc, buffer, expected, port, received) && received <= frame.length)
             {
@@ -134,10 +147,16 @@ bool tx_stalled(const ref GenericTimer timer)
     return tx_in_flight && timer.read() - tx_started >= timer.ticks_at(100_000_000);
 }
 
+// TODO: every frame shares one buffer, so a frame waits for the one before it; give each ring slot its own.
 bool transmit(const ref GenericTimer timer, uint port, scope const(ubyte)[] frame)
 {
-    if (tx_in_flight)
+    immutable limit = timer.ticks_at(1_000_000);
+    while (tx_in_flight)
+    {
         poll_tx();
+        if (timer.read() - tx_started >= limit)
+            break;
+    }
     if (tx_in_flight)
         return false;
 
@@ -237,6 +256,10 @@ enum uint gcc_base = 0x0180_0000;
 enum uint reset_control = 0x68014, edma_reset = 0x0030_0000;
 enum uint branch_enable = 1, branch_off = 1u << 31;
 enum uint port_control = 4, port_pad = 1, port_enable = 2;
+
+// Port clocks from Linux gcc-ipq6018.c and ipq6018_speed_clock_set in the QSDK U-Boot.
+enum uint port_clock = 0x68020, port_clock_divider = 0x68400;
+enum uint clock_select = 0x71f, lane_div_1 = 0x101, lane_div_5 = 0x109, clock_update = 1;
 
 // Gate dependencies from OpenWrt ipq6018-ess.dtsi and Linux gcc-ipq6018.c.
 // RouterBOOT has already supplied the parent clocks for its Ethernet transfer.

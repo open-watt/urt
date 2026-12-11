@@ -1,5 +1,5 @@
-// Enumeration, standard requests and transfer queues, for controllers that leave them to software (not xHCI or OS
-// stacks). A fixed-function controller uses the sessions and queues alone.
+// Enumeration, standard requests and transfer queues, for controllers that leave them to software (not OS stacks).
+// xHCI takes SET_ADDRESS itself; a fixed-function controller uses the sessions and queues alone.
 module urt.driver.usb_core;
 
 import urt.driver.usb;
@@ -22,14 +22,15 @@ struct UsbEndpoint
     ushort progress;
     UsbTransferType type;
     ubyte interface_;
+    ubyte interval;
     bool open;
 }
 
 alias UsbEndpoints = UsbEndpoint[2][15];
 
-// Hw: static bus_reset(port), control(port, address, max_packet, xfer), ep0_reply(port, data, stall) and
-// kick(port, slot, endpoint) when a data endpoint gains a transfer; results come back through on_reset_done(),
-// complete() and ep_done().
+// Hw: static bus_reset(port), control(port, address, max_packet, xfer), ep0_reply(port, data, stall),
+// kick(port, slot, endpoint) when a data endpoint gains a transfer and, if it keeps state per endpoint,
+// ep_close(port, endpoint) before one closes; results come back through on_reset_done(), complete() and ep_done().
 struct UsbPortCore(Hw)
 {
 nothrow @nogc:
@@ -511,7 +512,7 @@ private:
         Page* page = xfer.page;
         xfer.page = null;
         scope(exit) if (page) page_free(page);
-        if (_enum_state == EnumState.idle)
+        if (_enum_state == EnumState.idle || _enum_state == EnumState.debounce || _enum_state == EnumState.resetting || _enum_state == EnumState.recover)
             return;
         if (xfer.status != UsbTransfer.Status.complete)
         {
@@ -841,12 +842,14 @@ private:
 
     void close_endpoints(ref UsbEndpoints eps, int interface_, UsbTransfer.Status status, bool stay_open = false)
     {
-        foreach (ref pair; eps)
+        foreach (n, ref pair; eps)
         {
-            foreach (ref ep; pair)
+            foreach (d, ref ep; pair)
             {
                 if (!ep.open || (interface_ >= 0 && ep.interface_ != interface_))
                     continue;
+                static if (__traits(hasMember, Hw, "ep_close"))
+                    Hw.ep_close(port, cast(ubyte)(n + 1 | d << 7));
                 while (ep.head)
                     ep_done(&ep, status);
                 if (!stay_open)
@@ -876,6 +879,7 @@ private:
                 ep.max_packet = (b[4] | b[5] << 8) & 0x7FF;
                 ep.type = cast(UsbTransferType)(b[3] & 3);
                 ep.interface_ = current;
+                ep.interval = b[6];
                 ep.open = true;
             }
         }

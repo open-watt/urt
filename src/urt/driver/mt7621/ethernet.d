@@ -20,7 +20,7 @@ enum bool has_eth_tx_checksum = false;
 enum uint num_front_ports = 5;
 
 const(char)[] eth_hw_name(uint mac)
-    => mac == 0 ? "ge1" : "ge2";
+    => mac ? "ge2" : null;
 
 uint eth_hw_ports(uint mac)
     => mac == 0 ? num_front_ports : 1;

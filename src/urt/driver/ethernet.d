@@ -133,13 +133,18 @@ void eth_set_ready_callback(EthReadyCallback cb)
         eth_hw_set_ready_callback(cb);
 }
 
-// The vendor's name for the MAC (e.g. "ge1"); null where the platform does not name its MACs.
+// The device name of the MAC, "eth0" where the platform does not name its own.
 const(char)[] eth_name(ubyte mac)
 {
-    static if (__traits(compiles, eth_hw_name(mac)))
-        return mac < num_ethernet ? eth_hw_name(mac) : null;
-    else
+    if (mac >= num_ethernet)
         return null;
+    static if (__traits(compiles, eth_hw_name(mac)))
+        return eth_hw_name(mac);
+    else
+    {
+        static assert(num_ethernet <= 1);
+        return "eth0";
+    }
 }
 
 uint eth_ports(ubyte mac)

@@ -15,11 +15,25 @@ bool is_uncached(const void* p)
 
 void dcache_writeback_invalidate(const(void)* p, size_t len)
 {
+    if (!len)
+        return;
+    asm nothrow @nogc { "sync" ::: "memory"; }
     for (size_t a = cast(size_t)p & ~(cache_line - 1), end = cast(size_t)p + len; a < end; a += cache_line)
         asm nothrow @nogc { ".set push; .set noat; .set mips32r2; cache 0x15, 0(%0); cache 0x17, 0(%0); .set pop" :: "r"(a) : "memory"; }
     asm nothrow @nogc { "sync" ::: "memory"; }
 }
 
+void dcache_invalidate(const(void)* p, size_t len)
+{
+    if (!len)
+        return;
+    immutable start = cast(size_t)p;
+    assert((start & (cache_line - 1)) == 0);
+    asm nothrow @nogc { "sync" ::: "memory"; }
+    for (size_t offset = 0; offset < len; offset += cache_line)
+        asm nothrow @nogc { ".set push; .set noat; .set mips32r2; cache 0x13, 0(%0); cache 0x11, 0(%0); .set pop" :: "r"(start + offset) : "memory"; }
+    asm nothrow @nogc { "sync" ::: "memory"; }
+}
 
 unittest
 {

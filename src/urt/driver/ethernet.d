@@ -1,5 +1,6 @@
 module urt.driver.ethernet;
 
+import urt.meta : AliasSeq;
 import urt.result : Result, InternalResult;
 
 version (Espressif)
@@ -133,13 +134,33 @@ void eth_set_ready_callback(EthReadyCallback cb)
         eth_hw_set_ready_callback(cb);
 }
 
-// The vendor's name for the MAC (e.g. "ge1"); null where the platform does not name its MACs.
+// The device name of the MAC. One with several front ports is a switch, numbered among the switches;
+// one with a single port takes the vendor's name (e.g. "ge2"), or its index where the platform has none.
 const(char)[] eth_name(ubyte mac)
 {
-    static if (__traits(compiles, eth_hw_name(mac)))
-        return mac < num_ethernet ? eth_hw_name(mac) : null;
-    else
+    static if (num_ethernet == 0)
         return null;
+    else
+    {
+        if (mac >= num_ethernet)
+            return null;
+        static if (_num_switches > 0)
+        {
+            if (eth_hw_ports(mac) > 1)
+            {
+                ubyte k;
+                foreach (ubyte m; 0 .. mac)
+                    k += eth_hw_ports(m) > 1;
+                return _switch_names[k];
+            }
+        }
+        static if (__traits(compiles, eth_hw_name(mac)))
+        {
+            if (const(char)[] name = eth_hw_name(mac))
+                return name;
+        }
+        return _eth_names[mac];
+    }
 }
 
 uint eth_ports(ubyte mac)
@@ -269,6 +290,23 @@ Result eth_set_link_mode(ref EthPort p, bool autonegotiate, EthSpeed speed, bool
     }
 }
 
+// The complete forwarding state of a MAC's front ports, one group per port. Group 0 is standalone, to and
+// from the CPU only; ports sharing a group also forward to each other, with learning, and still flood to the CPU.
+Result eth_set_port_groups(ubyte mac, scope const(ubyte)[] groups)
+{
+    static if (num_ethernet == 0)
+        assert(false, "no ethernet MAC on this platform");
+    else
+    {
+        if (mac >= num_ethernet || groups.length != eth_hw_ports(mac))
+            return InternalResult.invalid_parameter;
+        static if (__traits(compiles, eth_hw_set_port_groups(mac, groups)))
+            return eth_hw_set_port_groups(mac, groups) ? Result.success : InternalResult.failed;
+        else
+            return InternalResult.unsupported;
+    }
+}
+
 // Deliver queued frames and link events of every port on the MAC in caller context; returns true
 // when work remains after budget callbacks, false for a MAC with no port open.
 bool eth_service(ubyte mac, size_t budget = 32)
@@ -306,4 +344,25 @@ static if (has_eth_timestamp)
 private:
 
 static if (num_ethernet > 0)
+{
     __gshared uint[num_ethernet] _open_ports;
+
+    static assert(num_ethernet <= 10);
+    enum size_t _num_switches = {
+        size_t n;
+        foreach (ubyte mac; 0 .. num_ethernet)
+            n += eth_hw_ports(mac) > 1;
+        return n;
+    }();
+    static immutable string[num_ethernet] _eth_names = [Numbered!("eth", num_ethernet)];
+    static if (_num_switches > 0)
+        static immutable string[_num_switches] _switch_names = [Numbered!("switch", _num_switches)];
+
+    template Numbered(string prefix, size_t count, size_t i = 0)
+    {
+        static if (i == count)
+            alias Numbered = AliasSeq!();
+        else
+            alias Numbered = AliasSeq!(prefix ~ "0123456789"[i .. i + 1], Numbered!(prefix, count, i + 1));
+    }
+}

@@ -90,10 +90,12 @@ extern int __real__fcntl_r(struct _reent *r, int fd, int cmd, int arg);
 // is a VFS file and must reach it, or the filesystem has no read or write.
 #define OW_IS_CONSOLE_FD(fd) ((fd) >= 0 && (fd) <= 2)
 
+static bool urt_usj_stdio_put(const void *data, size_t size);
+
 ssize_t __wrap__write_r(struct _reent *r, int fd, const void *data, size_t size)
 {
     if (OW_IS_CONSOLE_FD(fd))
-        return _write_r_console(r, fd, data, size);
+        return urt_usj_stdio_put(data, size) ? (ssize_t)size : _write_r_console(r, fd, data, size);
     return __real__write_r(r, fd, data, size);
 }
 
@@ -1766,6 +1768,196 @@ uint32_t urt_uart_fifo_len(unsigned port)
 {
     return UART_HW_FIFO_LEN(port);
 }
+
+// -- USB-Serial-JTAG --
+// The main loop moves the FIFOs; the ISR only latches causes. While the port is open it owns the IN FIFO, so console
+// writes from any task land in a ring it drains between packets.
+
+#if SOC_USB_SERIAL_JTAG_SUPPORTED
+
+#include "hal/usb_serial_jtag_ll.h"
+#include "soc/usb_serial_jtag_reg.h"
+#include "soc/interrupts.h"
+#include "soc/soc.h"
+#include "esp_private/periph_ctrl.h"
+#include "esp_mac.h"
+
+enum { URT_USJ_SOF = 1, URT_USJ_IN_EMPTY = 2, URT_USJ_OUT_RECV = 4, URT_USJ_BUS_RESET = 8 };
+
+extern void urt_usj_ready(void);
+
+static portMUX_TYPE usj_lock = portMUX_INITIALIZER_UNLOCKED;
+static intr_handle_t usj_intr;
+static _Atomic uint32_t usj_causes;
+
+static uint32_t usj_ll_mask(uint32_t causes)
+{
+    return (causes & URT_USJ_SOF ? USB_SERIAL_JTAG_INTR_SOF : 0) |
+           (causes & URT_USJ_IN_EMPTY ? USB_SERIAL_JTAG_INTR_SERIAL_IN_EMPTY : 0) |
+           (causes & URT_USJ_OUT_RECV ? USB_SERIAL_JTAG_INTR_SERIAL_OUT_RECV_PKT : 0) |
+           (causes & URT_USJ_BUS_RESET ? USB_SERIAL_JTAG_INTR_BUS_RESET : 0);
+}
+
+// SOF and IN_EMPTY are one-shot: the port asks again for the next one.
+static void urt_usj_isr(void *arg)
+{
+    portENTER_CRITICAL_ISR(&usj_lock);
+    uint32_t st = usb_serial_jtag_ll_get_intsts_mask();
+    usb_serial_jtag_ll_clr_intsts_mask(st);
+    uint32_t causes = (st & USB_SERIAL_JTAG_INTR_SOF ? URT_USJ_SOF : 0) |
+                      (st & USB_SERIAL_JTAG_INTR_SERIAL_IN_EMPTY ? URT_USJ_IN_EMPTY : 0) |
+                      (st & USB_SERIAL_JTAG_INTR_SERIAL_OUT_RECV_PKT ? URT_USJ_OUT_RECV : 0) |
+                      (st & USB_SERIAL_JTAG_INTR_BUS_RESET ? URT_USJ_BUS_RESET : 0);
+    usb_serial_jtag_ll_disable_intr_mask(usj_ll_mask(causes & (URT_USJ_SOF | URT_USJ_IN_EMPTY)));
+    portEXIT_CRITICAL_ISR(&usj_lock);
+    if (causes)
+    {
+        atomic_fetch_or(&usj_causes, causes);
+        urt_usj_ready();
+    }
+}
+
+#if CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG
+static uint8_t usj_stdio[256];
+static uint16_t usj_stdio_head, usj_stdio_len;
+static bool usj_stdio_open;
+
+// A write that finds the ring full loses what does not fit, as a console with no host reading does.
+static bool urt_usj_stdio_put(const void *data, size_t size)
+{
+    portENTER_CRITICAL_SAFE(&usj_lock);
+    bool open = usj_stdio_open;
+    for (size_t i = 0; open && i < size && usj_stdio_len < sizeof(usj_stdio); ++i, ++usj_stdio_len)
+        usj_stdio[(usj_stdio_head + usj_stdio_len) % sizeof(usj_stdio)] = ((const uint8_t *)data)[i];
+    portEXIT_CRITICAL_SAFE(&usj_lock);
+    if (open)
+        urt_usj_ready();
+    return open;
+}
+
+uint32_t urt_usj_stdio_take(uint8_t *buf, uint32_t max)
+{
+    portENTER_CRITICAL(&usj_lock);
+    uint32_t n = usj_stdio_len < max ? usj_stdio_len : max;
+    for (uint32_t i = 0; i < n; ++i)
+        buf[i] = usj_stdio[(usj_stdio_head + i) % sizeof(usj_stdio)];
+    usj_stdio_head = (usj_stdio_head + n) % sizeof(usj_stdio);
+    usj_stdio_len -= n;
+    portEXIT_CRITICAL(&usj_lock);
+    return n;
+}
+
+static void usj_stdio_capture(bool open)
+{
+    portENTER_CRITICAL(&usj_lock);
+    usj_stdio_open = open;
+    usj_stdio_head = usj_stdio_len = 0;
+    portEXIT_CRITICAL(&usj_lock);
+}
+#else
+static bool urt_usj_stdio_put(const void *data, size_t size) { return false; }
+uint32_t urt_usj_stdio_take(uint8_t *buf, uint32_t max) { return 0; }
+static void usj_stdio_capture(bool open) {}
+#endif
+
+int urt_usj_open(void)
+{
+    if (usj_intr)
+        return 0;
+    PERIPH_RCC_ATOMIC() {
+        if (!usb_serial_jtag_ll_module_is_enabled())
+            usb_serial_jtag_ll_enable_bus_clock(true);
+    }
+    usb_serial_jtag_ll_disable_intr_mask(USB_SERIAL_JTAG_LL_INTR_MASK);
+    usb_serial_jtag_ll_clr_intsts_mask(USB_SERIAL_JTAG_INTR_SOF | USB_SERIAL_JTAG_INTR_BUS_RESET);
+    atomic_store(&usj_causes, 0);
+    if (esp_intr_alloc(ETS_USB_SERIAL_JTAG_INTR_SOURCE, 0, urt_usj_isr, NULL, &usj_intr) != ESP_OK)
+    {
+        usj_intr = NULL;
+        return 0;
+    }
+    usb_serial_jtag_ll_ena_intr_mask(USB_SERIAL_JTAG_INTR_SOF | USB_SERIAL_JTAG_INTR_SERIAL_OUT_RECV_PKT | USB_SERIAL_JTAG_INTR_BUS_RESET);
+    usj_stdio_capture(true);
+    return 1;
+}
+
+// The ROM's and the IDF console's direct writes resume, and the pads are the host's to see again.
+void urt_usj_close(void)
+{
+    if (!usj_intr)
+        return;
+    usj_stdio_capture(false);
+    portENTER_CRITICAL(&usj_lock);
+    usb_serial_jtag_ll_disable_intr_mask(USB_SERIAL_JTAG_LL_INTR_MASK);
+    portEXIT_CRITICAL(&usj_lock);
+    esp_intr_free(usj_intr);
+    usj_intr = NULL;
+    usb_serial_jtag_ll_phy_disable_pull_override();
+}
+
+uint32_t urt_usj_take_causes(void)
+{
+    return atomic_exchange(&usj_causes, 0);
+}
+
+void urt_usj_irq_enable(uint32_t causes)
+{
+    portENTER_CRITICAL(&usj_lock);
+    usb_serial_jtag_ll_clr_intsts_mask(usj_ll_mask(causes & URT_USJ_SOF));
+    usb_serial_jtag_ll_ena_intr_mask(usj_ll_mask(causes));
+    portEXIT_CRITICAL(&usj_lock);
+}
+
+uint32_t urt_usj_read(uint8_t *buf, uint32_t len)
+{
+    return usb_serial_jtag_ll_read_rxfifo(buf, len);
+}
+
+uint32_t urt_usj_write(const uint8_t *buf, uint32_t len)
+{
+    return usb_serial_jtag_ll_write_txfifo(buf, len);
+}
+
+void urt_usj_flush(void)
+{
+    usb_serial_jtag_ll_txfifo_flush();
+}
+
+bool urt_usj_writable(void)
+{
+    return usb_serial_jtag_ll_txfifo_writable();
+}
+
+bool urt_usj_readable(void)
+{
+    return usb_serial_jtag_ll_rxfifo_data_available();
+}
+
+uint32_t urt_usj_frame(void)
+{
+    return REG_GET_FIELD(USB_SERIAL_JTAG_FRAM_NUM_REG, USB_SERIAL_JTAG_SOF_FRAME_INDEX);
+}
+
+// Without its D+ pull-up the port looks unplugged to the host.
+void urt_usj_attach(bool attach)
+{
+    if (attach)
+    {
+        usb_serial_jtag_ll_phy_disable_pull_override();
+        return;
+    }
+    usb_serial_jtag_pull_override_vals_t detached = { 0 };
+    usb_serial_jtag_ll_phy_enable_pull_override(&detached);
+}
+
+void urt_usj_mac(uint8_t *mac)
+{
+    esp_efuse_mac_get_default(mac);
+}
+
+#else
+static bool urt_usj_stdio_put(const void *data, size_t size) { return false; }
+#endif // SOC_USB_SERIAL_JTAG_SUPPORTED
 
 // -- WiFi wrappers --
 

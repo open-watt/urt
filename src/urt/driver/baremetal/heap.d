@@ -328,14 +328,13 @@ static if (dynamic_dma)
 
     // dma_map owns entire cache lines or MMU blocks. TLSF's boundary tags stay
     // accessible to the ordinary heap throughout the ownership transition.
-    version (MT7621)
+    static if (__traits(hasMember, topology, "cached_alias"))
     {
-        import urt.driver.mt7621.cache : is_uncached, cached_alias;
-        alias is_dma = is_uncached;
+        alias is_dma = topology.is_uncached;
 
         size_t dma_capacity(void* ptr)
         {
-            return tlsf_block_size(cached_alias(ptr)) & ~(granule - 1);
+            return tlsf_block_size(topology.cached_alias(ptr)) & ~(granule - 1);
         }
 
         void[] alloc_dma(size_t size, size_t alignment)

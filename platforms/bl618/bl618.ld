@@ -8,15 +8,13 @@
  * .tcm_* sections fold into main RAM).
  *
  *   FLASH : 0xA0000000  8M    XIP, I-cached -- .text/.rodata
- *   OCRAM : 0x62FC0000  320K  cached; top 64K aliased non-cache for DMA
+ *   OCRAM : 0x62FC0000  320K  normal memory; DMA uses the non-cache alias
  *   WRAM  : 0x23010000  160K  reserved (non-cache) for WiFi DMA
  *   PSRAM : 0xA8000000  4M    M0P pseudo-SRAM (needs bl_psram_init before use)
  *   HBN   : 0x20010040  4016  @persist above the shared base and below the reset record; survives hibernate
  *
- * D-cache is still disabled in start.S (see its TODO); until it's enabled the
- * cached windows are simply accessed uncached. The split below keeps the DMA
- * region in separate physical RAM from the cached region, so it stays coherent
- * once D-cache is turned on.
+ * The allocator maps only explicit DMA allocations through the non-cache
+ * window. General allocations require normal memory for unaligned accesses.
  */
 
 ENTRY(_start)
@@ -27,11 +25,8 @@ EXTERN(_Dmodule_ref __errno_location stdout)
 MEMORY
 {
     FLASH    (rx)  : ORIGIN = 0xA0000000, LENGTH = 8M
-    /* OCRAM is 320K physical. Top 64K is reserved for DMA via the non-cache
-     * alias (OCRAM_DMA below); the cached window covers the lower 256K. */
-    OCRAM    (rwx) : ORIGIN = 0x62FC0000, LENGTH = 256K
-    OCRAM_DMA(rw)  : ORIGIN = 0x23000000, LENGTH = 64K
-    WRAM     (rwx) : ORIGIN = 0x23010000, LENGTH = 160K
+    OCRAM    (rwx) : ORIGIN = 0x62FC0000, LENGTH = 320K
+    WRAM     (rwx) : ORIGIN = 0x23010000, LENGTH = 160K - (DEFINED(btble_controller_init) ? 32K : 0)
     PSRAM    (rwx) : ORIGIN = 0xA8000000, LENGTH = 4M
     HBNRAM   (rw)  : ORIGIN = 0x20010040, LENGTH = 0xFB0
 }
@@ -200,10 +195,6 @@ SECTIONS
     __ocram_heap_start = ALIGN(_tbss_end, 8);
     __ocram_heap_end   = _stack_low;
 
-    /* DMA heap (non-cache): the full reserved alias region. */
-    __dma_heap_start = ORIGIN(OCRAM_DMA);
-    __dma_heap_end   = ORIGIN(OCRAM_DMA) + LENGTH(OCRAM_DMA);
-
     /* Wireless DMA sees the non-cache alias. */
     __wifi_ram_start = ORIGIN(WRAM);
     __wifi_ram_end   = ORIGIN(WRAM) + LENGTH(WRAM);
@@ -213,7 +204,7 @@ SECTIONS
     __psram_start = ORIGIN(PSRAM);
     __psram_end   = ORIGIN(PSRAM) + LENGTH(PSRAM);
 
-    ASSERT(__ocram_heap_start <= __ocram_heap_end, "OCRAM overflow: code/data + heap + stack don't fit in cached 256K")
+    ASSERT(__ocram_heap_start <= __ocram_heap_end, "OCRAM overflow: code/data + heap + stack don't fit in cached 320K")
 
     /* get_sysinfo / dead _sbrk aliases. */
     __heap_start = __ocram_heap_start;

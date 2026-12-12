@@ -483,6 +483,9 @@ endif
 ifeq ($(PLATFORM),bl618)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/bl618)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/bl_common)
+    ifeq ($(BL618_WIFI_TRACE),1)
+        URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/bl808/watchdog.d
+    endif
 endif
 ifneq ($(filter cortex-m%,$(PROCESSOR)),)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/cortex_m)

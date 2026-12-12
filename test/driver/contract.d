@@ -220,6 +220,7 @@ void uart_contract()
         assert((got > rate ? got - rate : rate - got) * 100 <= rate * 3, "an accepted rate is the rate programmed");
     }
     bad.baud_rate = 115_200;
+    version (BL618) select_crystal(); // The rate sweep used the reset-state 32 MHz RC clock.
     assert(uart_open(u, uart_port, bad), "115200 is reachable everywhere");
     assert(programmed_baud() > 115_200 * 97 / 100 && programmed_baud() < 115_200 * 103 / 100);
     uart_close(u);

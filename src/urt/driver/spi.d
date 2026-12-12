@@ -60,6 +60,10 @@ else version (MT7621)
     public import urt.driver.mt7621.spi;
 else version (QualcommQup)
     public import urt.driver.qualcomm.spi;
+else version (BL618)
+    public import urt.driver.bl_common.spi;
+else version (BL808_M0)
+    public import urt.driver.bl_common.spi;
 else
 {
     enum uint num_spi = 0;

@@ -38,9 +38,36 @@ MEMORY
 
 SECTIONS
 {
-    .text : ALIGN(4)
+    .text.entry : ALIGN(4)
     {
         KEEP(*(.text.entry))
+        *(.text.early_irq)
+    } > FLASH
+
+    .rodata.clic_vectors : ALIGN(64)
+    {
+        *(.rodata.clic_vectors)
+    } > FLASH
+
+    .text.early_trap : ALIGN(64)
+    {
+        *(.text.early_trap)
+    } > FLASH
+
+    /* The BL616/BL618 SDK RF loader reads its calibration TLVs at XIP + 1K. */
+    .rftlv ORIGIN(FLASH) + 1K :
+    {
+        __rftlv_start = .;
+        KEEP(*(.rftlv))
+        . = __rftlv_start + 2K;
+        __rftlv_end = .;
+    } > FLASH
+
+    ASSERT(ADDR(.text.early_trap) + SIZEOF(.text.early_trap) <= __rftlv_start,
+           "BL618 startup does not fit before the RF profile")
+
+    .text : ALIGN(4)
+    {
         . = ALIGN(4);
         *(.text .text.*)
     } > FLASH
@@ -73,6 +100,8 @@ SECTIONS
     .ramfunc : ALIGN(4)
     {
         *(.ramfunc .ramfunc.*)
+        *(.tcm_code .tcm_code.*)
+        *(.sclock_rlt_code .sclock_rlt_code.*)
     } > OCRAM AT > FLASH
 
     _ramfunc_load  = LOADADDR(.ramfunc);
@@ -145,6 +174,16 @@ SECTIONS
         _tbss_end = .;
     } > OCRAM
 
+    .wifibss (NOLOAD) : ALIGN(16)
+    {
+        __wifi_bss_start = .;
+        *(SHAREDRAMIPC)
+        *(SHAREDRAM)
+        *(.wifi_ram*)
+        . = ALIGN(16);
+        __wifi_bss_end = .;
+    } > WRAM
+
     /* @persist -- survives hibernate when VBAT is held. NOLOAD by design. */
     .hbn_ram (NOLOAD) : ALIGN(4)
     {
@@ -165,8 +204,7 @@ SECTIONS
     __dma_heap_start = ORIGIN(OCRAM_DMA);
     __dma_heap_end   = ORIGIN(OCRAM_DMA) + LENGTH(OCRAM_DMA);
 
-    /* WRAM reserved for inevitable WiFi use (non-cache, like the M0's WIFIRAM).
-     * No sections placed; exported for the future WiFi port. */
+    /* Wireless DMA sees the non-cache alias. */
     __wifi_ram_start = ORIGIN(WRAM);
     __wifi_ram_end   = ORIGIN(WRAM) + LENGTH(WRAM);
 

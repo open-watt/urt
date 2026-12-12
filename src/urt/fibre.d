@@ -189,6 +189,13 @@ nothrow @nogc:
     bool was_aborted() const pure
         => aborted;
 
+    // A foreign RTOS may delete a suspended task without unwinding its C stack.
+    package(urt) void abandon()
+    {
+        assert(co_active() != fibre, "Can't abandon the current fibre!");
+        finished = true;
+    }
+
     size_t stack_size() const pure
     {
         assert(fibre, "Fibre not created!");

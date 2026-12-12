@@ -42,14 +42,12 @@ extern(C) void sys_init()
     else version (BL618)
     {
         import urt.driver.bl_common.uart : uart0_early_init;
+        uart0_early_init(23, 22, 2_000_000);
         version (BL618WifiTrace)
         {
             import urt.driver.bl618.wifi_trace : trace_init;
-            uart0_early_init(23, 22, 2_000_000);
             trace_init();
         }
-        else
-            uart0_early_init(21, 22, 2_000_000);
     }
 
     uart0_hw_puts(chip_name ~ ": sys_init\n");

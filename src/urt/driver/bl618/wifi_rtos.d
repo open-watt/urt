@@ -470,3 +470,40 @@ extern(C++) final class RadioWait : AwakenEvent
     bool delegate() nothrow @nogc operation;
     bool succeeded;
 }
+
+version (BL618Ble)
+{
+    extern(C) extern __gshared Queue* xRwmainQueue;
+
+    // Caller keeps interrupts masked through the post, so an ISR cannot
+    // consume the last slot between this check and the controller enqueue.
+    package bool controller_queue_ready()
+        => xRwmainQueue && xRwmainQueue.ring.available() >= xRwmainQueue.width;
+}
+
+version (BL618Ble) extern(C)
+{
+    // The controller uses FreeRTOS success values and passes capacity before item size.
+    int btblecontroller_task_new(TaskEntry entry, const(char)* name, int words, void* arg, int priority, Task** handle)
+    {
+        if (words <= 0 || words > ushort.max)
+            return 0;
+        return rtos_task_create(entry, name, 0, cast(ushort)words, arg, priority, handle) == 0;
+    }
+    void btblecontroller_task_delete(Task* task) { rtos_task_delete(task); }
+    void btblecontroller_TaskDelay(uint ms) { rtos_task_suspend(cast(int)ms); }
+    Queue* btblecontroller_queue_new(uint count, uint width)
+    {
+        Queue* queue;
+        return rtos_queue_create(width, count, &queue) == 0 ? queue : null;
+    }
+    void btblecontroller_queue_free(Queue* queue) { rtos_queue_delete(queue); }
+    // On-chip HCI also posts from the main thread. Only a radio fibre can
+    // yield for queue space. The controller propagates a failed post to HCI.
+    int btblecontroller_queue_send(Queue* queue, void* message, int timeout)
+        => rtos_queue_write(queue, message, running ? timeout : 0, false) == 0;
+    int btblecontroller_queue_send_fromisr(Queue* queue, void* message)
+        => rtos_queue_write(queue, message, 0, true) == 0;
+    int btblecontroller_queue_recv(Queue* queue, void* message, int timeout)
+        => rtos_queue_read(queue, message, timeout, false) == 0;
+}

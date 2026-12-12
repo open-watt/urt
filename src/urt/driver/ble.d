@@ -7,6 +7,8 @@ version (Windows)
     public import urt.driver.windows.ble;
 else version (Espressif)
     public import urt.driver.esp32.ble;
+else version (BL618Ble)
+    public import urt.driver.bl618.ble;
 else
     enum uint num_ble = 0;
 
@@ -303,13 +305,18 @@ BLEAdv ble_adv_start(ref BLE ble, ref const BLEAdvConfig cfg)
 }
 
 // Stop a specific advertisement. Pass the handle returned by
-// ble_adv_start. The handle is invalid after this call.
-void ble_adv_stop(ref BLE ble, BLEAdv adv)
+// ble_adv_start. On failure the handle remains valid for retry.
+bool ble_adv_stop(ref BLE ble, BLEAdv adv)
 {
     static if (num_ble == 0)
         assert(false, "no BLE on this platform");
+    else static if (is(typeof(ble_hw_adv_stop(ble.port, adv)) == bool))
+        return ble_hw_adv_stop(ble.port, adv);
     else
+    {
         ble_hw_adv_stop(ble.port, adv);
+        return true;
+    }
 }
 
 // --- Connection (central role) ---

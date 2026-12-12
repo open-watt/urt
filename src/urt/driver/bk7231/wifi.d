@@ -22,7 +22,8 @@ enum ubyte wifi_max_ap_clients = native_ap ? remote_station_capacity : 0;
 enum ubyte wifi_default_ap_clients = wifi_max_ap_clients;
 enum bool wifi_supports_apsta = native_ap && wifi_max_ap_clients > 1;
 enum bool wifi_ap_follows_sta_channel = wifi_supports_apsta;
-enum remote_station_capacity = 1;
+version (BekenBdk) enum remote_station_capacity = 2;
+else enum remote_station_capacity = 1;
 
 version (BK7231N) enum native_ap = true;
 else enum native_ap = false;

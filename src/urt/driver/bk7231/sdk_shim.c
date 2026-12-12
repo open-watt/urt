@@ -12,7 +12,40 @@ extern UINT32 flash_read(char *buffer, UINT32 length, UINT32 address);
 extern UINT32 flash_write(char *buffer, UINT32 length, UINT32 address);
 
 extern void bk_send_string(unsigned char uport, const char *string);
+#if OW_BEKEN_BDK
+#include "include.h"
+#include "BkDriverFlash.h"
+
+extern bk_logic_partition_t *__real_bk_flash_get_info(bk_partition_t partition);
+extern int uart_print_port;
+
+bk_logic_partition_t *__wrap_bk_flash_get_info(bk_partition_t partition)
+{
+    // The Tuya bootloader layout keeps the factory RF TLVs at 0x1d0000.
+    static const bk_logic_partition_t factory_rf = {
+        .partition_owner = BK_FLASH_EMBEDDED,
+        .partition_description = "RF Firmware",
+        .partition_start_addr = 0x1d0000,
+        .partition_length = 0x1000,
+        .partition_options = PAR_OPT_READ_EN | PAR_OPT_WRITE_DIS,
+    };
+    if (partition == BK_PARTITION_RF_FIRMWARE)
+        return (bk_logic_partition_t *)&factory_rf;
+    return __real_bk_flash_get_info(partition);
+}
+
+void set_printf_port(unsigned char port)
+{
+    uart_print_port = port;
+}
+
+static unsigned char get_printf_port(void)
+{
+    return uart_print_port;
+}
+#else
 extern unsigned char get_printf_port(void);
+#endif
 extern void urt_log_vendor(const char *msg, unsigned len);
 
 void sta_ip_start(void)
@@ -31,6 +64,14 @@ void net_wlan_remove_netif(void *mac)
 {
     (void)mac;
 }
+
+#if OW_BEKEN_BDK
+void net_wlan_add_netif(void *mac)
+{
+    // OpenWatt owns the IP interfaces.
+    (void)mac;
+}
+#endif
 
 int __wrap_printf(const char *fmt, ...)
 {

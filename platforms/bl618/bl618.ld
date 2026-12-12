@@ -31,7 +31,7 @@ MEMORY
      * alias (OCRAM_DMA below); the cached window covers the lower 256K. */
     OCRAM    (rwx) : ORIGIN = 0x62FC0000, LENGTH = 256K
     OCRAM_DMA(rw)  : ORIGIN = 0x23000000, LENGTH = 64K
-    WRAM     (rwx) : ORIGIN = 0x23010000, LENGTH = 160K
+    WRAM     (rwx) : ORIGIN = 0x23010000, LENGTH = 160K - (DEFINED(btble_controller_init) ? 32K : 0)
     PSRAM    (rwx) : ORIGIN = 0xA8000000, LENGTH = 4M
     HBNRAM   (rw)  : ORIGIN = 0x20010040, LENGTH = 0xFB0
 }

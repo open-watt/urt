@@ -94,7 +94,18 @@ uint programmed_baud()
     immutable uint v = _regs.get(uart_base + 0x08);
     if ((v & 0xFFFF) != v >> 16)
         return 0;
-    return cast(uint)((40_000_000UL + ((v & 0xFFFF) + 1) / 2) / ((v & 0xFFFF) + 1));
+    version (BL618)
+        immutable uint clock = (_regs.get(hbn_glb) & 1) ? 40_000_000 : 32_000_000;
+    else
+        enum uint clock = 40_000_000;
+    immutable uint period = (v & 0xFFFF) + 1;
+    return (clock + period / 2) / period;
+}
+
+version (BL618)
+{
+    private enum size_t hbn_glb = 0x2000_F030;
+    void select_crystal() { mmio_write(hbn_glb, _regs.get(hbn_glb) | 1); }
 }
 
 uint rx_gap_bits() => _regs.get(uart_base + 0x18) + 1;

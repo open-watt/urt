@@ -29,6 +29,8 @@ else version (BL618)
     public import urt.driver.bl618.timer;
 else version (Beken)
     public import urt.driver.bk7231.timer;
+else version (AmebaD)
+    public import urt.driver.ameba.timer;
 else version (RP2350)
     public import urt.driver.rp2350.timer;
 else version (MT7621)

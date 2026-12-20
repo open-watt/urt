@@ -167,6 +167,11 @@ else ifneq ($(filter bk7231n bk7231t,$(PLATFORM)),)
     TLSF_DEFINES := -DTLSF_SL_INDEX_COUNT_LOG2=4 -DTLSF_FL_INDEX_MAX=18
     OS = baremetal
     RAM_IMAGE ?= raw
+else ifeq ($(PLATFORM),rtl8720)
+    BUILDNAME := rtl8720
+    PROCESSOR := cortex-m33
+    STRICT_ALIGN := 0
+    OS = baremetal
 else ifeq ($(PLATFORM),rp2350)
     # Raspberry Pi RP2350 -- dual Cortex-M33, 150MHz, 520KB SRAM, XIP QSPI flash
     BUILDNAME := rp2350
@@ -522,6 +527,9 @@ ifeq ($(ARCH),xtensa)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/xtensa)
   endif
 endif
+ifeq ($(PLATFORM),rtl8720)
+    URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/ameba)
+endif
 ifeq ($(PLATFORM),rp2350)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/rp2350)
 endif
@@ -606,10 +614,15 @@ endif
 ifeq ($(PLATFORM),bl618)
     DFLAGS := $(DFLAGS) -d-version=BL618 -d-version=Bouffalo -d-version=CRuntime_Picolibc
 endif
-ifeq ($(PLATFORM),rp2350)
-    DFLAGS := $(DFLAGS) -d-version=RP2350 -d-version=CRuntime_Picolibc
-    # SRAM is 520 KB; urt.driver.rp2350.heap sizes the TLSF control block to match.
+ifneq ($(filter rtl8720 rp2350,$(PLATFORM)),)
+    DFLAGS := $(DFLAGS) -d-version=SingleSRAM -d-version=CRuntime_Picolibc
     TLSF_DEFINES := -DTLSF_FL_INDEX_MAX=20
+endif
+ifeq ($(PLATFORM),rtl8720)
+    DFLAGS := $(DFLAGS) -d-version=Realtek -d-version=AmebaD
+endif
+ifeq ($(PLATFORM),rp2350)
+    DFLAGS := $(DFLAGS) -d-version=RP2350
 endif
 ifeq ($(PLATFORM),mt7621)
     DFLAGS := $(DFLAGS) -d-version=MT7621 -d-version=CRuntime_Picolibc
@@ -883,6 +896,9 @@ ifeq ($(COMPILER),ldc)
       else ifneq ($(filter bk7231n bk7231t,$(PLATFORM)),)
         BAREMETAL_DIR  := $(URT_SRCDIR)/urt/driver/bk7231
         BAREMETAL_SRCS := start.S boot_handlers.S portasm.s
+      else ifeq ($(PLATFORM),rtl8720)
+        BAREMETAL_DIR  := $(URT_SRCDIR)/urt/driver/ameba
+        BAREMETAL_SRCS := start.S
       else ifeq ($(PLATFORM),rp2350)
         BAREMETAL_DIR  := $(URT_SRCDIR)/urt/driver/rp2350
         BAREMETAL_SRCS := start.S

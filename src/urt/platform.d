@@ -35,6 +35,7 @@ else version (BL808)        enum string Platform = "BL808";
 else version (BL618)        enum string Platform = "BL618";
 else version (BK7231N)      enum string Platform = "BK7231N";
 else version (BK7231T)      enum string Platform = "BK7231T";
+else version (AmebaD)       enum string Platform = "RTL8720DN";
 else version (RP2350)       enum string Platform = "RP2350";
 else version (MT7621)       enum string Platform = "MT7621";
 else version (IPQ4018)      enum string Platform = "IPQ4018";

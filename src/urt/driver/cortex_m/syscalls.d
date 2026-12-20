@@ -1,14 +1,10 @@
-// STM32 newlib/picolibc syscall stubs
-//
-// Minimal stubs to satisfy picolibc's syscall requirements.
-// Same pattern as RP2350 -- most are no-ops for baremetal.
-module urt.driver.stm32.syscalls;
+module urt.driver.cortex_m.syscalls;
 
 @nogc nothrow:
 
 extern(C) int _write(int fd, const void* buf, size_t count)
 {
-    import urt.driver.stm32.uart : uart0_hw_puts;
+    import urt.driver.uart : uart0_hw_puts;
     if (fd == 1 || fd == 2)
         uart0_hw_puts((cast(const(char)*)buf)[0 .. count]);
     return cast(int)count;

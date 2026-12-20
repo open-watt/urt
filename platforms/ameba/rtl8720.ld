@@ -1,0 +1,74 @@
+ENTRY(Reset_Handler)
+EXTERN(_write _read _close _lseek _fstat _isatty _exit _kill _getpid)
+EXTERN(_Dmodule_ref __errno_location stdout)
+
+MEMORY
+{
+    FLASH (rx) : ORIGIN = 0x0E000020, LENGTH = 2M - 32
+    SRAM (rwx) : ORIGIN = 0x10005000, LENGTH = 0x10077000 - 0x10005000
+}
+
+SECTIONS
+{
+    .text :
+    {
+        _text_start = .;
+        *(.text .text.*)
+        _text_end = .;
+    } > FLASH
+    .rodata : { *(.rodata .rodata.*) } > FLASH
+    .eh_frame :
+    {
+        __eh_frame_start = .;
+        KEEP(*(.eh_frame .eh_frame_hdr))
+    } > FLASH
+    .gcc_except_table : { *(.gcc_except_table .gcc_except_table.*) } > FLASH
+    .init_array : ALIGN(4)
+    {
+        __init_array_start = .;
+        KEEP(*(SORT(.init_array.*)))
+        KEEP(*(.init_array))
+        __init_array_end = .;
+    } > FLASH
+    .ARM.exidx :
+    {
+        __exidx_start = .;
+        *(.ARM.exidx* .gnu.linkonce.armexidx.*)
+        __exidx_end = .;
+    } > FLASH
+    .ARM.extab : { *(.ARM.extab* .gnu.linkonce.armextab.*) } > FLASH
+
+    .data :
+    {
+        KEEP(*(.image2.entry))
+        . = ALIGN(512);
+        KEEP(*(.vector_table))
+        *(.got .got.* .data .data.* .ramfunc .ramfunc.*)
+        . = ALIGN(8);
+    } > SRAM AT > FLASH
+
+    .tdata : ALIGN(8)
+    {
+        *(.tdata .tdata.*)
+        . = ALIGN(8);
+    } > SRAM AT > FLASH
+    _zero_start = ADDR(.tdata) + SIZEOF(.tdata);
+    .tbss (NOLOAD) : { *(.tbss .tbss.*) } > SRAM
+    _tls_base = ((SIZEOF(.tdata) ? ADDR(.tdata) : ADDR(.tbss)) - 8) & ~(MAX(ALIGNOF(.tdata), ALIGNOF(.tbss)) - 1);
+    .bss MAX(_zero_start, ADDR(.tbss) + SIZEOF(.tbss)) (NOLOAD) :
+    {
+        . = ALIGN(8);
+        *(.bss .bss.* COMMON)
+        . = ALIGN(8);
+        _zero_end = .;
+    } > SRAM
+
+    __heap_start = _zero_end;
+    _stack_top = ORIGIN(SRAM) + LENGTH(SRAM);
+    _stack_low = _stack_top - 32K;
+    __heap_end = _stack_low;
+    ASSERT(__heap_end > __heap_start, "KM4 SRAM exhausted")
+    ASSERT((__vector_table & 511) == 0, "KM4 vector alignment")
+
+    /DISCARD/ : { *(.comment .note.* .gnu.hash .gnu.linkonce.*) }
+}

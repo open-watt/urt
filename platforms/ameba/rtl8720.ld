@@ -1,4 +1,5 @@
 ENTRY(Reset_Handler)
+PROVIDE(XTAL_ClkGet = 0x1010e4e9);
 EXTERN(_write _read _close _lseek _fstat _isatty _exit _kill _getpid)
 EXTERN(_Dmodule_ref __errno_location stdout)
 

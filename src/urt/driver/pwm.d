@@ -9,6 +9,8 @@ import urt.result : InternalResult, Result;
 
 version (Espressif)
     public import urt.driver.esp32.pwm;
+else version (AmebaD)
+    public import urt.driver.ameba.pwm;
 else version (RP2350)
     public import urt.driver.rp2350.pwm;
 else version (STM32)

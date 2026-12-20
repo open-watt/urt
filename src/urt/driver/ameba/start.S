@@ -18,7 +18,7 @@ __vector_table:
     .rept 6
     .word   fault_entry
     .endr
-    .word   0, 0, 0, fault_entry, fault_entry, 0, fault_entry, fault_entry
+    .word   0, 0, 0, fault_entry, fault_entry, 0, fault_entry, ameba_systick
     .rept 64
     .word   _nvic_dispatch
     .endr
@@ -63,6 +63,7 @@ Reset_Handler:
     blx     r0
     b       4b
 5:
+    bl      ameba_timer_init
     movs    r0, #0
     movs    r1, #0
     movs    r7, #0

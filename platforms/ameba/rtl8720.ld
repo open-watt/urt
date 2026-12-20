@@ -1,4 +1,7 @@
 ENTRY(Reset_Handler)
+PROVIDE(EFUSE_LogicalMap_Read = 0x1010ae99);
+PROVIDE(FLASH_RxCmd = 0x1010b415);
+PROVIDE(IPC_INTRequest = 0x1010c941);
 PROVIDE(CPU_ClkGet = 0x1010e515);
 PROVIDE(XTAL_ClkGet = 0x1010e4e9);
 EXTERN(_write _read _close _lseek _fstat _isatty _exit _kill _getpid)

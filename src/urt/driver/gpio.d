@@ -43,6 +43,8 @@ import urt.result : InternalResult, Result;
 
 version (Bouffalo)
     public import urt.driver.bl_common.gpio;
+else version (AmebaD)
+    public import urt.driver.ameba.gpio;
 else version (Beken)
     public import urt.driver.bk7231.gpio;
 else version (Espressif)

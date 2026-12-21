@@ -1,6 +1,11 @@
 ENTRY(Reset_Handler)
 PROVIDE(EFUSE_LogicalMap_Read = 0x1010ae99);
 PROVIDE(FLASH_RxCmd = 0x1010b415);
+PROVIDE(FLASH_TxData12B = 0x1010b60d);
+PROVIDE(FLASH_Erase = 0x1010b70d);
+/* A board that reserves a filesystem window in flash defines both as physical offsets. */
+PROVIDE(__filesystem_start = 0);
+PROVIDE(__filesystem_end = 0);
 PROVIDE(IPC_INTRequest = 0x1010c941);
 PROVIDE(BKUP_Set = 0x1010a8d5);
 PROVIDE(BOOT_Reason = 0x1010a929);

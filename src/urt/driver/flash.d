@@ -59,6 +59,8 @@ else version (RP2350)
     private import port = urt.driver.rp2350.flash;
 else version (STM32)
     private import port = urt.driver.stm32.flash;
+else version (AmebaD)
+    private import port = urt.driver.ameba.flash;
 else version (Embedded)
     version = NoFlash;
 else

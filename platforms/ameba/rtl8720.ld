@@ -11,6 +11,8 @@ PROVIDE(BKUP_Set = 0x1010a8d5);
 PROVIDE(BOOT_Reason = 0x1010a929);
 PROVIDE(CPU_ClkGet = 0x1010e515);
 PROVIDE(XTAL_ClkGet = 0x1010e4e9);
+PROVIDE(DelayUs = 0x1010a949);
+PROVIDE(DelayMs = 0x1010a995);
 EXTERN(_write _read _close _lseek _fstat _isatty _exit _kill _getpid)
 EXTERN(_Dmodule_ref __errno_location stdout)
 

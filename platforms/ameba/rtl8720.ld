@@ -13,6 +13,8 @@ PROVIDE(CPU_ClkGet = 0x1010e515);
 PROVIDE(XTAL_ClkGet = 0x1010e4e9);
 PROVIDE(DelayUs = 0x1010a949);
 PROVIDE(DelayMs = 0x1010a995);
+PROVIDE(p_rom_ssl_ram_map = 0x10001348);
+PROVIDE(rom_ssl_ram_map = 0x1000134c);
 EXTERN(_write _read _close _lseek _fstat _isatty _exit _kill _getpid)
 EXTERN(_Dmodule_ref __errno_location stdout)
 
@@ -32,7 +34,7 @@ SECTIONS
         *(.text .text.*)
         _text_end = .;
     } > FLASH
-    .rodata : { *(.rodata .rodata.*) } > FLASH
+    .rodata : { *(.rodata .rodata.* .image2.ram.rodata* .image2.net.ram.rodata*) } > FLASH
     .eh_frame :
     {
         __eh_frame_start = .;
@@ -60,6 +62,8 @@ SECTIONS
         . = ALIGN(512);
         KEEP(*(.vector_table))
         *(.got .got.* .data .data.* .ramfunc .ramfunc.*)
+        /* Realtek's WLAN driver keeps its interrupt-path code and data in SRAM. */
+        *(.image2.ram.text* .image2.net.ram.text* .image2.ram.data* .image2.net.ram.data*)
         . = ALIGN(8);
     } > SRAM AT > FLASH
 
@@ -74,7 +78,14 @@ SECTIONS
     .bss MAX(_zero_start, ADDR(.tbss) + SIZEOF(.tbss)) (NOLOAD) :
     {
         . = ALIGN(8);
-        *(.bss .bss.* COMMON)
+        /* DMA descriptors and buffers, to be mapped non-cacheable when the data cache is on. The
+         * driver ships them as initialised data, but they are all zero. */
+        . = ALIGN(32);
+        __ram_nocache_start__ = .;
+        *(.bdsram.data* .image2.ram.bdsram.data* .image2.net.ram.bdsram.data*)
+        . = ALIGN(32);
+        __ram_nocache_end__ = .;
+        *(.bss .bss.* .image2.ram.bss* .image2.net.ram.bss* COMMON)
         . = ALIGN(8);
         _zero_end = .;
     } > SRAM

@@ -22,12 +22,12 @@ def check(image):
     ram = read_segment(0x10005000)
     assert not read_segment(0x02000020)
     assert len(image) - offset < 4096 and all(b == 255 for b in image[offset:])
-    assert len(ram) <= 0x10077000 - 0x10005000 - 32768
+    assert len(ram) <= 0x10076C00 - 0x10005000 - 32768
     entry, wake, vectors, marker = struct.unpack_from("<III8s", ram)
     assert wake == 0 and marker == b"RTKWin\0\xff"
     assert vectors % 512 == 0 and vectors >= 0x10005020
     stack, reset, *handlers = struct.unpack_from("<80I", ram, vectors - 0x10005000)
-    assert stack == 0x10077000 and reset == entry
+    assert stack == 0x10076C00 and reset == entry
     assert len(set(handlers[-64:])) == 1 and handlers[-1]
     for pc in [entry, *handlers]:
         if pc:

@@ -1,10 +1,7 @@
 module urt.driver.ameba.identity;
 
-import core.volatile : volatileLoad, volatileStore;
-import urt.driver.ameba.timer : mtime_read;
+import urt.driver.ameba.km0 : km0_park, km0_release;
 import urt.driver.irq : irq_critical;
-import urt.driver.timer : TimerRequest, periodic_set, timer_cancel;
-import urt.time : dur;
 import urt.hash : fnv1a64;
 
 nothrow @nogc:
@@ -16,35 +13,7 @@ ulong chip_unique_id()
     return flash_id();
 }
 
-// A timed-out request may already be in KM0's interrupt snapshot. Keep draining it
-// on SysTick rather than clearing the bit underneath the handler.
-private void drain_flash_request(void*)
-{
-    if (_draining && parked())
-    {
-        release_km0();
-        timer_cancel(_drain);
-        _draining = false;
-    }
-}
-
 private:
-
-enum ipc = 0x4000_6000;
-enum channel = 2;
-enum request = 1u << channel;
-__gshared bool _draining;
-__gshared TimerRequest _drain;
-
-bool pending() => (volatileLoad(cast(uint*)(ipc + 0x14)) & request) != 0;
-
-// KM0 ROM clears the request immediately before dispatching the two-WFE handler.
-bool parked() => !pending() && (volatileLoad(cast(uint*)0x4800_0204) & (1u << 4)) != 0;
-
-void release_km0()
-{
-    asm @nogc nothrow { "dsb sy; sev" ::: "memory"; }
-}
 
 ulong factory_id()
 {
@@ -62,27 +31,14 @@ ulong factory_id()
     return id ? id : 1;
 }
 
-// The factory KM0 parks on IPC channel 2 while ROM temporarily takes SPIC out of XIP mode.
 ulong flash_id()
 {
     ubyte[12] data;
     {
         auto guard = irq_critical();
-        if (_draining || pending() || !(volatileLoad(cast(uint*)(ipc + 0x1c)) & request))
+        if (!km0_park())
             return 0;
-        volatileStore(cast(uint*)(ipc + 0x20 + 4 * channel), 0u);
-        IPC_INTRequest(ipc, channel);
-        asm @nogc nothrow { "dsb sy" ::: "memory"; }
-        immutable start = mtime_read();
-        while (!parked())
-        {
-            if (mtime_read() - start >= 328)
-            {
-                _draining = periodic_set(_drain, dur!"msecs"(10), &drain_flash_request);
-                return 0;
-            }
-        }
-        scope(exit) release_km0();
+        scope(exit) km0_release();
 
         FLASH_RxCmd(0x9f, 3, data.ptr);
         if (data[0] != 0x68 || data[1] != 0x40 || data[2] != 0x16)
@@ -97,5 +53,4 @@ ulong flash_id()
 }
 
 extern(C) uint EFUSE_LogicalMap_Read(ubyte* map);
-extern(C) void IPC_INTRequest(uint ipc, ubyte channel);
 extern(C) void FLASH_RxCmd(ubyte cmd, uint length, ubyte* data);

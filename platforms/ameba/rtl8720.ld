@@ -2,6 +2,8 @@ ENTRY(Reset_Handler)
 PROVIDE(EFUSE_LogicalMap_Read = 0x1010ae99);
 PROVIDE(FLASH_RxCmd = 0x1010b415);
 PROVIDE(IPC_INTRequest = 0x1010c941);
+PROVIDE(BKUP_Set = 0x1010a8d5);
+PROVIDE(BOOT_Reason = 0x1010a929);
 PROVIDE(CPU_ClkGet = 0x1010e515);
 PROVIDE(XTAL_ClkGet = 0x1010e4e9);
 EXTERN(_write _read _close _lseek _fstat _isatty _exit _kill _getpid)
@@ -10,7 +12,9 @@ EXTERN(_Dmodule_ref __errno_location stdout)
 MEMORY
 {
     FLASH (rx) : ORIGIN = 0x0E000020, LENGTH = 2M - 32
-    SRAM (rwx) : ORIGIN = 0x10005000, LENGTH = 0x10077000 - 0x10005000
+    SRAM (rwx) : ORIGIN = 0x10005000, LENGTH = 0x10076C00 - 0x10005000
+    /* Above the stack and below the boot ROM's areas, so neither startup nor the bootloader touches it. */
+    PERSIST (rw) : ORIGIN = 0x10076C00, LENGTH = 1K
 }
 
 SECTIONS
@@ -67,6 +71,17 @@ SECTIONS
         . = ALIGN(8);
         _zero_end = .;
     } > SRAM
+
+    /* @persist: never zeroed or loaded; prior contents survive a reset. */
+    .persist (NOLOAD) : ALIGN(8)
+    {
+        _persist_start = .;
+        *(.persist .persist.*)
+        . = ALIGN(8);
+        _persist_end = .;
+    } > PERSIST
+    __reset_record = ORIGIN(PERSIST) + LENGTH(PERSIST) - 16;
+    ASSERT(_persist_end <= __reset_record, "@persist overlaps the reset record")
 
     __heap_start = _zero_end;
     _stack_top = ORIGIN(SRAM) + LENGTH(SRAM);

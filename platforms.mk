@@ -529,6 +529,9 @@ ifeq ($(ARCH),xtensa)
 endif
 ifeq ($(PLATFORM),rtl8720)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/ameba)
+else ifeq ($(CONFIG)$(filter windows linux ubuntu freebsd,$(OS)),unittest$(OS))
+    # Hosted unit tests also check AmebaD's reset-cause decoder; the module's hardware code is AmebaD-only.
+    URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ameba/reset.d
 endif
 ifeq ($(PLATFORM),rp2350)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/rp2350)

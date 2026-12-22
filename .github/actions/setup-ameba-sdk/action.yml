@@ -1,0 +1,17 @@
+name: Setup AmebaD SDK files
+description: Restore or fetch the pinned Realtek WLAN archives and ROM symbol map into .ameba-sdk.
+
+runs:
+  using: composite
+  steps:
+    - name: Cache AmebaD SDK files
+      id: sdk
+      uses: actions/cache@v5
+      with:
+        path: .ameba-sdk
+        key: ameba-sdk-${{ hashFiles('tools/fetch_ameba_sdk.sh') }}
+
+    - name: Fetch AmebaD SDK files
+      if: steps.sdk.outputs.cache-hit != 'true'
+      shell: bash
+      run: sh tools/fetch_ameba_sdk.sh .ameba-sdk

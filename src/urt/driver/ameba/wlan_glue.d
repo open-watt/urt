@@ -8,6 +8,7 @@ module urt.driver.ameba.wlan_glue;
 
 version (AmebaD):
 
+import urt.driver.ameba.gpio : gpio_pad_shutdown;
 import urt.driver.ameba.ipc : ipc_send;
 import urt.driver.irq : irq_handler_set, irq_line_disable, irq_line_enable, irq_line_set_priority;
 import urt.log;
@@ -109,6 +110,22 @@ uint EFUSE_LogicalMap_Write(uint address, uint count, ubyte* data)
     return 0;
 }
 
+
+// Driver messages printed through rtl_stdio.c, without the trailing line break.
+void ameba_wlan_print(const(char)* text, size_t length)
+{
+    const(char)[] line = text[0 .. length];
+    while (line.length && (line[$ - 1] == '\n' || line[$ - 1] == '\r'))
+        line = line[0 .. $ - 1];
+    if (line.length)
+        writeDebug("wlan: ", line);
+}
+
+// Antenna diversity switches its pads on and off; ENABLE is 1, as in the SDK.
+void PAD_CMD(ubyte pin, ubyte enable)
+{
+    gpio_pad_shutdown(pin, enable == 0);
+}
 
 // The driver tells KM0 about firmware and power state on the shared channels.
 

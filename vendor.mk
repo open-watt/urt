@@ -33,6 +33,18 @@ endif
 
 endif
 
+# Realtek's AmebaD station driver, from tools/fetch_ameba_sdk.sh or a full SDK checkout.
+ifeq ($(PLATFORM)$(AMEBA_WLAN),rtl87201)
+  AMEBA_SDK_ROOT ?= $(URT_ROOT).ameba-sdk
+  AMEBA_ASDK      := $(AMEBA_SDK_ROOT)/project/realtek_amebaD_va0_example/GCC-RELEASE/project_hp/asdk
+  AMEBA_WLAN_LIBS := $(AMEBA_ASDK)/lib/application/lib_wlan.a $(AMEBA_ASDK)/lib/application/lib_wps.a
+  # The fetch script turns the SDK's ROM symbol map into PROVIDEs, so uRT's definitions win.
+  AMEBA_ROM_LD    := $(AMEBA_SDK_ROOT)/rom_symbols_provide.ld
+  AMEBA_WLAN_SRC  := $(URT_SRCDIR)/urt/driver/ameba/rtl_stdio.c
+  DFLAGS := $(DFLAGS) -d-version=AmebaWlan $(addprefix -L,$(AMEBA_WLAN_LIBS) $(AMEBA_ROM_LD)) \
+      $(addprefix -L--undefined=,rltk_wlan_init rltk_wlan_start rltk_wlan_deinit rltk_wlan_control)
+endif
+
 # BAREMETAL_SPECS routes a bare cross-gcc to picolibc's hosted headers.
 ifdef TLSF_DIR
   ifneq ($(PLATFORM),bl808_d0)
@@ -87,6 +99,16 @@ $(OBJDIR)/bl_std/%.o: $(BL_STD_DIR)/src/%.c
 	$(BAREMETAL_GCC) $(BL_STD_CFLAGS) -c -o $@ $<
 endif
 
+ifdef AMEBA_WLAN_SRC
+  AMEBA_WLAN_OBJS = $(OBJDIR)/ameba_wlan/rtl_stdio.o
+  AMEBA_WLAN_CFLAGS := $(BAREMETAL_CFLAGS) $(BAREMETAL_SPECS) -ffreestanding -Os \
+      -ffunction-sections -fdata-sections
+$(OBJDIR)/ameba_wlan/%.o: $(dir $(AMEBA_WLAN_SRC))%.c
+	@for f in $(AMEBA_ROM_LD) $(AMEBA_WLAN_LIBS); do test -f $$f || { echo "missing $$f: run tools/fetch_ameba_sdk.sh $(AMEBA_SDK_ROOT)" >&2; exit 1; }; done
+	@mkdir -p $(OBJDIR)/ameba_wlan
+	$(BAREMETAL_GCC) $(AMEBA_WLAN_CFLAGS) -c -o $@ $<
+endif
+
 ifdef MBEDTLS_LIB
 $(OBJDIR)/mbedtls/%.o: $(dir $(MBEDTLS_SHIM_SRC))%.c
 	@mkdir -p $(OBJDIR)/mbedtls
@@ -94,4 +116,4 @@ $(OBJDIR)/mbedtls/%.o: $(dir $(MBEDTLS_SHIM_SRC))%.c
 endif
 
 # Single aggregate for consumers to link; the per-blob lists above are private.
-VENDOR_OBJS = $(TLSF_OBJS) $(BL_WIFI_OBJS) $(BL_STD_OBJS) $(MBEDTLS_OBJS)
+VENDOR_OBJS = $(TLSF_OBJS) $(BL_WIFI_OBJS) $(BL_STD_OBJS) $(MBEDTLS_OBJS) $(AMEBA_WLAN_OBJS)

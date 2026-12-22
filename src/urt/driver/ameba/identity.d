@@ -14,19 +14,28 @@ ulong chip_unique_id()
     return flash_id();
 }
 
+/// Where the eFuse logical map keeps the Wi-Fi address.
+enum size_t efuse_mac_offset = 0x11a;
+
+/// Whether an eFuse Wi-Fi address was programmed: not blank, erased or the SDK's placeholder.
+bool efuse_mac_programmed(scope const(ubyte)[] mac)
+{
+    static immutable ubyte[6] blank = 0;
+    static immutable ubyte[6] erased = 0xff;
+    static immutable ubyte[6] fallback = [0, 0xe0, 0x4c, 0x87, 0x21, 1];
+    return mac != blank[] && mac != erased[] && mac != fallback[];
+}
+
 private:
 
 ulong factory_id()
 {
     align(4) ubyte[1024] map;
-    if (!EFUSE_LogicalMap_Read(map.ptr))
+    if (!rom_EFUSE_LogicalMap_Read(map.ptr))
         return 0;
 
-    const mac = map[0x11a .. 0x120];
-    static immutable ubyte[6] blank = 0;
-    static immutable ubyte[6] erased = 0xff;
-    static immutable ubyte[6] fallback = [0, 0xe0, 0x4c, 0x87, 0x21, 1];
-    if (mac == blank[] || mac == erased[] || mac == fallback[])
+    const mac = map[efuse_mac_offset .. efuse_mac_offset + 6];
+    if (!efuse_mac_programmed(mac))
         return 0;
     immutable id = fnv1a64(mac);
     return id ? id : 1;
@@ -61,7 +70,7 @@ ulong flash_id()
 
 version (AmebaD)
 {
-    extern(C) uint EFUSE_LogicalMap_Read(ubyte* map);
+    extern(C) uint rom_EFUSE_LogicalMap_Read(ubyte* map);
     extern(C) void FLASH_RxCmd(ubyte cmd, uint length, ubyte* data);
 }
 else version (unittest)
@@ -73,7 +82,7 @@ else version (unittest)
     __gshared bool parked;
     __gshared uint commands;
 
-    uint EFUSE_LogicalMap_Read(ubyte* map)
+    uint rom_EFUSE_LogicalMap_Read(ubyte* map)
     {
         map[0x11a .. 0x120] = address[];
         return 1;

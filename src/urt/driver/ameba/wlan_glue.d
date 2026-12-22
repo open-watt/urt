@@ -9,6 +9,7 @@ module urt.driver.ameba.wlan_glue;
 version (AmebaD):
 
 import urt.driver.ameba.gpio : gpio_pad_shutdown;
+import urt.driver.ameba.identity : chip_unique_id, efuse_mac_offset, efuse_mac_programmed;
 import urt.driver.ameba.ipc : ipc_send;
 import urt.driver.irq : irq_handler_set, irq_line_disable, irq_line_enable, irq_line_set_priority;
 import urt.log;
@@ -103,6 +104,22 @@ void irq_disable(int irq)
 }
 
 
+/// The driver takes its Wi-Fi address from the eFuse map. A board without one gets 02:13:37
+/// and the low 24 bits of the chip ID, so its last bytes match the ID shown when peering.
+uint EFUSE_LogicalMap_Read(ubyte* map)
+{
+    if (!rom_EFUSE_LogicalMap_Read(map))
+        return 0;
+    ubyte[] mac = map[efuse_mac_offset .. efuse_mac_offset + 6];
+    if (!efuse_mac_programmed(mac))
+    {
+        immutable id = chip_unique_id();
+        immutable ubyte[6] generated = [0x02, 0x13, 0x37, cast(ubyte)(id >> 16), cast(ubyte)(id >> 8), cast(ubyte)id];
+        mac[] = generated[];
+    }
+    return 1;
+}
+
 /// The driver can program logical eFuse from its configuration paths; this board's eFuse is never written.
 uint EFUSE_LogicalMap_Write(uint address, uint count, ubyte* data)
 {
@@ -120,6 +137,8 @@ void ameba_wlan_print(const(char)* text, size_t length)
     if (line.length)
         writeDebug("wlan: ", line);
 }
+
+uint rom_EFUSE_LogicalMap_Read(ubyte* map);
 
 // Antenna diversity switches its pads on and off; ENABLE is 1, as in the SDK.
 void PAD_CMD(ubyte pin, ubyte enable)

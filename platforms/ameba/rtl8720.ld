@@ -1,5 +1,7 @@
 ENTRY(Reset_Handler)
 PROVIDE(EFUSE_LogicalMap_Read = 0x1010ae99);
+/* The ROM routine itself, for callers that must not see the WLAN glue's MAC fill-in. */
+PROVIDE(rom_EFUSE_LogicalMap_Read = 0x1010ae99);
 PROVIDE(FLASH_RxCmd = 0x1010b415);
 PROVIDE(FLASH_TxData12B = 0x1010b60d);
 PROVIDE(FLASH_Erase = 0x1010b70d);

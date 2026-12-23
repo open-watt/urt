@@ -364,34 +364,73 @@ Result load_certificate(const(ubyte)[] cert_data, out CertRef cert)
         if (cert_data.length == 0)
             return InternalResult.invalid_parameter;
 
-        const(ubyte)[] der = cert_data;
-        Array!ubyte decoded;
-
-        if (is_pem(cast(const(char)[])cert_data))
-        {
-            decoded = decode_pem(cast(const(char)[])cert_data);
-            if (decoded.length == 0)
-                return InternalResult.data_error;
-            der = decoded[];
-        }
-
         cert.store = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, null);
         if (cert.store is null)
             return getlasterror_result();
 
-        if (!CertAddEncodedCertificateToStore(cert.store, X509_ASN_ENCODING | PKCS_7_ASN_ENCODING,
-            der.ptr, cast(DWORD)der.length, CERT_STORE_ADD_REPLACE_EXISTING, cast(PCCERT_CONTEXT*)&cert.context))
-        {
-            auto r = getlasterror_result();
-            CertCloseStore(cert.store, 0);
-            cert.store = null;
-            return r;
-        }
+        Result r = InternalResult.data_error;
 
-        return Result.success;
+        if (is_pem(cast(const(char)[])cert_data))
+        {
+            const(char)[] pem = cast(const(char)[])cert_data;
+            Array!ubyte decoded;
+
+            for (const(char)[] block = next_pem(pem, "CERTIFICATE"); block.length; block = next_pem(pem, "CERTIFICATE"))
+            {
+                decoded = decode_pem(block);
+                r = decoded.length ? add_to_store(cert, decoded[]) : InternalResult.data_error;
+                if (r.failed)
+                    break;
+            }
+        }
+        else
+            r = add_to_store(cert, cert_data);
+
+        if (r.failed)
+            free_cert(cert);
+
+        return r;
     }
     else
         assert(0, "PKI: not implemented for this platform");
+}
+
+version (Windows)
+private Result add_to_store(ref CertRef cert, const(ubyte)[] der)
+{
+    PCCERT_CONTEXT* context = cert.context is null ? &cert.context : null;
+    if (!CertAddEncodedCertificateToStore(cert.store, X509_ASN_ENCODING | PKCS_7_ASN_ENCODING,
+        der.ptr, cast(DWORD)der.length, CERT_STORE_ADD_REPLACE_EXISTING, context))
+        return getlasterror_result();
+    return Result.success;
+}
+
+version (Windows)
+private const(char)[] next_pem(ref const(char)[] data, const(char)[] label)
+{
+    enum begin = "-----BEGIN ";
+    enum end = "-----END ";
+
+    while (data.length)
+    {
+        size_t i = data.findFirst(begin);
+        if (i == data.length)
+            break;
+
+        const(char)[] block = data[i .. $];
+        const(char)[] name = block[begin.length .. $];
+        data = name;
+
+        if (name.length < label.length + 5 || name[0 .. label.length] != label || name[label.length .. label.length + 5] != "-----")
+            continue;
+
+        size_t e = block.findFirst(end);
+        data = block[e == block.length ? $ : e .. $];
+        return block;
+    }
+
+    data = null;
+    return null;
 }
 
 Result associate_key(ref CertRef cert, ref KeyPair key)
@@ -1114,6 +1153,7 @@ version (Windows)
     extern(Windows) @nogc nothrow
     {
         BOOL CertAddEncodedCertificateToStore(HCERTSTORE hCertStore, DWORD dwCertEncodingType, const(BYTE)* pbCertEncoded, DWORD cbCertEncoded, DWORD dwAddDisposition, PCCERT_CONTEXT* ppCertContext);
+        PCCERT_CONTEXT CertEnumCertificatesInStore(HCERTSTORE hCertStore, PCCERT_CONTEXT pPrevCertContext);
         BOOL CertSetCertificateContextProperty(PCCERT_CONTEXT pCertContext, DWORD dwPropId, DWORD dwFlags, const(void)* pvData);
         SECURITY_STATUS NCryptOpenStorageProvider(NCRYPT_PROV_HANDLE* phProvider, const(wchar)* pszProviderName, DWORD dwFlags);
         SECURITY_STATUS NCryptImportKey(NCRYPT_PROV_HANDLE hProvider, NCRYPT_KEY_HANDLE hImportKey, const(wchar)* pszBlobType, void* pParameterList, NCRYPT_KEY_HANDLE* phKey, BYTE* pbData, DWORD cbData, DWORD dwFlags);
@@ -1205,3 +1245,89 @@ version (MbedTLS)
         return true;
     }
 }
+
+
+version (Windows)
+unittest
+{
+    import urt.encoding;
+
+    static Array!char pem_block(const(ubyte)[] der, const(char)[] label)
+    {
+        Array!char block = "-----BEGIN ";
+        block ~= label;
+        block ~= "-----\n";
+        auto b64 = Array!char(Alloc, base64_encode_length(der.length));
+        base64_encode(der, b64[]);
+        block ~= b64[];
+        block ~= "\n-----END ";
+        block ~= label;
+        block ~= "-----\n";
+        return block;
+    }
+
+    static uint store_count(HCERTSTORE store)
+    {
+        uint n = 0;
+        PCCERT_CONTEXT c = null;
+        while ((c = CertEnumCertificatesInStore(store, c)) !is null)
+            ++n;
+        return n;
+    }
+
+    KeyPair key;
+    CertRef leaf_cert, issuer_cert;
+    assert(create_self_signed(key, leaf_cert, "Test Leaf").succeeded);
+    assert(create_self_signed(key, issuer_cert, "Test Issuer").succeeded);
+
+    const(ubyte)[] leaf = cert_der(leaf_cert);
+    const(ubyte)[] issuer = cert_der(issuer_cert);
+    assert(leaf.length && issuer.length);
+
+    auto leaf_pem = pem_block(leaf, "CERTIFICATE");
+    auto issuer_pem = pem_block(issuer, "CERTIFICATE");
+    auto key_pem = pem_block(leaf[0 .. 32], "EC PRIVATE KEY");
+
+    CertRef t;
+
+    assert(load_certificate(leaf, t).succeeded);
+    assert(t.context !is null && store_count(t.store) == 1);
+    free_cert(t);
+
+    assert(load_certificate(cast(const(ubyte)[])leaf_pem[], t).succeeded);
+    assert(t.context !is null && store_count(t.store) == 1);
+    free_cert(t);
+
+    Array!char chain;
+    chain ~= leaf_pem[];
+    chain ~= issuer_pem[];
+    assert(load_certificate(cast(const(ubyte)[])chain[], t).succeeded);
+    assert(store_count(t.store) == 2);
+    assert(cert_der(t) == leaf);
+    free_cert(t);
+
+    Array!char with_key;
+    with_key ~= leaf_pem[];
+    with_key ~= key_pem[];
+    assert(load_certificate(cast(const(ubyte)[])with_key[], t).succeeded);
+    assert(store_count(t.store) == 1);
+    free_cert(t);
+
+    Array!char annotated;
+    annotated ~= leaf_pem[];
+    annotated ~= "subject=CN=Test Issuer\nissuer=CN=Test Issuer\n";
+    annotated ~= issuer_pem[];
+    assert(load_certificate(cast(const(ubyte)[])annotated[], t).succeeded);
+    assert(store_count(t.store) == 2);
+    free_cert(t);
+
+    Array!char broken;
+    broken ~= leaf_pem[];
+    broken ~= "-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----\n";
+    assert(load_certificate(cast(const(ubyte)[])broken[], t).failed);
+    assert(t.context is null && t.store is null);
+
+    free_cert(leaf_cert);
+    free_cert(issuer_cert);
+}
+

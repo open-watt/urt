@@ -1,6 +1,7 @@
 module urt.driver.ameba.identity;
 
-import urt.driver.ameba.km0 : km0_park, km0_release;
+version (AmebaD)
+    import urt.driver.ameba.km0 : km0_park, km0_release;
 import urt.driver.irq : irq_critical;
 import urt.hash : fnv1a64;
 
@@ -58,5 +59,79 @@ ulong flash_id()
     return 0;
 }
 
-extern(C) uint EFUSE_LogicalMap_Read(ubyte* map);
-extern(C) void FLASH_RxCmd(ubyte cmd, uint length, ubyte* data);
+version (AmebaD)
+{
+    extern(C) uint EFUSE_LogicalMap_Read(ubyte* map);
+    extern(C) void FLASH_RxCmd(ubyte cmd, uint length, ubyte* data);
+}
+else version (unittest)
+{
+    // Exercise the same ROM command sequence on hosted builds.
+    __gshared ubyte[6] address;
+    __gshared ubyte[3] jedec;
+    __gshared ubyte[12] response;
+    __gshared bool parked;
+    __gshared uint commands;
+
+    uint EFUSE_LogicalMap_Read(ubyte* map)
+    {
+        map[0x11a .. 0x120] = address[];
+        return 1;
+    }
+
+    bool km0_park()
+    {
+        assert(!parked);
+        parked = true;
+        return true;
+    }
+
+    void km0_release()
+    {
+        assert(parked);
+        parked = false;
+    }
+
+    void FLASH_RxCmd(ubyte cmd, uint length, ubyte* data)
+    {
+        assert(parked);
+        if (commands == 0)
+        {
+            assert(cmd == 0x9f && length == jedec.length);
+            data[0 .. length] = jedec[];
+        }
+        else
+        {
+            assert(commands == 1 && cmd == 0x4b && length == response.length);
+            data[0 .. length] = response[];
+        }
+        ++commands;
+    }
+
+    unittest
+    {
+        jedec = [0x68, 0x40, 0x16];
+        response = [1, 2, 3, 4, 0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10];
+        address = [0x00, 0x11, 0x22, 0x33, 0x44, 0x55];
+        commands = 0;
+        assert(chip_unique_id() == fnv1a64(address[]));
+        assert(commands == 0 && !parked);
+
+        address = [0, 0xe0, 0x4c, 0x87, 0x21, 1];
+        assert(chip_unique_id() == 0xfedc_ba98_7654_3210UL);
+        assert(commands == 2 && !parked);
+
+        commands = 0;
+        address[] = 0xff;
+        jedec[2] = 0x17;
+        assert(chip_unique_id() == 0);
+        assert(commands == 1 && !parked);
+
+        commands = 0;
+        address[] = 0;
+        jedec[2] = 0x16;
+        response[4 .. $] = 0x55;
+        assert(chip_unique_id() == 0);
+        assert(commands == 2 && !parked);
+    }
+}

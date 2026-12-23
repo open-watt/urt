@@ -430,7 +430,8 @@ MIPSEL_SYSROOT ?= $(HOME)/toolchains/picolibc-mipsel
 # Caller appends app sources separately. C glue (mbedtls) is host-only.
 # =======================================================================
 
-# The D files below each directory. Windows spawns slowly and globs fast; WSL's 9p mounts are the reverse.
+# The D files below each directory, sorted so every host and filesystem compiles them in the same order.
+# Windows spawns slowly and globs fast; WSL's 9p mounts are the reverse.
 ifdef PROCESSOR_ARCHITECTURE
     urt_find_d = $(wildcard $(addsuffix /*.d,$(1))) $(foreach d,$(patsubst %/,%,$(wildcard $(addsuffix /*/,$(1)))),$(call urt_find_d,$(d)))
 else
@@ -438,7 +439,7 @@ else
 endif
 
 ifneq ($(URT_BUILDING),)
-    URT_D_FILES := $(call urt_find_d,$(URT_SRCDIR))
+    URT_D_FILES := $(sort $(call urt_find_d,$(URT_SRCDIR)))
 endif
 urt_d_files = $(foreach d,$(1),$(filter $(d)/%,$(URT_D_FILES)))
 

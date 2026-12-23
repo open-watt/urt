@@ -81,6 +81,7 @@ else version (STM32)    enum persist = section(".persist");
 else version (Beken)    enum persist = section(".persist");
 else version (MT7621)   enum persist = section(".persist");
 else version (Qualcomm) enum persist = section(".persist");
+else version (AmebaD)   enum persist = section(".persist");
 else                    enum persist;
 
 version (Espressif)     enum bool has_persist = true;
@@ -90,6 +91,7 @@ else version (STM32)    enum bool has_persist = true;
 else version (Beken)    enum bool has_persist = true;
 else version (MT7621)   enum bool has_persist = true;
 else version (Qualcomm) enum bool has_persist = true;
+else version (AmebaD)   enum bool has_persist = true;
 else                    enum bool has_persist = false;
 
 // @fast_data - data in the fastest available RAM (TCM/DTCM/SRAM).

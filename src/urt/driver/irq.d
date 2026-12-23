@@ -12,6 +12,8 @@ else version (BL618)
     public import urt.driver.bl618.irq;
 else version (Beken)
     public import urt.driver.bk7231.irq;
+else version (AmebaD)
+    public import urt.driver.ameba.irq;
 else version (RP2350)
     public import urt.driver.rp2350.irq;
 else version (MT7621)

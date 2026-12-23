@@ -1,5 +1,6 @@
-// RP2350 topology for urt.driver.baremetal.heap: one pool over the whole of SRAM.
-module urt.driver.rp2350.heap;
+module urt.driver.cortex_m.sram;
+
+version (SingleSRAM):
 
 import urt.driver.baremetal.heap : HeapRegion;
 import urt.mem.alloc : MemFlags;
@@ -14,7 +15,6 @@ static immutable HeapRegion[1] heap_regions = [
     HeapRegion(&__heap_start, &__heap_end, "SRAM"),
 ];
 
-// No data cache in front of SRAM, and every bus master reaches all of it: dma needs no pool of its own.
 static immutable ubyte[8] pool_by_flags = [0, 0, 0, 0, 0, 0, 0, 0];
 
 private extern(C) extern immutable(ubyte) __heap_start, __heap_end;

@@ -106,6 +106,7 @@ jobs:
           - { name: bl618,    toolchain: riscv, args: PLATFORM=bl618 }
           - { name: bl808,    toolchain: riscv, args: PLATFORM=bl808 }
           - { name: bl808_d0, toolchain: riscv, args: PLATFORM=bl808_d0 }
+          - { name: rtl8720,  toolchain: arm,   args: PLATFORM=rtl8720 }
           - { name: rp2350,   toolchain: arm,   args: PLATFORM=rp2350 }
           - { name: bk7231n,  toolchain: arm,   args: PLATFORM=bk7231n }
           - { name: bk7231t,  toolchain: arm,   args: PLATFORM=bk7231t }
@@ -141,6 +142,10 @@ jobs:
 
       - name: Build embedded unittests
         run: make ${{ matrix.target.args }} CONFIG=unittest
+
+      - name: Check KM4 image2 layout
+        if: matrix.target.name == 'rtl8720'
+        run: python3 tools/tests/rtl8720_image.py bin/rtl8720_unittest/urt_test.bin
 
       - name: Check RP2350 TLS layout
         if: matrix.target.name == 'rp2350'

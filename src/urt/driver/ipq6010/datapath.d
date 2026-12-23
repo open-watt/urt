@@ -1,5 +1,6 @@
 module urt.driver.ipq6010.datapath;
 
+import urt.driver.dma;
 import urt.driver.ethernet : EthReadyCallback;
 import urt.driver.irq : irq_handler_set, irq_line_enable, irq_line_set_priority;
 import urt.driver.qualcomm.timer : GenericTimer;
@@ -16,10 +17,7 @@ void set_rx_ready(EthReadyCallback callback)
 
 bool start_dma(const ref GenericTimer timer)
 {
-    import urt.mem.alloc : alloc_zeroed, MemFlags;
-    if (!dma)
-        dma = cast(DmaArena*)alloc_zeroed(DmaArena.sizeof, DmaArena.alignof, MemFlags.dma).ptr;
-    if (!dma || !timer.frequency || !enable_clocks(timer))
+    if ((!dma && !allocate_rings()) || !timer.frequency || !enable_clocks(timer))
         return false;
 
     // RouterBOOT supplies PPE and bus settings. Preserve its routing but
@@ -103,7 +101,8 @@ size_t poll_rx(scope ubyte[] frame, out bool consumed, out bool restart)
             return 0;
         }
 
-        auto buffer = dma.rx_buffer[];
+        auto buffer = buffers.rx[];
+        dma_complete_rx(buffer.ptr, buffer.length);
         immutable expected = dma_address(buffer.ptr);
         auto preheader = cast(uint*)buffer.ptr;
         bool source_written;
@@ -144,9 +143,12 @@ bool transmit(const ref GenericTimer timer, uint port, scope const(ubyte)[] fram
 
     immutable index = read(tx_ring + producer) & tx_mask;
     immutable next = (index + 1) & tx_mask;
-    if (next == (read(tx_ring + consumer) & tx_mask) || !prepare_tx(dma.tx_desc[index], dma.tx_buffer[], dma_address(dma.tx_buffer.ptr), port, frame))
+    auto buffer = buffers.tx[];
+    if (next == (read(tx_ring + consumer) & tx_mask) ||
+        !prepare_tx(dma.tx_desc[index], buffer, dma_address(buffer.ptr), port, frame))
         return false;
 
+    dma_prepare_tx(buffer.ptr, metadata_size + frame.length);
     tx_started = timer.read();
     tx_in_flight = true;
     barrier();
@@ -171,11 +173,34 @@ struct DmaArena
     align(64) Descriptor[tx_entries] tx_desc, tx_done;
     align(64) Descriptor[rx_entries] rx_desc;
     align(64) Descriptor[fill_entries] rx_fill;
-    align(64) ubyte[buffer_size] rx_buffer;
-    align(64) ubyte[buffer_size] tx_buffer;
+}
+
+struct PacketBuffers
+{
+    align(dma_buffer_alignment) ubyte[buffer_size] rx, tx;
+}
+static assert(buffer_size % dma_buffer_alignment == 0);
+
+bool allocate_rings()
+{
+    import urt.mem.alloc : alloc, alloc_zeroed, free, MemFlags;
+
+    auto packets = alloc(PacketBuffers.sizeof, PacketBuffers.alignof);
+    if (!packets.ptr)
+        return false;
+    auto rings = alloc_zeroed(DmaArena.sizeof, DmaArena.alignof, MemFlags.dma);
+    if (!rings.ptr)
+    {
+        free(packets);
+        return false;
+    }
+    buffers = cast(PacketBuffers*)packets.ptr;
+    dma = cast(DmaArena*)rings.ptr;
+    return true;
 }
 
 __gshared DmaArena* dma;
+__gshared PacketBuffers* buffers;
 __gshared uint rx_slot;
 __gshared bool rx_posted, tx_in_flight;
 __gshared ulong tx_started;
@@ -305,7 +330,7 @@ void poll_tx()
     barrier();
     immutable address = volatileLoad(&dma.tx_done[completion].address);
     write(txc_ring + consumer, (completion + 1) & tx_mask);
-    if (address == dma_address(dma.tx_buffer.ptr))
+    if (address == dma_address(buffers.tx.ptr))
         tx_in_flight = false;
 }
 
@@ -317,10 +342,11 @@ void refill()
     immutable next = (index + 1) & fill_mask;
     if (next == (read(fill_ring + consumer) & fill_mask))
         return;
-    auto buffer = dma.rx_buffer[];
+    auto buffer = buffers.rx[];
     foreach (i; metadata_size .. metadata_size + 14)
         volatileStore(&buffer[i], cast(ubyte)0);
     prepare_rx(dma.rx_fill[index], buffer, dma_address(buffer.ptr));
+    dma_prepare_rx(buffer.ptr, buffer.length);
     rx_slot = index;
     rx_posted = true;
     barrier();

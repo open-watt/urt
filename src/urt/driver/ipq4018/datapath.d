@@ -1,5 +1,6 @@
 module urt.driver.ipq4018.datapath;
 
+import urt.driver.dma;
 import urt.driver.ethernet : EthReadyCallback, eth_max_frame;
 import urt.driver.irq : irq_handler_set, irq_line_enable, irq_line_set_priority;
 import urt.driver.qualcomm.timer : GenericTimer;
@@ -99,6 +100,7 @@ size_t poll_rx(scope ubyte[] frame, out bool consumed, out bool)
     barrier();
 
     auto buffer = _buffers[tx_count + _rx_tail][];
+    dma_complete_rx(buffer.ptr, buffer.length);
     const valid = rrd_valid(buffer);
     const count = valid ? rrd_count(buffer) : 1;
     const length = rrd_length(buffer);
@@ -114,7 +116,7 @@ size_t poll_rx(scope ubyte[] frame, out bool consumed, out bool)
     }
     const released = count ? count : 1;
     rrd_clear(buffer);
-    barrier();
+    dma_prepare_rx(buffer.ptr, buffer.length);
     _rx_tail = (_rx_tail + released) & (rx_count - 1);
     dma_write(rx_software_consumer, _rx_tail);
     dma_write(rx_index, (_rx_tail - 1) & (rx_count - 1));
@@ -136,6 +138,7 @@ bool transmit(const ref GenericTimer, uint, scope const(ubyte)[] frame)
     buffer[0 .. frame.length] = frame[];
     const length = frame.length < 60 ? 60 : frame.length;
     buffer[frame.length .. length] = 0;
+    dma_prepare_tx(buffer.ptr, length);
     _tx_ring[head] = TxDescriptor(cast(ushort)length, 0, tx_eop, dma_address(buffer.ptr), _tx_destination);
     barrier();
     dma_write(tx_software_consumer, consumer);
@@ -161,6 +164,7 @@ enum uint tx_enable = 1 << 5, rx_enable = 1 << 8;
 enum uint tx_eop = 1u << 31, tx_port_shift = 18;
 enum uint rx_header_bytes = 16, buffer_bytes = 2048;
 enum uint tx_count = 16, rx_count = 32;
+static assert(buffer_bytes % dma_buffer_alignment == 0);
 
 struct TxDescriptor
 {
@@ -225,17 +229,23 @@ void reset_dma_interrupts()
 
 bool allocate_rings()
 {
-    import urt.mem.alloc : alloc_zeroed, MemFlags;
+    import urt.mem.alloc : alloc_zeroed, free, MemFlags;
 
     const rx_offset = tx_count * TxDescriptor.sizeof;
-    const data_offset = (rx_offset + rx_count * uint.sizeof + 63) & ~63;
-    auto memory = alloc_zeroed(data_offset + (tx_count + rx_count) * buffer_bytes, 64, MemFlags.dma);
-    if (!memory.ptr)
+    auto buffers = alloc_zeroed((tx_count + rx_count) * buffer_bytes, dma_buffer_alignment);
+    if (!buffers.ptr)
         return false;
+    auto memory = alloc_zeroed(rx_offset + rx_count * uint.sizeof, 64, MemFlags.dma);
+    if (!memory.ptr)
+    {
+        free(buffers);
+        return false;
+    }
     auto bytes = cast(ubyte*)memory.ptr;
     _tx_ring = cast(TxDescriptor*)bytes;
     _rx_ring = cast(uint*)(bytes + rx_offset);
-    _buffers = cast(ubyte[buffer_bytes]*)(bytes + data_offset);
+    _buffers = cast(ubyte[buffer_bytes]*)buffers.ptr;
+    dma_prepare_rx(_buffers + tx_count, rx_count * buffer_bytes);
     foreach (i; 0 .. rx_count)
         _rx_ring[i] = dma_address(_buffers + tx_count + i);
     return true;

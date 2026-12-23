@@ -1,5 +1,6 @@
 module urt.driver.mt7621.ethernet;
 
+import urt.driver.dma;
 import urt.driver.ethernet : EthernetConfig, EthLinkCallback, EthLinkEvent, EthLinkInfo, EthReadyCallback, EthRxCallback, EthRxInfo, EthSpeed;
 import urt.driver.irq : irq_handler_set, irq_line_disable, irq_line_enable;
 import urt.driver.mt7621 : mmio_read, mmio_write, sysctl_base;
@@ -47,16 +48,22 @@ void eth_hw_init()
     mmio_write(fe_base + cdmp_ig_ctrl, mmio_read(fe_base + cdmp_ig_ctrl) & ~cdm_stag_en);
     mmio_write(fe_base + cdmp_eg_ctrl, 0);
 
-    import urt.mem.alloc : alloc, MemFlags;
-    void[] dma = alloc(dma_bytes, 32, MemFlags.dma);
-    if (dma is null)
+    import urt.mem.alloc : alloc, free, MemFlags;
+    auto packets = alloc(tx_count * tx_buf_size + rx_count * rx_buf_size, dma_buffer_alignment);
+    if (!packets.ptr)
         return;
+    auto dma = alloc(dma_bytes, 32, MemFlags.dma);
+    if (!dma.ptr)
+    {
+        free(packets);
+        return;
+    }
     immutable base = cast(uint)dma.ptr;
     uint* fq = cast(uint*)uncached(base + fq_ring_off);
     _tx = cast(uint*)uncached(base + tx_ring_off);
     _rx = cast(uint*)uncached(base + rx_ring_off);
-    _tx_buf = cast(ubyte*)uncached(base + tx_buf_off);
-    _rx_buf = cast(ubyte*)uncached(base + rx_buf_off);
+    _tx_buf = cast(ubyte*)packets.ptr;
+    _rx_buf = _tx_buf + tx_count * tx_buf_size;
     _tx_phys = phys(base + tx_ring_off);
 
     immutable fq_phys = phys(base + fq_ring_off);
@@ -92,7 +99,8 @@ void eth_hw_init()
     mmio_write(fe_base + qdma_hred, 0);
     mmio_write(fe_base + qdma_glo_cfg, dma_tx_en | dma_tx_bt_32dwords | dma_ndp_co_pro | dma_tx_wb_ddone);
 
-    immutable rx_buf_phys = phys(base + rx_buf_off);
+    dma_prepare_rx(_rx_buf, rx_count * rx_buf_size);
+    immutable rx_buf_phys = phys(cast(uint)_rx_buf);
     foreach (i; 0 .. rx_count)
     {
         _rx[i * 4 + 0] = rx_buf_phys + i * rx_buf_size;
@@ -221,7 +229,10 @@ bool eth_hw_service(uint mac, size_t budget)
         if (!(d2 & rxd2_ddone))
             break;
         uint slot;
-        ubyte[] frame = rx_frame(_rx_buf + i * rx_buf_size, (d2 >> 16) & 0x3FFF, (d[3] >> 19) & 7, slot);
+        auto buffer = _rx_buf + i * rx_buf_size;
+        dma_complete_rx(buffer, rx_buf_size);
+        immutable length = (d2 >> 16) & 0x3FFF;
+        ubyte[] frame = length <= rx_buf_size ? rx_frame(buffer, length, (d[3] >> 19) & 7, slot) : null;
         if (frame is null)
             ++_rx_drops;
         else if (_ports[slot].rx is null)
@@ -231,6 +242,7 @@ bool eth_hw_service(uint mac, size_t budget)
             EthRxInfo info;
             _ports[slot].rx(_ports[slot].context, frame, info);
         }
+        dma_prepare_rx(buffer, rx_buf_size);
         d[1] = rx_buf_size << 16;
         _rx_calc = i;
         ++n;
@@ -404,12 +416,10 @@ enum uint rx_buf_size = 1536;
 enum uint fq_ring_off = 0x0_0000;
 enum uint tx_ring_off = 0x0_0400;
 enum uint rx_ring_off = 0x0_0800;
-enum uint tx_buf_off  = 0x0_1000;
-enum uint rx_buf_off  = 0x0_8000;
-enum uint fq_buf_off  = 0x3_8000;
+enum uint fq_buf_off  = 0x0_1000;
 static assert(tx_ring_off >= fq_count * 16 && rx_ring_off >= tx_ring_off + tx_count * 16);
-static assert(tx_buf_off >= rx_ring_off + rx_count * 16 && rx_buf_off >= tx_buf_off + tx_count * tx_buf_size);
-static assert(fq_buf_off >= rx_buf_off + rx_count * rx_buf_size);
+static assert(fq_buf_off >= rx_ring_off + rx_count * 16);
+static assert(tx_buf_size % dma_buffer_alignment == 0 && rx_buf_size % dma_buffer_alignment == 0);
 enum uint dma_bytes = fq_buf_off + fq_count * fq_page;
 
 enum uint cpu_port         = 6;
@@ -554,7 +564,9 @@ bool tx_submit(uint len, uint fport)
 {
     immutable i = _tx_next;
     uint* d = _tx + i * 4;
-    d[0] = phys(cast(uint)(_tx_buf + i * tx_buf_size));
+    auto buffer = _tx_buf + i * tx_buf_size;
+    dma_prepare_tx(buffer, len);
+    d[0] = phys(cast(uint)buffer);
     d[3] = fport;
     asm nothrow @nogc { "sync" ::: "memory"; }
     d[2] = txd3_swc | (len << 16) | txd3_ls0;

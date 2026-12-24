@@ -93,10 +93,12 @@ private bool start_calibrated()
 
 size_t poll_rx(scope ubyte[] frame, out bool consumed, out bool)
 {
-    dma_write(rx_irq_status, 1u);
     const consumer = rx_consumer();
     if (consumer >= rx_count || consumer == _rx_tail)
+    {
+        enable_rx_interrupt();
         return 0;
+    }
     barrier();
 
     auto buffer = _buffers[tx_count + _rx_tail][];
@@ -105,7 +107,10 @@ size_t poll_rx(scope ubyte[] frame, out bool consumed, out bool)
     const count = valid ? rrd_count(buffer) : 1;
     const length = rrd_length(buffer);
     if (count > ((consumer - _rx_tail) & (rx_count - 1)))
+    {
+        enable_rx_interrupt();
         return 0;
+    }
 
     consumed = true;
     size_t received;
@@ -207,11 +212,18 @@ void rrd_clear(ubyte[] buffer) => volatileStore(cast(ushort*)buffer.ptr + 7, cas
 
 uint rx_consumer() => (dma_read(rx_index) >> 16) & 0xfff;
 
+// The status stays set while frames wait in the ring, so the line is masked until poll_rx has emptied it.
 void rx_interrupt(uint)
 {
-    dma_write(rx_irq_status, 1u);
+    dma_write(rx_irq_mask, 0);
     if (_ready)
         _ready();
+}
+
+void enable_rx_interrupt()
+{
+    dma_write(rx_irq_status, 1u);
+    dma_write(rx_irq_mask, 1);
 }
 
 void reset_dma_interrupts()

@@ -774,7 +774,7 @@ ifeq ($(COMPILER),ldc)
             DFLAGS := $(DFLAGS) -mcpu=$(MARCH)
         endif
         ifneq ($(filter freertos baremetal,$(OS)),)
-            DFLAGS := $(DFLAGS) -mtriple=aarch64-none-elf
+            DFLAGS := $(DFLAGS) -mtriple=aarch64-none-newlib
         else ifeq ($(OS),windows)
             DFLAGS := $(DFLAGS) -mtriple=aarch64-windows-msvc
         else

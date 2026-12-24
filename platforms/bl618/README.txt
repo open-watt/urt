@@ -40,7 +40,10 @@ Outputs (in bin/bl618_unittest/):
 
 Toolchain required: ldc, gcc-riscv64-unknown-elf, picolibc-riscv64-unknown-elf.
 Linker script: third_party/urt/platforms/bl618/bl618.ld (uses flash XIP from
-0xA0000000, OCRAM at 0x22020000, DTCM at 0x20000000).
+0xA0000000 and 320 KiB of OCRAM at 0x62FC0000). The heap uses the normal
+memory window for stacks and general allocations. Only MemFlags.dma maps
+whole cache lines through the uncached alias at 0x22FC0000. Unaligned
+word accesses there can trap, including string copies on a fibre stack.
 
 Flash
 -----

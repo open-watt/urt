@@ -52,6 +52,16 @@ bool wifi_hw_open(ubyte port, ref const WifiConfig config)
 bool wifi_hw_starting(ubyte port)
     => !port && opened && startup == Startup.pending;
 
+/// Nothing uses WLAN.
+bool radio_idle()
+    => !want_sta && !want_ap && !stuck && !monitor_busy();
+
+bool radio_started()
+    => startup == Startup.done;
+
+bool radio_failed()
+    => startup == Startup.failed;
+
 /// Lasts until a reboot.
 bool wifi_hw_failed(ubyte port)
     => !port && opened && (startup == Startup.failed || stuck);
@@ -242,6 +252,14 @@ byte wifi_hw_get_rssi(ubyte port)
 bool wifi_hw_set_tx_power(ubyte port, byte power)
     => false;
 
+/// Begins to start the radio's driver, which Bluetooth needs too, or returns false once that has failed.
+bool start_radio()
+{
+    if (startup == Startup.idle && task_create(&start, "wlan-start", 8192, null, 6))
+        startup = Startup.pending;
+    return startup == Startup.pending || startup == Startup.done;
+}
+
 private:
 
 enum Startup : ubyte { idle, pending, done, failed }
@@ -265,14 +283,6 @@ __gshared uint first, events_used, event_drops;
 
 bool usable()
     => startup == Startup.done && !stuck;
-
-/// Begins to start the radio's driver, or returns false once that has failed.
-bool start_radio()
-{
-    if (startup == Startup.idle && task_create(&start, "wlan-start", 8192, null, 6))
-        startup = Startup.pending;
-    return startup == Startup.pending || startup == Startup.done;
-}
 
 extern(C) void start(void*)
 {

@@ -44,7 +44,7 @@ ifeq ($(PLATFORM)$(AMEBA_WLAN),rtl87201)
   # Replaced by the stubs in wlan_glue.d, so that unused ciphers and statistics are not linked.
   AMEBA_WLAN_UNUSED := phydm_dm_summary omac1_aes_128 _bip_gcmp_protect \
       rtw_wep_encrypt rtw_wep_decrypt rtw_tkip_encrypt rtw_tkip_decrypt rtw_gcmp_encrypt rtw_gcmp_decrypt
-  DFLAGS := $(DFLAGS) -d-version=AmebaWlan $(addprefix -L,$(AMEBA_WLAN_LIBS) $(AMEBA_ROM_LD)) \
+  DFLAGS := $(DFLAGS) -d-version=AmebaWlan -J=$(AMEBA_SDK_ROOT) $(addprefix -L,$(AMEBA_WLAN_LIBS) $(AMEBA_ROM_LD)) \
       $(addprefix -L--undefined=,rltk_wlan_init rltk_wlan_start rltk_wlan_deinit rltk_wlan_control) \
       $(addprefix -L--wrap=,$(AMEBA_WLAN_UNUSED)) -L--defsym=DiagPrintf=_rtl_printf
 endif

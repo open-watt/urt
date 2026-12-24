@@ -47,15 +47,12 @@ bool spi_hw_open(ref SpiBus bus, uint, ref const SpiBusConfig config)
         atomicStore!(MemoryOrder.release)(_claimed, cast(ubyte)0);
         return false;
     }
-    version (IPQ4018)
+    // RouterBOOT leaves the mini-core and I/O modes configured for its own transfers.
+    qup[qup_sw_reset] = 1;
+    if (!qup.set_state(state_reset))
     {
-        // RouterBOOT leaves the mini-core and I/O modes configured for its own transfers.
-        qup[qup_sw_reset] = 1;
-        if (!qup.set_state(state_reset))
-        {
-            atomicStore!(MemoryOrder.release)(_claimed, cast(ubyte)0);
-            return false;
-        }
+        atomicStore!(MemoryOrder.release)(_claimed, cast(ubyte)0);
+        return false;
     }
     _io_control = io_c_no_tri_state | (cs_line << io_c_cs_select_shift) | (config.mode & 2 ? io_c_clk_idle_high : 0);
     _spi_config = (config.mode & 1 ? 0 : spi_config_input_first) | (rate >= hs_min_hz ? spi_config_hs_mode : 0);

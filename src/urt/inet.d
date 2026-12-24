@@ -11,13 +11,13 @@ nothrow @nogc:
 
 enum AddressFamily : byte
 {
-    unknown = -1,
-    unspecified = 0,
+    unspecified,
     unix,
     ipv4,
     ipv6,
     ether,
     link,       // point-to-point: a port on the interface scope_id names
+    unknown = -1
 }
 
 enum WellKnownPort : ushort
@@ -1084,6 +1084,8 @@ private:
 unittest
 {
     char[64] tmp;
+
+    assert(InetAddress().family == AddressFamily.unspecified);
 
     assert(~IPAddr(255, 255, 248, 0) == IPAddr(0, 0, 7, 255));
     assert((IPAddr(255, 255, 248, 0) & IPAddr(255, 0, 255, 255)) == IPAddr(255, 0, 248, 0));

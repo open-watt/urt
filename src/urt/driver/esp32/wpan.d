@@ -149,7 +149,7 @@ bool wpan_hw_tx(uint port, const(ubyte)[] frame, bool cca)
         return false;
     _tx_frame[0] = cast(ubyte)(frame.length + wpan_fcs_length);
     _tx_frame[1 .. 1 + frame.length] = frame[];
-    if (esp_ieee802154_transmit(_tx_frame.ptr, cca) != ESP_OK)
+    if (urt_wpan_transmit(_tx_frame.ptr, cca) != 0)
     {
         atomicStore!(MemoryOrder.release)(_tx_busy, 0u);
         return false;
@@ -393,6 +393,6 @@ extern(C) nothrow @nogc
     int esp_ieee802154_set_extended_address(const(ubyte)* ext_addr);
     int esp_ieee802154_set_rx_when_idle(bool enable);
     int esp_ieee802154_receive();
-    int esp_ieee802154_transmit(const(ubyte)* frame, bool cca);
+    int urt_wpan_transmit(const(ubyte)* frame, bool cca);
     int esp_read_mac(ubyte* mac, int type);
 }

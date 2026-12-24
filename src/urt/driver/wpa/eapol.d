@@ -141,7 +141,7 @@ bool decode_eapol_key(const(ubyte)[] frame, ref EapolKeyFrame out_)
     return true;
 }
 
-size_t encode_eapol_key(ubyte[] dst, ubyte eapol_version, ubyte descriptor_type, ushort key_info, ushort key_length, const(ubyte)[eapol_key_replay_len] replay, const(ubyte)[eapol_key_nonce_len] nonce, const(ubyte)[eapol_key_rsc_len] rsc, const(ubyte)[] key_data)
+size_t encode_eapol_key(ubyte[] dst, ubyte eapol_version, ubyte descriptor_type, ushort key_info, ushort key_length, ref const(ubyte)[eapol_key_replay_len] replay, ref const(ubyte)[eapol_key_nonce_len] nonce, ref const(ubyte)[eapol_key_rsc_len] rsc, const(ubyte)[] key_data)
 {
     size_t total = eapol_key_fixed_len + key_data.length;
     if (dst.length < total)
@@ -176,7 +176,7 @@ size_t encode_eapol_key(ubyte[] dst, ubyte eapol_version, ubyte descriptor_type,
     return total;
 }
 
-void patch_mic(ubyte[] frame, const(ubyte)[eapol_key_mic_len] mic)
+void patch_mic(ubyte[] frame, ref const(ubyte)[eapol_key_mic_len] mic)
 {
     if (frame.length < off_mic + eapol_key_mic_len)
         return;
@@ -192,7 +192,7 @@ void eapol_key_compute_mic(const(ubyte)[] kck, const(ubyte)[] frame, ref ubyte[e
     out_mic[] = digest[0 .. eapol_key_mic_len];
 }
 
-bool eapol_key_verify_mic(const(ubyte)[] kck, const(ubyte)[] frame, const(ubyte)[eapol_key_mic_len] expected)
+bool eapol_key_verify_mic(const(ubyte)[] kck, const(ubyte)[] frame, ref const(ubyte)[eapol_key_mic_len] expected)
 {
     if (frame.length < off_mic + eapol_key_mic_len || frame.length > eapol_key_max_len)
         return false;
@@ -210,7 +210,7 @@ bool eapol_key_verify_mic(const(ubyte)[] kck, const(ubyte)[] frame, const(ubyte)
     return diff == 0;
 }
 
-int eapol_key_replay_compare(const(ubyte)[eapol_key_replay_len] a, const(ubyte)[eapol_key_replay_len] b)
+int eapol_key_replay_compare(ref const(ubyte)[eapol_key_replay_len] a, ref const(ubyte)[eapol_key_replay_len] b)
 {
     foreach (i; 0 .. eapol_key_replay_len)
         if (int d = a[i] - b[i])

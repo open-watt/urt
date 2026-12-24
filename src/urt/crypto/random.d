@@ -45,6 +45,11 @@ Result crypto_random_bytes(ubyte[] dst)
         import urt.driver.bk7231.trng : trng_read;
         return trng_read(dst) ? Result.success : InternalResult.failed;
     }
+    else version (AmebaD)
+    {
+        import urt.driver.ameba.trng : trng_read;
+        return trng_read(dst) ? Result.success : InternalResult.failed;
+    }
     else version (RP2350)
     {
         import urt.driver.rp2350.trng : trng_read;

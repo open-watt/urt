@@ -6,7 +6,13 @@
 // the card has taken the data and may still be programming it; the caller polls CMD13 before its next data command.
 // Card-detect and write-protect are plain GPIOs, read by this module. While the host is open, on_card_change receives the
 // settled card-detect state after open and each change after that once the pin has been still for card_debounce; it may
-// be called from interrupt context, and needs a platform with an interrupt-armable one-shot (has_isr_oneshot).
+// be called from interrupt context, and needs a platform with event links (num_links) and an interrupt-armable one-shot
+// (has_isr_oneshot).
+//
+// A backend that exports sdmmc_card_sense_gpio can instead sense the pull-up inside the card, on DAT3, when cd_gpio names
+// that pin. The board must fit no pull-up of its own there, and ACMD42 must leave the card's connected. The state is
+// unknown after open, then follows two equal samples taken 100 ms apart while the bus is idle. cd_active_high has no
+// effect.
 //
 // num_sdmmc is a compile-time upper bound used to remove unsupported backends. sdmmc_count() returns the actual number
 // of usable hosts. sdmmc_buffer_alignment is the alignment every data buffer needs; see SdmmcCommand.
@@ -18,6 +24,9 @@
 //   Result sdmmc_hw_set_clock(ref SdmmcHost, uint frequency);
 //   Result sdmmc_hw_set_bus_width(ref SdmmcHost, SdmmcBusWidth);
 //   Result sdmmc_hw_submit(ref SdmmcHost, ref SdmmcOperation, ref const SdmmcCommand);
+// and optionally:
+//   enum ubyte sdmmc_card_sense_gpio;
+//   SdmmcCardDetect sdmmc_hw_sensed_card();
 
 module urt.driver.sdmmc;
 
@@ -29,6 +38,8 @@ version (Espressif)
     public import urt.driver.esp32.sdmmc;
 else version (STM32)
     public import urt.driver.stm32.sdmmc;
+else version (BL618)
+    public import urt.driver.bl_common.sdmmc;
 else
 {
     enum uint num_sdmmc = 0;
@@ -203,9 +214,10 @@ Result sdmmc_open(ref SdmmcHost host, ubyte port, ref const SdmmcHostConfig conf
             return InternalResult.invalid_parameter;
         if (host.is_open)
             return InternalResult.already_exists;
-        static if (!has_isr_oneshot)
+        immutable bool sensed = senses_card(config.cd_gpio);
+        static if (!can_watch_card)
         {
-            if (config.on_card_change)
+            if (config.on_card_change && !sensed)
                 return InternalResult.unsupported;
         }
         if (!sdmmc_hw_open(host, port, config))
@@ -216,13 +228,13 @@ Result sdmmc_open(ref SdmmcHost host, ubyte port, ref const SdmmcHostConfig conf
         host._wp_gpio = config.wp_gpio;
         host._cd_active_high = config.cd_active_high;
         host._wp_active_high = config.wp_active_high;
-        if (config.cd_gpio != ubyte.max)
+        if (config.cd_gpio != ubyte.max && !sensed)
             gpio_input_init(config.cd_gpio, config.cd_active_high ? Pull.none : Pull.up);
         if (config.wp_gpio != ubyte.max)
             gpio_input_init(config.wp_gpio, config.wp_active_high ? Pull.none : Pull.up);
-        static if (has_isr_oneshot)
+        static if (can_watch_card)
         {
-            if (config.on_card_change)
+            if (config.on_card_change && !sensed)
             {
                 Result result = watch_card(host, config.on_card_change);
                 if (!result)
@@ -245,7 +257,7 @@ void sdmmc_close(ref SdmmcHost host)
     {
         if (host.is_open)
         {
-            static if (has_isr_oneshot)
+            static if (can_watch_card)
             {
                 if (_watches[host.port].handler)
                     unwatch_card(_watches[host.port]);
@@ -321,6 +333,11 @@ SdmmcCardDetect sdmmc_card_detect(ref const SdmmcHost host)
     {
         if (!host.is_open || host._cd_gpio == ubyte.max)
             return SdmmcCardDetect.unknown;
+        static if (has_card_sense)
+        {
+            if (senses_card(host._cd_gpio))
+                return sdmmc_hw_sensed_card();
+        }
         return card_state(host._cd_gpio, host._cd_active_high);
     }
 }
@@ -362,15 +379,28 @@ private:
 static if (num_sdmmc != 0)
 {
     import urt.attribute : critical, isr_safe;
-    import urt.driver.event : Link, LinkContext, gpio_event, isr_task, link_acquire, link_close;
+    import urt.driver.event : Link, LinkContext, gpio_event, isr_task, link_acquire, link_close, num_links;
     import urt.driver.gpio : GpioInterruptTrigger, GpioLine, Pull, gpio_input_init, gpio_input_read, gpio_release;
     import urt.driver.timer : IsrOneShot, has_isr_oneshot, isr_oneshot_arm, isr_oneshot_close, isr_oneshot_open;
+
+    enum bool can_watch_card = has_isr_oneshot && num_links != 0;
+    enum bool has_card_sense = is(typeof(sdmmc_card_sense_gpio));
+
+    bool senses_card(ubyte gpio)
+    {
+        static if (has_card_sense)
+            return gpio == sdmmc_card_sense_gpio;
+        else
+            return false;
+    }
 
     SdmmcCardDetect card_state(ubyte gpio, bool active_high)
         => gpio_input_read(gpio) == active_high ? SdmmcCardDetect.present : SdmmcCardDetect.absent;
 }
+else
+    enum bool can_watch_card = false;
 
-static if (num_sdmmc != 0 && has_isr_oneshot)
+static if (can_watch_card)
 {
     struct CardWatch
     {

@@ -30,7 +30,11 @@
 
 _Static_assert(sizeof(struct key_info_tag) == 104, "librwnx key ABI");
 _Static_assert(sizeof(struct sta_info_tag) == 440 && offsetof(struct sta_info_tag, sta_sec_info) == 40, "librwnx STA key ABI");
+#if OW_BEKEN_BDK
+_Static_assert(sizeof(struct vif_info_tag) == 848 && offsetof(struct vif_info_tag, key_info) == 400, "BDK librwnx VIF key ABI");
+#else
 _Static_assert(sizeof(struct vif_info_tag) == 840 && offsetof(struct vif_info_tag, key_info) == 392, "librwnx VIF key ABI");
+#endif
 
 enum
 {
@@ -370,7 +374,11 @@ void urt_rw_connect_cfm(const struct ke_msg *m, uint8_t *status)
 
 void urt_rw_connect_ind(const struct ke_msg *m, uint16_t *status, uint8_t *vif_idx, uint8_t *ap_idx, uint8_t bssid[6])
 {
+    #if OW_BEKEN_BDK
+    const struct sm_connect_ind *c = (const struct sm_connect_ind *)m->param;
+    #else
     const struct sm_connect_indication *c = (const struct sm_connect_indication *)m->param;
+    #endif
     *status = c->status_code;
     *vif_idx = c->vif_idx;
     *ap_idx = c->ap_idx;

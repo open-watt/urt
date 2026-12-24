@@ -25,7 +25,10 @@ T emplace(T, Args...)(T chunk, auto ref Args args)
 
     // Initialize the object in its pre-ctor state
     const initializer = __traits(initSymbol, T);
-    (() @trusted { (cast(void*) chunk)[0 .. initializer.length] = initializer[]; })();
+    version (CompactClassInit)
+        initialize_compact_class(cast(void*) chunk, initializer.length, initializer.ptr);
+    else
+        (() @trusted { (cast(void*) chunk)[0 .. initializer.length] = initializer[]; })();
 
     static if (isInnerClass!T)
     {
@@ -624,4 +627,37 @@ unittest
         foreach (word; initialized.rest)
             assert(word == 0);
     }}
+}
+
+
+private:
+
+version (CompactClassInit)
+{
+    // Class initializer symbols are rewritten by compact_class_init.py before linking.
+    pragma(mangle, "__urt_initialize_compact_class")
+    pragma(inline, false)
+    void initialize_compact_class(void* instance, size_t instance_size, const(void)* initializer) nothrow @nogc
+    {
+        import urt.mem : memcpy, memset;
+
+        memset(instance, 0, instance_size);
+        auto dst = cast(size_t*) instance;
+        dst[0] = *cast(const(size_t)*) initializer;
+
+        const(ubyte)* record = cast(const(ubyte)*) initializer + size_t.sizeof;
+        size_t word_count = record[0];
+        size_t tail_bytes = record[1];
+        static if (size_t.sizeof == 8)
+            alias Offset = ushort;
+        else
+            alias Offset = ubyte;
+        const(Offset)* offsets = cast(const(Offset)*) (record + 2);
+        enum size_t mask = size_t.sizeof - 1;
+        const(size_t)* values = cast(const(size_t)*) (record + ((2 + word_count * Offset.sizeof + mask) & ~mask));
+        foreach (i; 0 .. word_count)
+            dst[offsets[i]] = values[i];
+        if (tail_bytes)
+            memcpy(cast(ubyte*) instance + instance_size - tail_bytes, values + word_count, tail_bytes);
+    }
 }

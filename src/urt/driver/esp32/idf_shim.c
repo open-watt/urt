@@ -1799,6 +1799,7 @@ static void urt_wifi_event_handler(void *arg, esp_event_base_t base, int32_t eve
 
         switch (event_id)
         {
+        case WIFI_EVENT_SCAN_DONE:
         case WIFI_EVENT_STA_CONNECTED:
         case WIFI_EVENT_STA_DISCONNECTED:
         case WIFI_EVENT_STA_START:
@@ -1966,6 +1967,33 @@ int urt_wifi_sta_get_ap_info(uint8_t *bssid, int *rssi)
     return 1;
 }
 
+int urt_wifi_scan_start(uint8_t channel, uint8_t passive, uint16_t dwell_ms)
+{
+    wifi_scan_config_t cfg = { .channel = channel, .show_hidden = true, .scan_type = passive ? WIFI_SCAN_TYPE_PASSIVE : WIFI_SCAN_TYPE_ACTIVE };
+    cfg.scan_time.active.min = cfg.scan_time.active.max = cfg.scan_time.passive = dwell_ms;
+    // only the station scans, and it stays on until the mode is next set
+    wifi_mode_t mode;
+    if (esp_wifi_get_mode(&mode) != ESP_OK || (!(mode & WIFI_MODE_STA) && esp_wifi_set_mode(mode | WIFI_MODE_STA) != ESP_OK))
+        return 0;
+    return esp_wifi_scan_start(&cfg, false) == ESP_OK ? 1 : 0;
+}
+
+// Takes the next access point off the driver's list; the last one frees it.
+int urt_wifi_scan_next(uint8_t *bssid, uint8_t *ssid, uint8_t *channel, int8_t *rssi, uint8_t *auth, uint8_t *bandwidth)
+{
+    wifi_ap_record_t record;
+    if (esp_wifi_scan_get_ap_record(&record) != ESP_OK)
+        return 0;
+
+    memcpy(bssid, record.bssid, sizeof(record.bssid));
+    memcpy(ssid, record.ssid, 32);
+    *channel = record.primary;
+    *rssi = record.rssi;
+    *auth = (uint8_t)record.authmode;
+    *bandwidth = (uint8_t)record.bandwidth;
+    return 1;
+}
+
 // Ethernet frame RX callbacks -- one per netif (STA=0, AP=1).
 // esp_wifi_internal_reg_rxcb gives us raw Ethernet frames before lwIP,
 // so the bridge/routing layer sees all traffic.
@@ -2097,6 +2125,8 @@ int urt_wifi_sta_config(const char *s, const char *p, const uint8_t *b) { (void)
 int urt_wifi_ap_config(const char *s, const char *p, uint8_t c, uint8_t m, uint8_t h) { (void)s;(void)p;(void)c;(void)m;(void)h; return 0; }
 int urt_wifi_ap_set_max_clients(uint8_t m) { (void)m; return 0; }
 int urt_wifi_sta_get_ap_info(uint8_t *b, int *r) { (void)b; (void)r; return 0; }
+int urt_wifi_scan_start(uint8_t c, uint8_t p, uint16_t d) { (void)c;(void)p;(void)d; return 0; }
+int urt_wifi_scan_next(uint8_t *b, uint8_t *s, uint8_t *c, int8_t *r, uint8_t *a, uint8_t *w) { (void)b;(void)s;(void)c;(void)r;(void)a;(void)w; return 0; }
 int urt_wifi_set_rx_callback(urt_wifi_rx_cb_t cb) { (void)cb; return 0; }
 void urt_wifi_set_sta_callback(urt_wifi_event_cb_t cb) { (void)cb; }
 void urt_wifi_set_ap_callback(urt_wifi_event_cb_t cb) { (void)cb; }

@@ -229,17 +229,35 @@ size_t wifi_hw_ap_get_clients(uint port, WifiStaInfo[] buf)
 
 bool wifi_hw_scan_start(uint port, ref const WifiScanConfig cfg)
 {
-    assert(false, "TODO: esp_wifi_scan_start");
+    if (cfg.ssid.length || cfg.bssid != typeof(cfg.bssid).init || cfg.band != WifiBand.any)
+        return false;
+    return urt_wifi_scan_start(cfg.channel, cfg.passive, cfg.dwell_ms) != 0;
 }
 
 void wifi_hw_scan_stop(uint port)
 {
-    assert(false, "TODO: esp_wifi_scan_stop");
+    esp_wifi_scan_stop();
+    esp_wifi_clear_ap_list();
 }
 
 size_t wifi_hw_scan_get_results(uint port, WifiScanResult[] buf)
 {
-    assert(false, "TODO: esp_wifi_scan_get_ap_records");
+    size_t count;
+    foreach (ref r; buf)
+    {
+        ubyte auth, bandwidth;
+        if (urt_wifi_scan_next(r.bssid.ptr, cast(ubyte*)r.ssid_buf.ptr, &r.channel, &r.rssi, &auth, &bandwidth) == 0)
+            return count;
+        r.ssid_len = 0;
+        while (r.ssid_len < r.ssid_buf.length && r.ssid_buf[r.ssid_len])
+            ++r.ssid_len;
+        r.auth = auth < scan_auth.length ? scan_auth[auth] : WifiAuth.wpa2_psk;
+        r.band = r.channel > 14 ? WifiBand._5ghz : WifiBand._2_4ghz;
+        r.bandwidth = bandwidth >= WIFI_BW160 ? WifiBandwidth.bw_160mhz : bandwidth ? cast(WifiBandwidth)(bandwidth - WIFI_BW20) : WifiBandwidth.bw_20mhz;
+        ++count;
+    }
+    esp_wifi_clear_ap_list();
+    return count;
 }
 
 // Frame TX/RX
@@ -636,6 +654,7 @@ enum : int
 // ESP-IDF event IDs (from esp_wifi_types.h)
 enum : int
 {
+    WIFI_EVENT_SCAN_DONE          = 1,
     WIFI_EVENT_STA_START          = 2,
     WIFI_EVENT_STA_STOP           = 3,
     WIFI_EVENT_STA_CONNECTED      = 4,
@@ -687,6 +706,12 @@ enum : int
     WIFI_PHY_MODE_HE20  = 6,
     WIFI_PHY_MODE_VHT20 = 7,
 }
+
+// by wifi_auth_mode_t (from esp_wifi_types_generic.h)
+immutable WifiAuth[11] scan_auth = [
+    WifiAuth.open, WifiAuth.wep, WifiAuth.wpa_psk, WifiAuth.wpa2_psk, WifiAuth.wpa_wpa2_psk, WifiAuth.wpa2_enterprise,
+    WifiAuth.wpa3_psk, WifiAuth.wpa2_wpa3_psk, WifiAuth.wpa2_psk, WifiAuth.open, WifiAuth.wpa3_enterprise
+];
 
 __gshared bool _opened;
 __gshared WifiEventCallback _event_cb;
@@ -859,6 +884,8 @@ extern(C) void sta_event_trampoline(int event_id, void* event_data, int data_len
         push_wifi_evt(WifiEvent.sta_started);
     else if (event_id == WIFI_EVENT_STA_STOP)
         push_wifi_evt(WifiEvent.sta_stopped);
+    else if (event_id == WIFI_EVENT_SCAN_DONE)
+        push_wifi_evt(WifiEvent.scan_done);
     else if (_sta_ops)
         _sta_ops.link_event(event_id, event_data, data_len);
 }
@@ -1093,6 +1120,8 @@ extern(C) nothrow @nogc
     int urt_wifi_set_channel(int primary, int secondary);
     int urt_wifi_raw_tx(int ifx, const(ubyte)* frame, int len, int en_sys_seq);
     int urt_wifi_sta_get_ap_info(ubyte* bssid, int* rssi);
+    int urt_wifi_scan_start(ubyte channel, ubyte passive, ushort dwell_ms);
+    int urt_wifi_scan_next(ubyte* bssid, ubyte* ssid, ubyte* channel, byte* rssi, ubyte* auth, ubyte* bandwidth);
 }
 
 // Direct ESP-IDF calls
@@ -1104,6 +1133,8 @@ extern(C) nothrow @nogc
     int esp_wifi_stop();
     int esp_wifi_connect();
     int esp_wifi_disconnect();
+    int esp_wifi_scan_stop();
+    int esp_wifi_clear_ap_list();
     int esp_wifi_set_max_tx_power(byte power);
     int esp_wifi_set_band_mode(int band_mode);
     int esp_wifi_get_channel(ubyte* primary, int* second);

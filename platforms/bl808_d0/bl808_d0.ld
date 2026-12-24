@@ -33,11 +33,17 @@ SECTIONS
         KEEP(*(.text.entry))
         . = ALIGN(4);
         *(.text.psram_early)
+        /* Keep similar template instantiations within DEFLATE back-reference range. */
+        *(SORT_BY_NAME(.text.*__T*))
         *(.text .text.*)
     } > PSRAM
 
     .rodata : ALIGN(8)
     {
+        /* Property descriptors, vtables and type initializers each repeat a common layout. */
+        *(.rodata.*MaterialProperties*)
+        *(.rodata.*6__vtbl*)
+        *(.rodata.*6__init*)
         *(.rodata .rodata.*)
     } > PSRAM
 

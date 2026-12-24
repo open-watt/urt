@@ -103,7 +103,7 @@ Result spi_hw_submit(ref SpiBus bus, ref SpiOperation operation, ref const SpiTr
         return InternalResult.failed;
     qup[qup_io_m_modes] = qup[qup_io_m_modes] & ~(io_m_mode_mask | io_m_pack_en | io_m_unpack_en);
     qup[spi_config] = _spi_config;
-    qup[qup_config] = (qup[qup_config] & ~(config_mini_core_mask | config_no_input | config_no_output | config_n)) | config_mini_core_spi | 7;
+    qup[qup_config] = (qup[qup_config] & ~(config_mini_core_mask | config_no_input | config_no_output)) | config_mini_core_spi;
     qup[qup_operational_mask] = 0;
     qup[qup_error_flags] = qup[qup_error_flags];
     qup[spi_error_flags] = qup[spi_error_flags];
@@ -208,24 +208,33 @@ __gshared size_t _total;
 __gshared size_t _at;
 __gshared size_t _end;
 __gshared size_t _chunk;
+__gshared uint _width;
 __gshared uint _io_control;
 __gshared uint _spi_config;
 
-// RESET clears the counts, PAUSE takes the output words, RUN shifts them.
+// RESET clears the counts, PAUSE takes the output words, RUN shifts them. Whole words go four bytes to a FIFO entry, most significant first.
 bool load()
 {
-    _end = _total - _at < _chunk ? _total : _at + _chunk;
-    immutable n = cast(uint)(_end - _at);
+    immutable left = _total - _at;
+    _width = left >= 4 ? 4 : 1;
+    immutable n = cast(uint)(left / _width < _chunk ? left / _width : _chunk);
+    _end = _at + n * _width;
     if (!qup.set_state(state_reset))
         return false;
+    qup[qup_config] = (qup[qup_config] & ~config_n) | (_width * 8 - 1);
     qup[qup_mx_read_cnt] = n;
     qup[qup_mx_write_cnt] = n;
     qup[qup_mx_input_cnt] = 0;
     qup[qup_mx_output_cnt] = 0;
     if (!qup.set_state(state_run) || !qup.set_state(state_pause))
         return false;
-    foreach (i; _at .. _end)
-        qup[qup_output_fifo] = (i < _tx.length ? _tx[i] : 0) << 24;
+    for (size_t at = _at; at < _end; at += _width)
+    {
+        uint word = 0;
+        foreach (i; 0 .. _width)
+            word |= (at + i < _tx.length ? _tx[at + i] : 0) << (24 - 8 * i);
+        qup[qup_output_fifo] = word;
+    }
     return qup.set_state(state_run);
 }
 
@@ -244,11 +253,15 @@ SpiError drain()
     immutable error = acknowledge();
     if (error != SpiError.none)
         return error;
-    for (; _at < _end && (qup[qup_operational] & op_in_fifo_not_empty); ++_at)
+    while (_at < _end && (qup[qup_operational] & op_in_fifo_not_empty))
     {
         immutable word = qup[qup_input_fifo];
-        if (_at >= _rx_start && _at - _rx_start < _rx.length)
-            _rx[_at - _rx_start] = cast(ubyte)word;
+        foreach (i; 0 .. _width)
+        {
+            if (_at >= _rx_start && _at - _rx_start < _rx.length)
+                _rx[_at - _rx_start] = cast(ubyte)(word >> (8 * (_width - 1 - i)));
+            ++_at;
+        }
     }
     return SpiError.none;
 }

@@ -986,20 +986,22 @@ ifeq ($(COMPILER),ldc)
       endif
     endif
 
-    ifeq ($(CONFIG),release)
-      ifeq ($(TINY),1)
-        DFLAGS := $(DFLAGS) -release --enable-asserts -Oz -enable-inlining
-      else ifneq ($(filter freertos baremetal,$(OS)),)
-        DFLAGS := $(DFLAGS) -release --enable-asserts -Oz -enable-inlining
-      else
-        DFLAGS := $(DFLAGS) -release --enable-asserts -O3 -enable-inlining
+    # Embedded targets are flash-constrained, except routers, which have room to be fast.
+    OPTIMISE := -O3
+    ifeq ($(filter mt7621 ipq4018 ipq6010,$(PLATFORM)),)
+      ifneq ($(filter 1,$(TINY))$(filter freertos baremetal,$(OS)),)
+        # LDC's -Oz does not mark functions for size, and code generation goes by those marks.
+        OPTIMISE := -Oz --force-attribute=optsize --force-attribute=minsize
       endif
+    endif
+
+    ifeq ($(CONFIG),release)
+        DFLAGS := $(DFLAGS) -release --enable-asserts $(OPTIMISE) -enable-inlining
     else ifdef BAREMETAL_DIR
         # Embedded debug/unittest: still optimize to fit in firmware partition
         DFLAGS := $(DFLAGS) --enable-asserts -O2 -enable-inlining
     else ifneq ($(filter freertos baremetal,$(OS)),)
-        # Embedded targets are flash-constrained.
-        DFLAGS := $(DFLAGS) --enable-asserts -Oz -enable-inlining -d-debug
+        DFLAGS := $(DFLAGS) --enable-asserts $(OPTIMISE) -enable-inlining -d-debug
     else
         # Frame pointers required for x86/x86_64 crash-handler RBP walk;
         # other arches use _Unwind_Backtrace and don't care.

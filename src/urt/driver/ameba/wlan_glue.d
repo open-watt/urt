@@ -6,15 +6,6 @@
 /// FreeRTOS, lwIP and its wifi_conf layer; here they forward to uRT.
 module urt.driver.ameba.wlan_glue;
 
-version (AmebaD):
-
-import urt.driver.ameba.gpio : gpio_pad_shutdown;
-import urt.driver.ameba.identity : chip_unique_id, efuse_mac_offset, efuse_mac_programmed;
-import urt.driver.ameba.ipc : ipc_send;
-import urt.driver.irq : irq_handler_set, irq_line_disable, irq_line_enable, irq_line_set_priority;
-import urt.log;
-import urt.mem : memset;
-
 nothrow @nogc:
 
 
@@ -46,17 +37,127 @@ __gshared WlanEventHandler wlan_event_handler;
 /// Called from the receive task with a frame waiting in `rltk_wlan_get_recv_skb`; consume it before returning.
 __gshared WlanReceiveHandler wlan_receive_handler;
 
-/// Addresses of a driver interface. The driver filters received IPv4 against them.
-struct WlanNetif
+extern(C) void wifi_indication(uint event, char* buffer, int length, int flags)
 {
-    void* device;
-    ubyte[6] mac;
-    ubyte[4] ip;
-    ubyte[4] gateway;
-    ubyte[4] netmask;
+    if (wlan_event_handler)
+        wlan_event_handler(cast(WlanEvent)event, (cast(const(ubyte)*)buffer)[0 .. buffer && length > 0 ? length : 0], flags);
 }
 
-__gshared WlanNetif[2] wlan_netif;
+extern(C) void netif_rx(int netif, uint length)
+{
+    if (wlan_receive_handler)
+        wlan_receive_handler(netif, length);
+}
+
+/// Translates the driver's wireless-extension notifications, as the SDK's wifi_util does.
+extern(C) void wext_wlan_indicate(uint command, void* request, char* extra)
+{
+    enum uint get_ap = 0x8B15, get_scan = 0x8B19, custom = 0x8C02, management = 0x8C10;
+
+    auto point = cast(RequestPoint*)request;
+    switch (command)
+    {
+        case get_ap:
+            auto address = cast(ubyte*)request;
+            if (address[1] != arphrd_ether)
+                break;
+            const mac = address[2 .. 8];
+            if (mac == [0, 0, 0, 0, 0, 0])
+                wifi_indication(WlanEvent.disconnect, cast(char*)mac.ptr, 8, 0);
+            else
+                wifi_indication(WlanEvent.connect, cast(char*)mac.ptr, 6, 0);
+            break;
+        case custom:
+            if (!extra)
+                break;
+            if (starts_with(extra, "Softap Start"))
+                return wifi_indication(WlanEvent.softap_start, null, 0, 0);
+            if (starts_with(extra, "Softap Stop"))
+                return wifi_indication(WlanEvent.softap_stop, null, 0, 0);
+            if (request && starts_with(extra, "STA Disassoc"))
+                return wifi_indication(WlanEvent.station_disassoc, cast(char*)request + 2, 6, 0);
+            if (request && starts_with(extra, "STA Assoc"))
+                return wifi_indication(WlanEvent.station_assoc, cast(char*)point.pointer, point.length, 0);
+            foreach (ref e; custom_events)
+            {
+                if (starts_with(extra, e.text))
+                {
+                    wifi_indication(e.event, extra, cast(int)e.text.length, 0);
+                    break;
+                }
+            }
+            break;
+        case get_scan:
+            if (point.pointer)
+                wifi_indication(WlanEvent.scan_result, cast(char*)point.pointer, point.length, 0);
+            else
+                wifi_indication(WlanEvent.scan_done, null, 0, 0);
+            break;
+        case management:
+            wifi_indication(WlanEvent.rx_management, cast(char*)point.pointer, point.length, point.flags);
+            break;
+        default:
+            break;
+    }
+}
+
+
+private enum ubyte arphrd_ether = 1;
+
+package struct RequestPoint
+{
+    void* pointer;
+    ushort length;
+    ushort flags;
+}
+
+private struct CustomEvent
+{
+    string text;
+    WlanEvent event;
+}
+
+private immutable CustomEvent[5] custom_events = [
+    CustomEvent("WPA/WPA2 handshake done", WlanEvent.fourway_handshake_done),
+    CustomEvent("RECONNECTION FAILURE", WlanEvent.reconnection_fail),
+    CustomEvent("No Assoc Network After Scan Done", WlanEvent.no_network),
+    CustomEvent("ICV Eror", WlanEvent.icv_error),
+    CustomEvent("Auth Challenge Fail", WlanEvent.challenge_fail),
+];
+
+private bool starts_with(const(char)* s, string prefix)
+{
+    foreach (i, c; prefix)
+        if (s[i] != c)
+            return false;
+    return true;
+}
+
+version (AmebaD)
+{
+    public import urt.driver.ameba.wlan_station : WlanNetif, wlan_netif;
+
+    /// Accepts IPv4 addressed to the interface, to broadcast or multicast, or anything before an address is assigned.
+    extern(C) int netif_is_valid_IP(int netif, ubyte* destination)
+    {
+        const ref n = wlan_netif[netif];
+        const ip = destination[0 .. 4];
+        if (n.ip == [0, 0, 0, 0] || ip == n.ip || (ip[0] & 0xF0) == 0xE0 || ip == [255, 255, 255, 255])
+            return 1;
+        foreach (i; 0 .. 4)
+            if ((ip[i] | n.netmask[i]) != 0xFF)
+                return 0;
+        return 1;
+    }
+}
+
+version (AmebaD):
+
+import urt.driver.ameba.gpio : gpio_pad_shutdown;
+import urt.driver.ameba.ipc : ipc_send;
+import urt.driver.irq : irq_handler_set, irq_line_disable, irq_line_enable, irq_line_set_priority;
+import urt.log;
+import urt.mem : memset;
 
 void wlan_set_ipv4(int netif, const ubyte[4] ip, const ubyte[4] netmask, const ubyte[4] gateway)
 {
@@ -104,22 +205,6 @@ void irq_disable(int irq)
 }
 
 
-/// The driver takes its Wi-Fi address from the eFuse map. A board without one gets 02:13:37
-/// and the low 24 bits of the chip ID, so its last bytes match the ID shown when peering.
-uint EFUSE_LogicalMap_Read(ubyte* map)
-{
-    if (!rom_EFUSE_LogicalMap_Read(map))
-        return 0;
-    ubyte[] mac = map[efuse_mac_offset .. efuse_mac_offset + 6];
-    if (!efuse_mac_programmed(mac))
-    {
-        immutable id = chip_unique_id();
-        immutable ubyte[6] generated = [0x02, 0x13, 0x37, cast(ubyte)(id >> 16), cast(ubyte)(id >> 8), cast(ubyte)id];
-        mac[] = generated[];
-    }
-    return 1;
-}
-
 /// The driver can program logical eFuse from its configuration paths; this board's eFuse is never written.
 uint EFUSE_LogicalMap_Write(uint address, uint count, ubyte* data)
 {
@@ -137,8 +222,6 @@ void ameba_wlan_print(const(char)* text, size_t length)
     if (line.length)
         writeDebug("wlan: ", line);
 }
-
-uint rom_EFUSE_LogicalMap_Read(ubyte* map);
 
 // Antenna diversity switches its pads on and off; ENABLE is 1, as in the SDK.
 void PAD_CMD(ubyte pin, ubyte enable)
@@ -180,82 +263,6 @@ void device_mutex_lock(uint device) {}
 void device_mutex_unlock(uint device) {}
 
 
-void wifi_indication(uint event, char* buffer, int length, int flags)
-{
-    if (wlan_event_handler)
-        wlan_event_handler(cast(WlanEvent)event, (cast(const(ubyte)*)buffer)[0 .. buffer ? length : 0], flags);
-}
-
-/// Translates the driver's wireless-extension notifications, as the SDK's wifi_util does.
-void wext_wlan_indicate(uint command, void* request, char* extra)
-{
-    enum uint get_ap = 0x8B15, get_scan = 0x8B19, custom = 0x8C02, management = 0x8C10;
-
-    auto point = cast(RequestPoint*)request;
-    switch (command)
-    {
-        case get_ap:
-            auto address = cast(ubyte*)request;
-            if (address[1] != arphrd_ether)
-                break;
-            const mac = address[2 .. 8];
-            if (mac == [0, 0, 0, 0, 0, 0])
-                wifi_indication(WlanEvent.disconnect, cast(char*)mac.ptr, 8, 0);
-            else
-                wifi_indication(WlanEvent.connect, cast(char*)mac.ptr, 6, 0);
-            break;
-        case custom:
-            if (!extra)
-                break;
-            foreach (ref e; custom_events)
-            {
-                if (starts_with(extra, e.text))
-                {
-                    wifi_indication(e.event, extra, cast(int)e.text.length, 0);
-                    break;
-                }
-            }
-            break;
-        case get_scan:
-            if (point.pointer)
-                wifi_indication(WlanEvent.scan_result, cast(char*)point.pointer, point.length, 0);
-            else
-                wifi_indication(WlanEvent.scan_done, null, 0, 0);
-            break;
-        case management:
-            wifi_indication(WlanEvent.rx_management, cast(char*)point.pointer, point.length, point.flags);
-            break;
-        default:
-            break;
-    }
-}
-
-
-void rltk_wlan_set_netif_info(int netif, void* device, ubyte* mac)
-{
-    wlan_netif[netif].device = device;
-    wlan_netif[netif].mac = mac[0 .. 6];
-}
-
-void netif_rx(int netif, uint length)
-{
-    if (wlan_receive_handler)
-        wlan_receive_handler(netif, length);
-}
-
-/// Accepts IPv4 addressed to the interface, to broadcast or multicast, or anything before an address is assigned.
-int netif_is_valid_IP(int netif, ubyte* destination)
-{
-    const ref n = wlan_netif[netif];
-    const ip = destination[0 .. 4];
-    if (n.ip == [0, 0, 0, 0] || ip == n.ip || (ip[0] & 0xF0) == 0xE0 || ip == [255, 255, 255, 255])
-        return 1;
-    foreach (i; 0 .. 4)
-        if ((ip[i] | n.netmask[i]) != 0xFF)
-            return 0;
-    return 1;
-}
-
 void netif_post_sleep_processing() {}
 
 ubyte* rltk_wlan_get_ip(int netif) => wlan_netif[netif].ip.ptr;
@@ -263,16 +270,26 @@ ubyte* rltk_wlan_get_gw(int netif) => wlan_netif[netif].gateway.ptr;
 ubyte* rltk_wlan_get_gwmask(int netif) => wlan_netif[netif].netmask.ptr;
 
 
-// Features this port does not build: enterprise authentication, promiscuous capture and SoftAP client management.
+// Features this port does not build: enterprise authentication and SoftAP client management.
 
 int get_eap_method() => 0;
 int get_eap_phase() => 0;
 void eap_autoreconnect_hdl(ubyte method) {}
-void promisc_deinit(void* adapter) {}
-int promisc_recv_func(void* adapter, void* frame) => 0;
 int wext_del_station(const(char)* ifname, ubyte* mac) => -1;
 int wext_set_adaptivity(uint mode) => 0;
 int wifi_get_associated_client_list(void* buffer, ushort length) => -1;
+
+// Parts of the driver that never run here. vendor.mk has the linker send the driver's own calls to these, which
+// drops the originals. Networks are open or WPA2 with CCMP, without protected management frames.
+int __wrap_rtw_wep_encrypt() => 0;
+int __wrap_rtw_wep_decrypt() => 0;
+int __wrap_rtw_tkip_encrypt() => 0;
+int __wrap_rtw_tkip_decrypt() => 0;
+int __wrap_rtw_gcmp_encrypt() => 0;
+int __wrap_rtw_gcmp_decrypt() => 0;
+int __wrap__bip_gcmp_protect() => 0;
+int __wrap_omac1_aes_128() => -1;
+void __wrap_phydm_dm_summary() {}
 
 
 // Allocation accounting the driver keeps for its debug commands. The released
@@ -316,8 +333,6 @@ ushort _ntohs(ushort x) => _htons(x);
 extern(D):
 private:
 
-enum ubyte arphrd_ether = 1;
-
 struct Registration
 {
     IRQ_FUN handler;
@@ -325,35 +340,6 @@ struct Registration
 }
 
 __gshared Registration[64] handlers;
-
-struct RequestPoint
-{
-    void* pointer;
-    ushort length;
-    ushort flags;
-}
-
-struct CustomEvent
-{
-    string text;
-    WlanEvent event;
-}
-
-immutable CustomEvent[5] custom_events = [
-    CustomEvent("WPA/WPA2 handshake done", WlanEvent.fourway_handshake_done),
-    CustomEvent("RECONNECTION FAILURE", WlanEvent.reconnection_fail),
-    CustomEvent("No Assoc Network After Scan Done", WlanEvent.no_network),
-    CustomEvent("ICV Eror", WlanEvent.icv_error),
-    CustomEvent("Auth Challenge Fail", WlanEvent.challenge_fail),
-];
-
-bool starts_with(const(char)* s, string prefix)
-{
-    foreach (i, c; prefix)
-        if (s[i] != c)
-            return false;
-    return true;
-}
 
 void dispatch(uint irq)
 {

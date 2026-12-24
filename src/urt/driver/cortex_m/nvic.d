@@ -39,10 +39,11 @@ bool irq_enable()
 }
 
 // A pending interrupt ends wfi even under PRIMASK.
+// The isb is required: RTL8720DN hangs if an unconditional branch follows wfi closely.
 void wait_for_interrupt()
 {
     asm @nogc nothrow { "dsb sy" ::: "memory"; }
-    asm @nogc nothrow { "wfi" ::: "memory"; }
+    asm @nogc nothrow { "wfi; isb" ::: "memory"; }
 }
 
 bool irq_set_enable(uint irq)

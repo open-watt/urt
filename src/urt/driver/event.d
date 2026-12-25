@@ -31,7 +31,7 @@
 // The event source is claimed exclusively: one link (or one GpioInterrupt)
 // per pin or counter, not both.
 //
-// Function bodies live in <soc>/event.d. Each backend exports:
+// Function bodies live in <soc>/event.d, or gpio_links.d. Each backend exports:
 //   Result link_hw_open(uint slot, EventSource, Task, LinkTier, out bool hardware);
 //   void link_hw_close(uint slot);
 module urt.driver.event;
@@ -43,13 +43,13 @@ import urt.result : InternalResult, Result;
 version (Espressif)
     public import urt.driver.esp32.event;
 else version (MT7621)
-    public import urt.driver.mt7621.event;
+    public import urt.driver.gpio_links;
 else version (RP2350)
     public import urt.driver.rp2350.event;
 else version (STM32)
     public import urt.driver.stm32.event;
 else version (BL808_M0)
-    public import urt.driver.bl808_m0.event;
+    public import urt.driver.gpio_links;
 else
 {
     enum uint num_links = 0;

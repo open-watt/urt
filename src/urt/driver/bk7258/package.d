@@ -19,6 +19,7 @@ enum SysReg : uint
 {
     clock_div1 = 0x08,
     clock_enable = 0x0c,
+    power = 0x10,
     irq_enable = 0x20,      // CPU0, two words
     pin_function = 0x30,    // 4 bits a pin, 8 pins a word
     analog_busy = 0x3a,

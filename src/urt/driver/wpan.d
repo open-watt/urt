@@ -194,6 +194,20 @@ Result wpan_get_extended_address(ref Wpan wpan, ref ubyte[8] address)
         return wpan_hw_get_extended_address(wpan.port, address) ? Result.success : InternalResult.failed;
 }
 
+// Sets whether a frame waits here for a neighbour that sleeps, which the radio tells it when acknowledging its data requests.
+// None does after opening. The address is big-endian (display order), short or extended; fails when there is no room for more.
+Result wpan_set_frame_pending(ref Wpan wpan, const(ubyte)[] address, bool pending)
+{
+    static if (num_wpan == 0)
+        assert(false, "no 802.15.4 radio on this platform");
+    else
+    {
+        if (address.length != 2 && address.length != 8)
+            return InternalResult.invalid_parameter;
+        return wpan_hw_set_frame_pending(wpan.port, address, pending) ? Result.success : InternalResult.failed;
+    }
+}
+
 // Transmit one MAC frame starting at the frame control field, without FCS.
 // One frame is in flight at a time; the next may be submitted from the
 // completion callback. The frame is copied before this returns.

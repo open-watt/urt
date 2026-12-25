@@ -10,6 +10,8 @@ else version (Beken)
     public import urt.driver.bk7231.uart;
 else version (AmebaD)
     public import urt.driver.ameba.uart;
+else version (BK7258)
+    public import urt.driver.bk7258.uart;
 else version (RP2350)
     public import urt.driver.rp2350.uart;
 else version (MT7621)

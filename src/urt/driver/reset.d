@@ -145,6 +145,7 @@ version (Embedded)
     else version (BL808)    import backend = urt.driver.bl808.reset;
     else version (BL618)    import backend = urt.driver.bl618.reset;
     else version (Espressif) import backend = urt.driver.esp32.reset;
+    else version (BK7258)   import backend = urt.driver.bk7258.reset;
     else version (AmebaD)   import backend = urt.driver.ameba.reset;
 }
 

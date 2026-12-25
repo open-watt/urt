@@ -172,6 +172,12 @@ else ifeq ($(PLATFORM),rtl8720)
     PROCESSOR := cortex-m33
     STRICT_ALIGN := 0
     OS = baremetal
+else ifeq ($(PLATFORM),bk7258)
+    # Beken BK7258 -- three Cortex-M33 cores (CPU0 runs uRT), 240MHz, 640KB SRAM, 8MB XIP flash, Wi-Fi 6, BLE 5.4
+    BUILDNAME := bk7258
+    PROCESSOR := cortex-m33
+    STRICT_ALIGN := 0
+    OS = baremetal
 else ifeq ($(PLATFORM),rp2350)
     # Raspberry Pi RP2350 -- dual Cortex-M33, 150MHz, 520KB SRAM, XIP QSPI flash
     BUILDNAME := rp2350
@@ -534,6 +540,9 @@ else ifeq ($(CONFIG)$(filter windows linux ubuntu freebsd,$(OS)),unittest$(OS))
     URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ameba/identity.d
     URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ameba/reset.d
 endif
+ifeq ($(PLATFORM),bk7258)
+    URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/bk7258)
+endif
 ifeq ($(PLATFORM),rp2350)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/rp2350)
 endif
@@ -618,12 +627,15 @@ endif
 ifeq ($(PLATFORM),bl618)
     DFLAGS := $(DFLAGS) -d-version=BL618 -d-version=Bouffalo -d-version=CRuntime_Picolibc
 endif
-ifneq ($(filter rtl8720 rp2350,$(PLATFORM)),)
+ifneq ($(filter bk7258 rtl8720 rp2350,$(PLATFORM)),)
     DFLAGS := $(DFLAGS) -d-version=SingleSRAM -d-version=CRuntime_Picolibc
     TLSF_DEFINES := -DTLSF_FL_INDEX_MAX=20
 endif
 ifeq ($(PLATFORM),rtl8720)
     DFLAGS := $(DFLAGS) -d-version=Realtek -d-version=AmebaD
+endif
+ifeq ($(PLATFORM),bk7258)
+    DFLAGS := $(DFLAGS) -d-version=BK7258
 endif
 ifeq ($(PLATFORM),rp2350)
     DFLAGS := $(DFLAGS) -d-version=RP2350
@@ -902,6 +914,9 @@ ifeq ($(COMPILER),ldc)
         BAREMETAL_SRCS := start.S boot_handlers.S portasm.s
       else ifeq ($(PLATFORM),rtl8720)
         BAREMETAL_DIR  := $(URT_SRCDIR)/urt/driver/ameba
+        BAREMETAL_SRCS := start.S
+      else ifeq ($(PLATFORM),bk7258)
+        BAREMETAL_DIR  := $(URT_SRCDIR)/urt/driver/bk7258
         BAREMETAL_SRCS := start.S
       else ifeq ($(PLATFORM),rp2350)
         BAREMETAL_DIR  := $(URT_SRCDIR)/urt/driver/rp2350

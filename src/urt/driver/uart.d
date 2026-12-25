@@ -10,6 +10,8 @@ else version (Beken)
     public import urt.driver.bk7231.uart;
 else version (AmebaD)
     public import urt.driver.ameba.uart;
+else version (BK7258)
+    public import urt.driver.bk7258.uart;
 else version (RP2350)
     public import urt.driver.rp2350.uart;
 else version (MT7621)
@@ -143,7 +145,7 @@ bool uart_config_supported(ref const UartConfig cfg) pure
 struct UartRxTiming
 {
     uint latency_us;
-    ubyte gap;
+    ushort gap;     // tenths of a character, as UartConfig.rx_gap
 }
 
 // What the port has moved and the line errors it has seen since it opened.
@@ -216,11 +218,8 @@ uint uart_rx_gap_bits(ref const UartConfig cfg) pure
 uint uart_chars_us(ref const UartConfig cfg, uint chars) pure
     => cast(uint)(ulong(chars) * uart_frame_bits(cfg) * 1_000_000 / cfg.baud_rate);
 
-ubyte uart_gap_tenths(ref const UartConfig cfg, uint bits) pure
-{
-    immutable uint tenths = (bits * 10 + uart_frame_bits(cfg) / 2) / uart_frame_bits(cfg);
-    return cast(ubyte)(tenths < ubyte.max ? tenths : ubyte.max);
-}
+ushort uart_gap_tenths(ref const UartConfig cfg, uint bits) pure
+    => cast(ushort)((bits * 10 + uart_frame_bits(cfg) / 2) / uart_frame_bits(cfg));
 
 enum UartCallbackContext : ubyte
 {

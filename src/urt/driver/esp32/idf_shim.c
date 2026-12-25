@@ -1770,6 +1770,9 @@ uint32_t urt_uart_fifo_len(unsigned port)
 // -- WiFi wrappers --
 
 #if CONFIG_ESP_WIFI_ENABLED
+#if CONFIG_ESP_COEX_SW_COEXIST_ENABLE && CONFIG_SOC_IEEE802154_SUPPORTED
+#include "esp_coexist.h"
+#endif
 #include "esp_wifi.h"
 #include "esp_private/wifi.h"
 #include "esp_event.h"
@@ -1837,6 +1840,10 @@ int urt_wifi_init(void)
         urt_wifi_refcount--;
         return (int)err;
     }
+#if CONFIG_ESP_COEX_SW_COEXIST_ENABLE && CONFIG_SOC_IEEE802154_SUPPORTED
+    // Without this Wi-Fi hears nothing while Bluetooth is off, even if the 802.15.4 radio is unused.
+    esp_coex_wifi_i154_enable();
+#endif
 
     esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &urt_wifi_event_handler, NULL);
     return 0;

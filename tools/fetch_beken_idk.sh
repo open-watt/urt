@@ -1,5 +1,5 @@
 #!/bin/sh
-# Fetches the parts of Beken's IDK the BK7258 Wi-Fi driver needs into DIR, in
+# Fetches the parts of Beken's IDK the BK7258 radio drivers need into DIR, in
 # their original layout, so a full SDK checkout also works as BK_IDK_ROOT. The
 # commit id pins and verifies every file.
 # Usage: tools/fetch_beken_idk.sh DIR
@@ -15,6 +15,9 @@ git -C "$dest" sparse-checkout set --no-cone --stdin <<PATTERNS
 /components/bk_libs/bk7258/config/*.h
 /components/bk_libs/bk7258/libs/libwifi.a
 /components/bk_libs/bk7258/libs/libbk_phy.a
+/components/bk_libs/bk7258/libs/libbluetooth_controller_controller_only.a
+/components/bk_bluetooth/soc/bk7236/bluetooth.c
+/components/bk_bluetooth/feat_config/*
 /components/bk_wifi/include/**/*.h
 /components/bk_wifi/src/*
 /components/bk_phy/src/*

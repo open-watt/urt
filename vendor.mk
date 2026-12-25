@@ -56,14 +56,15 @@ ifeq ($(PLATFORM)$(BK7258_WLAN),bk72581)
   BK_IDK_WIFI := components/bk_wifi
   BK_IDK_WPA  := components/wpa_supplicant-2.10
   BK_IDK_LWIP := components/lwip_intf_v2_1/lwip-2.1.2
-  BK7258_WLAN_LIBS := $(addprefix $(BK_IDK_ROOT)/components/bk_libs/bk7258/libs/,libwifi.a libbk_phy.a)
+  BK7258_WLAN_LIBS := $(addprefix $(BK_IDK_ROOT)/components/bk_libs/bk7258/libs/,libwifi.a libbk_phy.a libbluetooth_controller_controller_only.a)
   BK7258_WLAN_SRCS := \
+      components/bk_bluetooth/soc/bk7236/bluetooth.c components/bk_bluetooth/feat_config/bt_feature_config.c \
       $(addprefix $(BK_IDK_WIFI)/src/,bk_wifi_adapter.c rw_ieee80211.c rw_msg_rx.c rw_msg_tx.c rw_task.c rwm_proto.c \
           rwnx_params.c rwnx_rx.c rwnx_td.c rwnx_tx.c rwnx_txq.c rwnx_utils.c skbuff.c) \
       $(addprefix components/bk_phy/src/,bk_phy_adapter.c bk_phy_api.c bk_rf_adapter.c) \
       components/bk_common/bk_feature.c middleware/boards/bk7258/vnd_cal/vnd_cal.c $(addprefix middleware/soc/bk7258/hal/,aon_pmu_hal.c sys_hal.c) \
       middleware/driver/pmu/aon_pmu_driver.c \
-      $(addprefix middleware/driver/sys_ctrl/,sys_clock_driver.c sys_driver.c sys_driver_common.c sys_int_driver.c \
+      $(addprefix middleware/driver/sys_ctrl/,sys_bt_driver.c sys_clock_driver.c sys_driver.c sys_driver_common.c sys_int_driver.c \
           sys_ps_driver.c sys_wifi_driver.c)
   BK7258_WLAN_INCS := components/bk_libs/bk7258/config include include/os \
       $(addprefix $(BK_IDK_WIFI)/include,/ /bk_private /generated) \
@@ -145,13 +146,13 @@ $(OBJDIR)/ameba_wlan/%.o: $(dir $(AMEBA_WLAN_SRC))%.c
 endif
 
 ifdef BK7258_WLAN_SRCS
-  BK7258_WLAN_OBJS = $(addprefix $(OBJDIR)/bk7258_wlan/,vendor_stdio.o wlan_shim.o) $(BK7258_WLAN_SRCS:%.c=$(OBJDIR)/bk7258_wlan/%.o)
+  BK7258_WLAN_OBJS = $(addprefix $(OBJDIR)/bk7258_wlan/,vendor_stdio.o wlan_shim.o ble_shim.o) $(BK7258_WLAN_SRCS:%.c=$(OBJDIR)/bk7258_wlan/%.o)
   BK7258_WLAN_CFLAGS := $(BAREMETAL_CFLAGS) $(BAREMETAL_SPECS) -ffreestanding -Os -ffunction-sections -fdata-sections
   # The vendor's code does not compile cleanly under -Wall, and neither do its headers.
   BK7258_WLAN_VENDOR := -w -include $(URT_SRCDIR)/urt/driver/bk7258/vendor_config.h $(addprefix -I$(BK_IDK_ROOT)/,$(BK7258_WLAN_INCS))
 $(OBJDIR)/bk7258_wlan/%.o: $(URT_SRCDIR)/urt/driver/bk7258/%.c
 	@mkdir -p $(dir $@)
-	$(BAREMETAL_GCC) $(BK7258_WLAN_CFLAGS) $(if $(filter wlan_%,$(@F)),$(BK7258_WLAN_VENDOR)) -c -o $@ $<
+	$(BAREMETAL_GCC) $(BK7258_WLAN_CFLAGS) $(if $(filter %_shim.o,$(@F)),$(BK7258_WLAN_VENDOR)) -c -o $@ $<
 $(OBJDIR)/bk7258_wlan/%.o: $(BK_IDK_ROOT)/%.c $(URT_SRCDIR)/urt/driver/bk7258/vendor_config.h
 	@mkdir -p $(dir $@)
 	$(BAREMETAL_GCC) $(BK7258_WLAN_CFLAGS) $(BK7258_WLAN_VENDOR) -c -o $@ $<

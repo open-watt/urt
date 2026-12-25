@@ -121,6 +121,14 @@ bool host_ready()
 bool host_failed()
     => _state == State.failed;
 
+bool host_has_links()
+{
+    foreach (ref c; _conns)
+        if (c.active)
+            return true;
+    return false;
+}
+
 /// Handles received bytes until one packet is complete. Returns the number used.
 size_t host_receive(const(ubyte)[] bytes)
 {

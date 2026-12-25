@@ -636,6 +636,38 @@ unittest
 
 unittest
 {
+    static struct Filter
+    {
+        size_t kind;
+        const(char)[] tag;
+    }
+
+    static class Taker
+    {
+    nothrow @nogc:
+        Filter filter;
+        size_t[4] words;
+
+        this(Filter filter, size_t[4] words)
+        {
+            filter.tag = "changed";
+            words[0] = 9;
+            this.filter = filter;
+            this.words = words;
+        }
+    }
+
+    // a constructor that changes its by-value parameters leaves the caller's variables alone
+    Filter filter = Filter(1, "original");
+    size_t[4] words = [1, 2, 3, 4];
+    Taker taker = alloc!Taker(filter, words);
+    assert(taker.filter.tag == "changed" && taker.words[0] == 9);
+    assert(filter.tag == "original" && words[0] == 1);
+    free(taker);
+}
+
+unittest
+{
     static struct F { ~this() {} }
     extern(C++) static class Root { ~this() {} }
     extern(C++) static class Complete : Root { ~this() {} }

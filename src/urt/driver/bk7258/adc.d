@@ -4,7 +4,7 @@ module urt.driver.bk7258.adc;
 
 import urt.driver.bk7258;
 import urt.driver.irq : irq_critical;
-import urt.time : getTime, msecs;
+import urt.time : getTime, msecs, usecs;
 
 nothrow @nogc:
 
@@ -23,6 +23,9 @@ void sampler_start(uint channel, uint sample_hz, uint steady)
         analog_write(2, (sys_read(SysReg.analog + 2) & 0x0007_01ff) | analog_value);
     }
     reg_write(adc_base + global, 1);
+    // Writes in the first cycle of the 26 MHz clock after a reset are lost, and the converter then never starts.
+    immutable reset = getTime();
+    while (getTime() - reset < 2.usecs) {}
     reg_write(adc_base + saturation, 3 | 1 << 2);
     reg_write(adc_base + steady_control, 31 | (steady & 7) << 5 | bypass_calibration);
     reg_write(adc_base + control, continuous | channel << 3 | (xtal_hz / 2 / sample_hz - 1) << 9);

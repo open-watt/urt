@@ -1,7 +1,10 @@
 // BL808 frame channels: a ring per channel and direction in the cores' shared XRAM, each frame built in place
 // and announced as {position, length} through the mailbox. Frames carry no header; a channel carries one kind.
-// Opening a channel tells the peer, which drops what remained of the last session and answers; the link is up
-// from that answer, or from the peer's own open, until either end closes or reopens.
+// Each open takes a new number. An end tells the peer its state, {its number, the peer's number as it last heard
+// it, its cursor}, when it opens, closes, or hears a new number. The link is up once the peer names this end's
+// number: only what it posts after that is for this open, and all up to that cursor is dropped. The mailbox keeps
+// states and announcements in order.
+// These messages carry no version: both cores must be updated together.
 module urt.driver.bl808.xram;
 
 import core.volatile : volatileLoad, volatileStore;
@@ -27,25 +30,23 @@ bool xram_open(uint channel, ubyte frame_id, ubyte space_id, XramNotify notify)
     if (channel >= xram_channels)
         return false;
     Channel* c = &g_channels[channel];
-    {
-        auto guard = irq_critical();
-        c.rx_head = c.rx_tail = c.answered = 0;
-        c.reserving = c.unannounced = c.linked = c.reopened = false;
-        c.pending = 0;
-        c.frame_id = frame_id;
-        c.space_id = space_id;
-        c.notify = notify;
-    }
     ipc_handle(frame_id, &on_frame);
     ipc_handle(space_id, &on_space);
     ipc_on_space(&on_mailbox_space);
+
+    auto guard = irq_critical();
     Ring tx = Ring(tx_ring(channel));
     c.sent = tx.load(produced);
     c.requested = tx.load(space_requested);
-
-    auto guard = irq_critical();
-    drop_received(channel);
-    signal(c, Signal.open);
+    // odd, so never the 0 of a closed end
+    c.number = (tx.load(open_number) | 1) + 2;
+    tx.store(open_number, c.number);
+    c.peer = 0;
+    c.linked = c.matched = c.answering = false;
+    c.frame_id = frame_id;
+    c.space_id = space_id;
+    c.notify = notify;
+    tell(c);
     return true;
 }
 
@@ -55,26 +56,32 @@ void xram_close(uint channel)
         return;
     Channel* c = &g_channels[channel];
     auto guard = irq_critical();
-    c.pending = 0;
-    signal(c, Signal.close);
+    c.number = c.peer = 0;
+    c.linked = c.matched = c.answering = false;
     c.notify = null;
-    c.reserving = c.unannounced = c.linked = c.reopened = false;
+    tell(c);
 }
 
-// The peer's session: 0 while the link is down, and a new number each time the peer opens. A reopened peer's
-// earlier frames are dropped here, so call this before receiving.
+// The peer's session: 0 while the link is down, and a new number each time either end reopens. The frames of
+// earlier sessions are dropped here, so call this before receiving.
 uint xram_link(uint channel)
 {
     if (channel >= xram_channels)
         return 0;
     Channel* c = &g_channels[channel];
     auto guard = irq_critical();
-    if (c.reopened)
+    if (c.answering)
     {
-        c.reopened = false;
-        drop_received(channel);
-        link_up(c);
-        signal(c, Signal.ack);
+        c.answering = false;
+        tell(c);
+    }
+    if (c.matched && !c.linked)
+    {
+        c.linked = true;
+        if (++c.epoch == 0)
+            c.epoch = 1;
+        c.rx_tail = c.session_head;
+        release_to(channel, c.session_start);
     }
     return c.linked ? c.epoch : 0;
 }
@@ -133,9 +140,9 @@ const(void)[] xram_receive(uint channel)
     if (channel >= xram_channels)
         return null;
     Channel* c = &g_channels[channel];
-    if (!c.linked)
-        return null;
-    if (c.rx_tail == atomicLoad(c.rx_head))
+    // in this order, or an interrupt between the two could offer the next session's frame
+    immutable uint head = atomicLoad(c.rx_head);
+    if (!c.linked || c.rx_tail == head)
         return null;
     immutable uint[2] entry = c.rx_queue[c.rx_tail % xram_frames_in_flight];
     immutable uint offset = offset_of(entry[0]);
@@ -155,11 +162,7 @@ void xram_release(uint channel)
         return;
     immutable uint[2] entry = c.rx_queue[c.rx_tail % xram_frames_in_flight];
     ++c.rx_tail;
-
-    Ring rx = Ring(rx_ring(channel));
-    c.released = cursor(frames_of(c.released) + 1, advance(entry[0], round8(entry[1])));
-    rx.store(consumed, c.released);
-    signal_space(channel);
+    release_to(channel, cursor(frames_of(c.released) + 1, advance(entry[0], round8(entry[1]))));
 }
 
 
@@ -170,18 +173,16 @@ private:
 // twice the capacity, so a wrap never breaks the offset sequence and a full ring is told from an empty one. A
 // sender out of room bumps its request; the receiver signals space until it has answered the latest. Each side
 // keeps its own words in RAM and only writes them through, so an interrupt never invalidates a store D0 has
-// yet to clean.
+// yet to clean. The open number outlives a restart of D0, so nothing still in the
+// mailbox names it; M0 clears it only with the mailbox.
 enum size_t cache_line = 64;
-enum uint produced = 0, space_requested = 4, consumed = cache_line;
+enum uint produced = 0, space_requested = 4, open_number = 8, consumed = cache_line;
 enum uint spare_frames = 4;
 enum size_t ring_header = 2 * cache_line;
 enum uint ring_stride = cast(uint)((ipc_shared_size / (xram_channels * 2)) & ~(cache_line - 1));
 enum uint ring_capacity = cast(uint)(ring_stride - ring_header);
 
 static assert(2 * ring_capacity <= ushort.max + 1);
-
-// A one-byte message on the frame id; announcements are eight.
-enum Signal : ubyte { open = 1, ack = 2, close = 4 }
 
 struct Channel
 {
@@ -197,9 +198,10 @@ struct Channel
     uint[2][xram_frames_in_flight] rx_queue;
     shared uint rx_head;
     uint rx_tail;
+    uint number, peer;
+    uint session_head, session_start;
     ubyte frame_id, space_id;
-    ubyte pending;
-    bool reserving, unannounced, linked, reopened;
+    bool reserving, unannounced, untold, answering, matched, linked;
 }
 
 __gshared Channel[xram_channels] g_channels;
@@ -247,7 +249,7 @@ uint position_of(uint cursor) pure
 bool fits(uint channel, size_t length, uint spare, out uint start)
 {
     Channel* c = &g_channels[channel];
-    if (!c.linked || c.pending || c.reserving || c.unannounced)
+    if (!c.linked || c.untold || c.reserving || c.unannounced)
         return false;
     Ring tx = Ring(tx_ring(channel));
     if (room(c, tx, length, spare, start))
@@ -277,14 +279,11 @@ Channel* channel_of(ubyte id, bool frame)
     return null;
 }
 
-// Discards the peer's frames not yet received, and tells it of the room if it waits on them.
-void drop_received(uint channel)
+// Gives the peer back its room up to the cursor, and tells it if it waits on some.
+void release_to(uint channel, uint released)
 {
-    Channel* c = &g_channels[channel];
-    c.rx_tail = atomicLoad(c.rx_head);
-    Ring rx = Ring(rx_ring(channel));
-    c.released = rx.load(produced);
-    rx.store(consumed, c.released);
+    g_channels[channel].released = released;
+    Ring(rx_ring(channel)).store(consumed, released);
     signal_space(channel);
 }
 
@@ -297,21 +296,18 @@ void signal_space(uint channel)
         c.answered = request;
 }
 
-void link_up(Channel* c)
+// Under irq_critical. Ends the session before it here: the state's cursor covers a frame not yet announced. A
+// full mailbox leaves the state, as it then stands, to on_mailbox_space.
+void tell(Channel* c)
 {
-    if (c.linked)
-        return;
-    c.linked = true;
-    if (++c.epoch == 0)
-        c.epoch = 1;
+    c.reserving = c.unannounced = false;
+    c.untold = !send_state(c);
 }
 
-// Under irq_critical. Signals the mailbox cannot take now go in the order sent once it has room.
-void signal(Channel* c, Signal s)
+bool send_state(Channel* c)
 {
-    ubyte[1] message = [s];
-    if (c.pending || !ipc_send(c.frame_id, message[]))
-        c.pending |= s;
+    uint[3] state = [c.number, c.peer, c.sent];
+    return ipc_send(c.frame_id, state[]);
 }
 
 void on_frame(ubyte id, const(void)[] payload)
@@ -319,38 +315,33 @@ void on_frame(ubyte id, const(void)[] payload)
     Channel* c = channel_of(id, true);
     if (c is null)
         return;
-    if (payload.length == 1)
-    {
-        switch (*cast(const(ubyte)*)payload.ptr)
-        {
-            case Signal.open:
-                c.linked = false;
-                c.reopened = true;
-                break;
-            case Signal.ack:
-                if (!c.reopened)
-                    link_up(c);
-                break;
-            case Signal.close:
-                c.linked = c.reopened = false;
-                break;
-            default:
-                return;
-        }
-        c.notify(cast(uint)(c - g_channels.ptr));
-        return;
-    }
-    if (payload.length != 2 * uint.sizeof)
-        return;
-    // a ring or more behind the consumed position is a frame dropped when this session began
-    immutable uint[2] entry = *cast(const(uint[2])*)payload.ptr;
-    if (entry[0] >= span || entry[1] > ring_capacity || distance(position_of(c.released), entry[0]) >= ring_capacity)
-        return;
     immutable uint head = atomicLoad(c.rx_head);
-    if (head - c.rx_tail >= xram_frames_in_flight)
-        return;
-    c.rx_queue[head % xram_frames_in_flight] = entry;
-    atomicStore(c.rx_head, head + 1);
+    if (payload.length == 3 * uint.sizeof)
+    {
+        const(uint)* state = cast(const(uint)*)payload.ptr;
+        if (state[0] != c.peer)
+        {
+            c.peer = state[0];
+            c.answering = c.peer != 0;
+            c.linked = c.matched = false;
+        }
+        if (state[1] == c.number && !c.matched)
+        {
+            c.matched = true;
+            c.session_head = head;
+            c.session_start = state[2];
+        }
+    }
+    else
+    {
+        if (payload.length != 2 * uint.sizeof || !c.matched)
+            return;
+        immutable uint[2] entry = *cast(const(uint[2])*)payload.ptr;
+        if (entry[0] >= span || entry[1] > ring_capacity || head - c.rx_tail >= xram_frames_in_flight)
+            return;
+        c.rx_queue[head % xram_frames_in_flight] = entry;
+        atomicStore(c.rx_head, head + 1);
+    }
     c.notify(cast(uint)(c - g_channels.ptr));
 }
 
@@ -366,20 +357,13 @@ void on_mailbox_space()
     {
         if (c.notify)
             signal_space(cast(uint)i);
-        if (!c.pending && !c.unannounced)
+        if (c.untold)
+            c.untold = !send_state(&c);
+        else if (c.unannounced)
+            c.unannounced = !ipc_send(c.frame_id, c.announce[]);
+        else
             continue;
-        foreach (s; [Signal.open, Signal.ack, Signal.close])
-        {
-            if (!(c.pending & s))
-                continue;
-            ubyte[1] message = [s];
-            if (!ipc_send(c.frame_id, message[]))
-                break;
-            c.pending &= ~s;
-        }
-        if (!c.pending && c.unannounced && ipc_send(c.frame_id, c.announce[]))
-            c.unannounced = false;
-        if (c.notify && !c.pending && !c.unannounced)
+        if (c.notify && !c.untold && !c.unannounced)
             c.notify(cast(uint)i);
     }
 }

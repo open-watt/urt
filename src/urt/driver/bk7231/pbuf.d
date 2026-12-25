@@ -1,3 +1,4 @@
+// The lwIP packet buffers Beken's Wi-Fi libraries exchange, on uRT pages. The BK7258's libraries use this too.
 module urt.driver.bk7231.pbuf;
 
 import urt.inet : IPAddr;
@@ -17,12 +18,21 @@ void beken_ethernet_input_handler(BekenEthernetInputHandler handler)
 
 extern(C) Pbuf* pbuf_alloc(int layer, ushort length, int type)
 {
-    if (type != PbufType.ram)
-        return null;
-
-    if (cast(uint)layer >= protocol_headrooms.length)
-        return null;
-    size_t protocol_headroom = protocol_headrooms[layer];
+    version (BK7258)
+    {
+        // Both sides here name a layer by its headroom, and a type by its allocation flags.
+        if ((type | PbufType.receive) != (PbufType.ram | PbufType.receive) || cast(uint)layer > PbufLayer.transport)
+            return null;
+        size_t protocol_headroom = layer;
+    }
+    else
+    {
+        if (type != PbufType.ram)
+            return null;
+        if (cast(uint)layer >= protocol_headrooms.length)
+            return null;
+        size_t protocol_headroom = protocol_headrooms[layer];
+    }
 
     Page* page = page_alloc(length, uint.alignof, pbuf_headroom + protocol_headroom);
     if (!page)
@@ -68,8 +78,20 @@ extern(C) void pbuf_ref(Pbuf* p)
     if (!p)
         return;
     auto guard = _lock.acquire();
-    assert(p.refcount < ushort.max);
+    assert(p.refcount < p.refcount.max);
     ++p.refcount;
+}
+
+// Moves the start of the first buffer: a positive increment uncovers headroom.
+extern(C) ubyte pbuf_header(Pbuf* p, short increment)
+{
+    ubyte* start = cast(ubyte*)p.payload - increment;
+    if (increment < 0 ? -increment > p.len : start < cast(ubyte*)(p + 1))
+        return 1;
+    p.payload = start;
+    p.len += increment;
+    p.tot_len += increment;
+    return 0;
 }
 
 extern(C) void pbuf_cat(Pbuf* head, Pbuf* tail)
@@ -204,21 +226,41 @@ enum ushort pbuf_offset = Page.sizeof;
 enum size_t pbuf_headroom = Pbuf.sizeof;
 enum ubyte[5] protocol_headrooms = [74, 54, 14, 0, 0];
 
-enum PbufLayer
+version (BK7258)
 {
-    transport,
-    ip,
-    link,
-    raw_tx,
-    raw,
-}
+    enum PbufLayer
+    {
+        raw = 0,
+        raw_tx = 96,
+        link = 110,
+        ip = 130,
+        transport = 150,
+    }
 
-enum PbufType
+    enum PbufType : int
+    {
+        ram = 0x280,
+        receive = 0x100,
+    }
+}
+else
 {
-    ram,
-    rom,
-    ref_,
-    pool,
+    enum PbufLayer
+    {
+        transport,
+        ip,
+        link,
+        raw_tx,
+        raw,
+    }
+
+    enum PbufType
+    {
+        ram,
+        rom,
+        ref_,
+        pool,
+    }
 }
 
 struct Pbuf
@@ -229,7 +271,13 @@ struct Pbuf
     ushort len;
     ubyte type;
     ubyte flags;
-    ushort refcount;
+    version (BK7258)
+    {
+        ubyte refcount;
+        ubyte interface_index;
+    }
+    else
+        ushort refcount;
 }
 
 static assert(Pbuf.sizeof == 16);
@@ -257,7 +305,8 @@ unittest
     assert(!ip4addr_aton(null, &address));
 
 
-    foreach (layer; PbufLayer.transport .. PbufLayer.raw + 1)
+    static immutable layers = [PbufLayer.raw, PbufLayer.raw_tx, PbufLayer.link, PbufLayer.ip, PbufLayer.transport];
+    foreach (layer; layers)
     {
         auto p = pbuf_alloc(layer, 17, PbufType.ram);
         assert(p && cast(size_t)p % Pbuf.alignof == 0 && cast(size_t)p.payload % uint.alignof == 0);

@@ -51,6 +51,7 @@ SECTIONS
         _data_start = .;
         KEEP(*(.vector_table))
         *(.got .got.* .data .data.* .ramfunc .ramfunc.*)
+        *(.iram .interrupt .interrupt.* .itcm_sec_code .dtcm_sec_data) /* the radio libraries' fast code and data */
         . = ALIGN(8);
     } > SRAM AT > FLASH
 
@@ -69,6 +70,7 @@ SECTIONS
     {
         . = ALIGN(8);
         *(.bss .bss.* COMMON)
+        *(.bt_spec_data) /* the Bluetooth controller's memory, all zero */
         . = ALIGN(8);
         _zero_end = .;
     } > SRAM

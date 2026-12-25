@@ -3,11 +3,11 @@
  * Single-core startup -- no M0 handshake needed (unlike BL808).
  *
  * Boot flow:
- *   1. CPU setup    -- disable IRQ, enable extensions, FPU, trap vectors
+ *   1. CPU setup    -- disable IRQ, early trap vector, enable extensions, FPU
  *   2. Core regs    -- gp, tp, sp
  *   3. Section init -- .got, .tdata, .tbss, .bss, .data
- *   4. Caches       -- I-cache enable
- *   5. Interrupts   -- CLIC init, enable MIE
+ *   4. Trap vectors -- mtvec and mtvt, once a crash can be reported
+ *   5. Caches       -- I-cache enable
  *   6. D runtime    -- sys_init, .init_array, main
  *
  * T-Head custom CSR numbers:
@@ -36,6 +36,9 @@ _start:
 
     csrc    mstatus, 0x0008     /* clear MIE */
 
+    la      t0, _crash_reset + 3
+    csrw    mtvec, t0
+
     /* Enable T-Head ISA extensions (THEADISAEE + MM) */
     li      t0, (1 << 22) | (1 << 15)
     csrs    CSR_MXSTATUS, t0
@@ -43,15 +46,6 @@ _start:
     /* Enable FPU (FS = Initial) -- E907 has single-precision FPU */
     li      t0, (1 << 13)
     csrs    mstatus, t0
-
-    /* mtvec in CLIC mode (mode 11). base = sync-trap handler; IRQs are
-     * dispatched via mtvt[id], not mtvec.base. */
-    la      t0, _trap_exception
-    ori     t0, t0, 3
-    csrw    mtvec, t0
-
-    la      t0, __clic_vectors
-    csrw    CSR_MTVT, t0
 
     /* -- 2. Core registers ----------------------------------------- */
 
@@ -163,7 +157,18 @@ _start:
     bltu    a0, a2, .Lwifi_bss_zero
 .Lwifi_bss_done:
 
-    /* -- 4. Caches ------------------------------------------------- */
+    /* -- 4. Trap vectors ------------------------------------------- */
+
+    /* mtvec in CLIC mode (mode 11). base = sync-trap handler; IRQs are
+     * dispatched via mtvt[id], not mtvec.base. */
+    la      t0, _trap_exception
+    ori     t0, t0, 3
+    csrw    mtvec, t0
+
+    la      t0, __clic_vectors
+    csrw    CSR_MTVT, t0
+
+    /* -- 5. Caches ------------------------------------------------- */
 
     /* TODO: D-cache and branch prediction OFF -- we set only IE (bit 0).
      * Vendor enables MHCR=0x103F (DE | WB | WA | RS | BPE | L0BTB) and
@@ -174,7 +179,7 @@ _start:
     li      t0, (1 << 0)        /* I-cache enable */
     csrs    CSR_MHCR, t0
 
-    /* -- 5. D runtime ---------------------------------------------- */
+    /* -- 6. D runtime ---------------------------------------------- */
     /* IRQ bring-up + mstatus.MIE enable live in sys_init via irq_init() +
      * irq_global_enable(). Keeping MIE off through the D ctor chain rules
      * out spurious IRQs before subsystems are wired. */
@@ -212,14 +217,14 @@ _start:
  * mtvec.base in CLIC mode lands here for exceptions only (IRQs go through
  * mtvt[id] above). Snapshot all GPRs into a stack frame matching the
  * regs[] layout expected by bl_common.exception._crash_handler, then dump
- * and spin. mtvec is redirected to a no-op so a double-fault here doesn't
+ * and reset. mtvec is redirected to the reset so a double-fault here doesn't
  * recurse. */
     .section .text.early_trap, "ax"
     .align  6
     .global _trap_exception
     .type   _trap_exception, @function
 _trap_exception:
-    la      t0, .Lcrash_spin2
+    la      t0, _crash_reset + 3
     csrw    mtvec, t0
 
     addi    sp, sp, -128
@@ -264,14 +269,6 @@ _trap_exception:
     csrr    a3, mtval
 
     call    _crash_handler
-
-.Lcrash_spin:
-    wfi
-    j       .Lcrash_spin
-
-    .align  2
-.Lcrash_spin2:
-    wfi
-    j       .Lcrash_spin2
+    tail    _exit
 
     .size   _trap_exception, . - _trap_exception

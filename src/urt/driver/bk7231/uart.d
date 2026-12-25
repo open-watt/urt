@@ -311,6 +311,24 @@ void uart0_hw_puts(const(char)[] s)
     }
 }
 
+// Waits for the console's last stop bit, from registers alone: a crash may leave neither a clock nor the port's state.
+void uart0_hw_drain()
+{
+    enum uint base = uart_bases[0];
+    immutable uint config = reg_read(base + REG_CONFIG);
+    if (!(config & CFG_TX_ENABLE))
+        return;
+    // A character lasts 12 bits at most. The CPU runs from the 480 MHz DPLL or slower, one instruction at a time, and
+    // a loop around a read takes at least three.
+    enum uint reads_per_clock = 74;     // 12 * 480 MHz / 26 MHz / 3, rounded up
+    immutable uint char_reads = (((config & CFG_CLK_DIV_MASK) >> CFG_CLK_DIV_POS) + 1) * reads_per_clock;
+    for (uint i = 0; i < FIFO_DEPTH * char_reads && !(reg_read(base + REG_FIFO_STATUS) & STAT_TX_FIFO_EMPTY); ++i) {}
+
+    // Nothing shows the character still shifting.
+    foreach (i; 0 .. char_reads)
+        reg_read(base + REG_FIFO_STATUS);
+}
+
 
 private:
 

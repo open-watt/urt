@@ -6,12 +6,12 @@
  * happens before D module ctors run.
  *
  * Boot flow:
- *   1. CPU setup    -- disable IRQ, enable extensions, FPU, trap vectors, mtvt
+ *   1. CPU setup    -- disable IRQ, early trap vector, enable extensions, FPU
  *   2. Retention    -- clear HBN/PDS sleep-state bits from prior wake
  *   3. Core regs    -- gp, tp, sp
  *   4. Section init -- .got, .tdata, .tbss, .bss, .data
  *   5. Caches       -- I-cache enable
- *   6. Interrupts   -- dispatch table, enable MIE+MEIE
+ *   6. Trap vectors -- mtvec and mtvt, once a crash can be reported
  *   7. D runtime    -- m0_bringup, sys_init, .init_array, main
  *
  * T-Head custom CSR numbers:
@@ -46,6 +46,11 @@
     .align 2
 
 _start:
+    csrc    mstatus, 0x0008     /* clear MIE */
+
+    la      t0, _crash_reset + 3
+    csrw    mtvec, t0
+
     /* -- 0. UART0 setup so markers transmit ---------------------- */
     /* Discovered via config matrix: at M0 cold-boot, MCU_PBCLK is at some
      * unknown PLL-derived frequency (Boot2 left it that way). XCLK however
@@ -112,9 +117,6 @@ _start:
 
     /* -- 1. CPU setup ---------------------------------------------- */
 
-    /* Disable interrupts */
-    csrc    mstatus, 0x0008     /* MIE */
-
     /* Enable T-Head ISA extensions (THEADISAEE + MM) */
     li      t0, (1 << 22) | (1 << 15)
     csrs    CSR_MXSTATUS, t0
@@ -141,17 +143,6 @@ _start:
     li      t2, 0xFFF00000
     and     t1, t1, t2
     sw      t1, 0(t0)
-
-    /* mtvec in CLIC mode (bits[1:0]=11). base = sync-trap handler only;
-     * IRQs are dispatched via mtvt[id] entries, never through mtvec.base. */
-    la      t0, _trap_exception
-    ori     t0, t0, 3
-    csrw    mtvec, t0
-
-    /* CLIC vector table base -- flat .word table of handler addresses.
-     * Every entry points at _clic_dispatch (clic.S). */
-    la      t0, __clic_vectors
-    csrw    CSR_MTVT, t0
 
     /* -- 2. Core registers ----------------------------------------- */
 
@@ -302,7 +293,19 @@ _start:
     li      t0, (1 << 0)        /* IE: I-cache enable */
     csrs    CSR_MHCR, t0
 
-    /* -- 5. Interrupts --------------------------------------------- */
+    /* -- 5. Trap vectors ------------------------------------------- */
+
+    /* mtvec in CLIC mode (bits[1:0]=11). base = sync-trap handler only;
+     * IRQs are dispatched via mtvt[id] entries, never through mtvec.base. */
+    la      t0, _trap_exception
+    ori     t0, t0, 3
+    csrw    mtvec, t0
+
+    /* CLIC vector table base -- flat .word table of handler addresses.
+     * Every entry points at _clic_dispatch (clic.S). */
+    la      t0, __clic_vectors
+    csrw    CSR_MTVT, t0
+
     /* IRQ controller setup + mstatus.MIE enable are owned by sys_init
      * (bl_common/system.d), which calls irq_init() then irq_global_enable()
      * once every subsystem is in a known state. MIE stays off through
@@ -341,10 +344,10 @@ _start:
 #include "../bl618/clic.S"
 
 /* -- Exception (sync trap) -- save all regs + dump --------------- */
-    .align 2
+    .align 6
 _trap_exception:
-    /* Redirect mtvec to a spin so double-faults don't recurse */
-    la      t0, .Lcrash_spin2
+    /* Redirect mtvec to the reset so double-faults don't recurse */
+    la      t0, _crash_reset + 3
     csrw    mtvec, t0
 
     /* Save all 31 GP regs for the crash handler. 31*4 = 124, frame
@@ -396,12 +399,4 @@ _trap_exception:
     csrr    a3, mtval
 
     call    _crash_handler
-
-.Lcrash_spin:
-    wfi
-    j       .Lcrash_spin
-
-    .align 2
-.Lcrash_spin2:
-    wfi
-    j       .Lcrash_spin2
+    tail    _exit

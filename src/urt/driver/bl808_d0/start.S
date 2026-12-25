@@ -306,8 +306,8 @@ _trap_mext:
 
     .align 2
 _trap_exception:
-    /* Redirect mtvec to a simple spin so double-faults don't recurse */
-    la      t0, .Lcrash_spin2
+    /* Redirect mtvec to the reset so double-faults don't recurse */
+    la      t0, .Lcrash_reset
     csrw    mtvec, t0
 
     /* Save ALL registers to stack for the crash handler */
@@ -359,13 +359,8 @@ _trap_exception:
 
     call    _crash_handler
 
-    /* If crash handler returns or double-faults, spin here */
-.Lcrash_spin:
-    wfi
-    j       .Lcrash_spin
-
-    /* Non-vectored mtvec target for double-fault: spin immediately */
+    /* A fault in the handler also lands here, perhaps with a bad sp. */
     .align 2
-.Lcrash_spin2:
-    wfi
-    j       .Lcrash_spin2
+.Lcrash_reset:
+    la      sp, _stack_top
+    tail    _exit

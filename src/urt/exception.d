@@ -14,7 +14,7 @@ AssertHandler assert_handler() @property nothrow @nogc @trusted
 void assert_handler(AssertHandler handler) @property nothrow @nogc @trusted
 {
     if (handler is null)
-        _assert_handler = &urt_assert;
+        _assert_handler = &default_handler;
     else
         _assert_handler = handler;
 }
@@ -61,7 +61,15 @@ void write_trace(const(void*)[] addrs) nothrow @nogc
 
 private:
 
-__gshared AssertHandler _assert_handler = &urt_assert;
+version (MT7621) version (BareMetal)    // the register-model tests run its drivers on the host
+    version = ChipHandler;
+
+version (ChipHandler)
+    import urt.driver.mt7621 : default_handler = assert_reset;
+else
+    alias default_handler = urt_assert;
+
+__gshared AssertHandler _assert_handler = &default_handler;
 
 @noinline
 void urt_assert(string file, size_t line, string msg) nothrow @nogc
@@ -77,14 +85,21 @@ void urt_assert(string file, size_t line, string msg) nothrow @nogc
 
     version (BareMetal)
     {
-        import urt.driver.uart : uart0_puts;
+        import urt.driver.reset : system_reset;
+        import urt.driver.uart : uart0_drain, uart0_puts;
         import urt.mem.temp : tconcat;
 
-        uart0_puts(tconcat("\n*** ASSERT: ", msg, " at ", file, ':', line, '\n'));
-        // frame[2] is the assert site inside the calling function
-        write_backtrace(2);
-
-        while (true) {}
+        // an assert fired from the reporting goes straight to the reset
+        __gshared bool in_assert;
+        if (!in_assert)
+        {
+            in_assert = true;
+            uart0_puts(tconcat("\n*** ASSERT: ", msg, " at ", file, ':', line, '\n'));
+            // frame[2] is the assert site inside the calling function
+            write_backtrace(2);
+            uart0_drain();
+        }
+        system_reset();
     }
     else version (Espressif)
     {

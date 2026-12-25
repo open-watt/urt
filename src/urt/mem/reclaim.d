@@ -82,8 +82,8 @@ version (MemoryThreats)
     // handler fires ONCE, re-arming only after usage falls back below the low watermark.
     // Handlers run inside the allocator on whatever thread allocated: they must not block
     // and must not do work -- post an event to a queue and return. Usage is accounted in
-    // requested bytes except on unified CRT heaps, where usable block sizes keep C and D
-    // allocation accounting consistent. Watermarks remain a proxy for heap footprint.
+    // usable block sizes where the heap reports them, since a free may not know the size that
+    // was requested, and in requested bytes on ESP32. Watermarks remain a proxy for heap footprint.
 
     alias MemoryThreatHandler  = void delegate(size_t used) nothrow @nogc;
     alias MemoryThreatFunction = void function(size_t used) nothrow @nogc;

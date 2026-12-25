@@ -411,15 +411,12 @@ version (MemoryThreats) private enum memory_threats = true;
 else private enum memory_threats = false;
 private enum needs_accounting = !has_pool_usage || memory_threats;
 
+private enum accounts_usable_size = __traits(compiles, { static assert(account_usable_size); });
+
 private size_t accounted_size(void* ptr, size_t requested) pure
 {
-    static if (__traits(compiles, account_usable_size))
-    {
-        static if (account_usable_size)
-            return _memsize(ptr);
-        else
-            return requested;
-    }
+    static if (accounts_usable_size)
+        return _memsize(ptr);
     else
         return requested;
 }
@@ -632,6 +629,59 @@ unittest
     C[] classes = alloc_array!C(MemFlags.none, 3);
     assert(classes.length == 3 && classes[0] is null);
     free(classes);
+}
+
+version (MemoryThreats) unittest
+{
+    import urt.mem.reclaim : memory_in_use;
+
+    size_t in_use = memory_in_use();
+    void[] mem = alloc(100, 64);
+    assert(accounted_size(mem.ptr, 100) >= 100);
+    assert(memory_in_use() == in_use + accounted_size(mem.ptr, 100), "a new block");
+    mem = realloc(mem, 5000, 64);
+    assert(accounted_size(mem.ptr, 5000) >= 5000);
+    assert(memory_in_use() == in_use + accounted_size(mem.ptr, 5000), "a block moved");
+    static if (has_expand || has_memsize)
+    {
+        assert(!expand(mem, 1 << 20), "a block does not grow past its end");
+        mem = expand(mem, 50);
+        assert(memory_in_use() == in_use + accounted_size(mem.ptr, 50), "a block shrunk in place");
+    }
+    free(mem);
+    assert(memory_in_use() == in_use, "a block freed");
+}
+
+version (MemoryThreats) static if (accounts_usable_size) unittest
+{
+    import urt.mem.reclaim : memory_in_use;
+    import urt.zip : zlib_compress;
+
+    extern(C++) static class Root
+    {
+        ~this() nothrow @nogc
+        {
+        }
+    }
+
+    extern(C++) static class Leaf : Root
+    {
+        ~this() nothrow @nogc
+        {
+        }
+
+        ubyte[1000] payload;
+    }
+
+    size_t in_use = memory_in_use();
+    Root object = alloc!Leaf();
+    assert(memory_in_use() >= in_use + 1000);
+    free(object);
+    assert(memory_in_use() == in_use, "an object freed through its base");
+
+    ubyte[1000] data = 7;
+    free(zlib_compress(data[], 8));
+    assert(memory_in_use() == in_use, "the compressor's tables");
 }
 
 unittest

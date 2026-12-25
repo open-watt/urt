@@ -233,6 +233,7 @@ nothrow @nogc:
 
         ptr = cast(inout(char*))str.ptr;
         *cast(ushort*)(ptr - 4) = 0; // rc = 0, allocator = 0 (default)
+        *cast(ushort*)(ptr - 2) |= 0x8000;
         str.ptr = null;
     }
 
@@ -390,6 +391,40 @@ private:
         auto __debugExpanded() const pure => ptr ? ptr[0 .. length] : null;
         auto __debugStringView() const pure => ptr ? ptr[0 .. length] : null;
     }
+}
+
+unittest
+{
+    version (Tiny)
+        static size_t memory_in_use()
+            => 0;
+    else
+        import urt.mem.reclaim : memory_in_use;
+
+    size_t in_use = memory_in_use();
+
+    // a full buffer, as a String frees only its length and some heaps count by that
+    MutableString!0 text;
+    do
+        text ~= cast(char)('a' + text.length % 26);
+    while (text.length < 100 || text.length < text.capacity);
+    size_t held = memory_in_use();
+    size_t length = text.length;
+    const(char)* buffer = text.ptr;
+
+    String kept;
+    {
+        String original = String(text.move);
+        assert(original.ptr is buffer && original.has_rc, "a string made from a mutable one owns its buffer");
+        kept = original;
+    }
+    assert(memory_in_use() == held, "a copy keeps the buffer when the original goes");
+    assert(kept.ptr is buffer && kept.length == length);
+    foreach (i, c; kept[])
+        assert(c == 'a' + i % 26);
+
+    kept = null;
+    assert(memory_in_use() == in_use, "the last reference frees the buffer once");
 }
 
 unittest

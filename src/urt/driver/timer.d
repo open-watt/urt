@@ -556,15 +556,35 @@ unittest
     {
         import urt.atomic : atomicLoad, atomicStore;
         import urt.system : sleep;
-        import urt.time : msecs, seconds;
+        import urt.time : msecs;
 
         static shared uint order;
         static shared uint fast_ticks, slow_ticks;
+        static shared uint fast_seen, slow_seen;
         static void first(void*) { atomicStore(order, (atomicLoad(order) << 4) | 1u); }
         static void second(void*) { atomicStore(order, (atomicLoad(order) << 4) | 2u); }
         static void cancelled(void*) { atomicStore(order, (atomicLoad(order) << 4) | 3u); }
         static void tick_fast(void*) { atomicStore(fast_ticks, atomicLoad(fast_ticks) + 1); }
         static void tick_slow(void*) { atomicStore(slow_ticks, atomicLoad(slow_ticks) + 1); }
+
+        static void sample_ticks(void* context)
+        {
+            atomicStore(fast_seen, atomicLoad(fast_ticks));
+            atomicStore(slow_seen, atomicLoad(slow_ticks));
+            second(context);
+        }
+
+        // Bounded by passes, not time, so a stall of the whole machine is not held against the timer.
+        static bool wait_for(ref shared uint value, uint expected)
+        {
+            foreach (_; 0 .. 2000)
+            {
+                if (atomicLoad(value) == expected)
+                    return true;
+                sleep(1.msecs);
+            }
+            return false;
+        }
 
         TimerRequest early, late, removed, fast, slow;
         scope (exit)
@@ -575,18 +595,24 @@ unittest
             timer_cancel(fast);
             timer_cancel(slow);
         }
-        immutable now = get_time();
         assert(periodic_set(fast, 5.msecs, &tick_fast));
         assert(periodic_set(slow, 7.msecs, &tick_slow));
-        assert(oneshot_set(late, (now + 60.msecs).ticks, &second));
-        sleep(2.msecs);
-        assert(oneshot_set(early, (now + 20.msecs).ticks, &first));
-        assert(oneshot_set(removed, (now + 40.msecs).ticks, &cancelled));
-        assert(timer_cancel(removed));
-        while (atomicLoad(order) != 0x12 && get_time() < now + 2.seconds)
-            sleep(1.msecs);
-        assert(atomicLoad(order) == 0x12, "the OS timer lost, reordered or failed to cancel a request");
-        assert(atomicLoad(fast_ticks) > 1 && atomicLoad(slow_ticks) > 1, "a periodic request was lost");
+        {
+            // Preemption between these must not let the worker reach one before the next is armed or cancelled.
+            auto guard = schedule_lock();
+            immutable now = get_time();
+            arm_locked(late, (now + 60.msecs).ticks, &second, null, 0);
+            arm_locked(early, (now + 20.msecs).ticks, &first, null, 0);
+            arm_locked(removed, (now + 40.msecs).ticks, &cancelled, null, 0);
+            assert(cancel_locked(removed));
+        }
+        assert(wait_for(order, 0x12), "the OS timer lost, reordered or failed to cancel a request");
+
+        // A late worker coalesces ticks, but each period is due again before a one-shot set further off than it.
+        // The one-shot takes the counts, because this thread may not look until later ticks have hidden a lost one.
+        assert(oneshot_set(late, (get_time() + 10.msecs).ticks, &sample_ticks));
+        assert(wait_for(order, 0x122), "a one-shot was lost under running periodic requests");
+        assert(atomicLoad(fast_seen) > 1 && atomicLoad(slow_seen) > 1, "a periodic request was lost");
         timer_cancel(fast);
         timer_cancel(slow);
 
@@ -622,10 +648,7 @@ unittest
                 _schedule.set(request, burst_deadline, &burst_callback);
             rearm();
         }
-        immutable timeout = get_time() + 2.seconds;
-        while (atomicLoad(burst_finished) == 0 && get_time() < timeout)
-            sleep(1.msecs);
-        assert(atomicLoad(burst_finished) == burst_count, "the timer batch lost or reordered due callbacks");
+        assert(wait_for(burst_finished, burst_count), "the timer batch lost or reordered due callbacks");
     }
 }
 

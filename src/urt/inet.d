@@ -351,7 +351,11 @@ nothrow @nogc:
                 return -1;
             ulong i = str[offset..$].parse_uint(&len, 16);
             if (len == 0)
+            {
+                if (count[part] > 0)
+                    return -1;
                 break;
+            }
             if (i > ushort.max || count[0] + count[1] == 8)
                 return -1;
             t[part][count[part]++] = cast(ushort)i;
@@ -1145,6 +1149,8 @@ unittest
     assert(addr6.fromString(":2::1") == -1);
     assert(addr6.fromString("::2:") == -1);
     assert(addr6.fromString("1::2:") == -1);
+    assert(addr6.fromString("1::2:]") == -1);
+    assert(addr6.fromString("1:2:3:4:5:6:7:8: ") == -1);
     assert(addr6.fromString("1:::2") == -1);
     assert(addr6.fromString("::G") == 2 && addr6 == IPv6Addr(0, 0, 0, 0, 0, 0, 0, 0));
     assert(addr6.fromString("1::2.3") == 4 && addr6 == IPv6Addr(1, 0, 0, 0, 0, 0, 0, 2));
@@ -1175,6 +1181,7 @@ unittest
     assert(address.fromString("[2001:db8:0:1::1]:12345") == 23 && address == InetAddress(IPv6Addr(0x2001, 0xdb8, 0, 1, 0, 0, 0, 1), 12345));
     assert(address.fromString("[::]:21") == 7 && address == InetAddress(IPv6Addr(), 21));
     assert(address.fromString("[::]:a") == -1);
+    assert(address.fromString("[1::2:]:80") == -1);
     assert(address.fromString("[::]:65536") == -1);
 
     static immutable ubyte[6] test_mac = [0x02, 0x13, 0x37, 0xAA, 0xBB, 0x64];

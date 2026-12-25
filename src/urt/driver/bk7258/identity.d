@@ -1,0 +1,32 @@
+module urt.driver.bk7258.identity;
+
+import urt.driver.bk7258 : SysReg, reg_read, sys_read, sys_write;
+import urt.driver.irq : irq_critical;
+
+nothrow @nogc:
+
+// The device ID the factory burns in OTP; zero on a part without one.
+ulong chip_unique_id()
+{
+    enum uint device_id = 0x4b10_0400 + 0x3c0;
+
+    otp_enable();
+    return reg_read(device_id) | ulong(reg_read(device_id + 4)) << 32;
+}
+
+private:
+
+void otp_enable()
+{
+    import urt.driver.bk7258.timer : cycles, mtime_freq_hz;
+    enum uint otp_clock = 1 << 15, power_down = 1 << 3;
+
+    {
+        auto guard = irq_critical();
+        sys_write(SysReg.clock_enable, sys_read(SysReg.clock_enable) | otp_clock);
+        sys_write(SysReg.power, sys_read(SysReg.power) & ~power_down);
+    }
+    immutable start = cycles();
+    while (cycles() - start < mtime_freq_hz / 100_000)
+    {}
+}

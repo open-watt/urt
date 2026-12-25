@@ -152,6 +152,17 @@ jobs:
         if: matrix.target.name == 'bk7258'
         run: python3 tools/tests/bk7258_image.py bin/bk7258_unittest/urt_test.bin
 
+      - name: Setup AmebaD SDK files
+        if: matrix.target.name == 'rtl8720'
+        uses: ./.github/actions/setup-ameba-sdk
+
+      - name: Build the AmebaD image with the WLAN driver
+        if: matrix.target.name == 'rtl8720'
+        run: |
+          make PLATFORM=rtl8720 CONFIG=unittest AMEBA_WLAN=1 OBJDIR=obj/rtl8720_wlan TARGETDIR=bin/rtl8720_wlan
+          python3 tools/tests/rtl8720_image.py bin/rtl8720_wlan/urt_test.bin
+          python3 tools/tests/rtl8720_wlan_symbols.py bin/rtl8720_wlan/urt_test
+
       - name: Check RP2350 TLS layout
         if: matrix.target.name == 'rp2350'
         run: python3 tools/tests/rp2350_tls.py

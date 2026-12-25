@@ -535,10 +535,22 @@ ifeq ($(ARCH),xtensa)
 endif
 ifeq ($(PLATFORM),rtl8720)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/ameba)
+    ifeq ($(AMEBA_WLAN),1)
+        URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/wpa)
+    endif
 else ifeq ($(CONFIG)$(filter windows linux ubuntu freebsd,$(OS)),unittest$(OS))
-    # Hosted tests exercise the identity and reset paths without hardware.
+    # Hosted tests exercise the AmebaD paths without hardware.
     URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ameba/identity.d
+    URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ameba/wlan_station.d
+    URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ameba/trng.d
+    URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ameba/wlan_glue.d
+    URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ameba/wlan_packets.d
     URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ameba/reset.d
+    URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ameba/wifi.d
+    URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ameba/wlan_ap.d
+    URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ameba/wlan_control.d
+    URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ameba/wlan_model.d
+    URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ameba/wlan_sta.d
 endif
 ifeq ($(PLATFORM),bk7258)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/bk7258)

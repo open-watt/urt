@@ -44,7 +44,10 @@ bool wpan_hw_open(uint port, ref const WpanConfig cfg)
               esp_ieee802154_set_panid(cfg.pan_id) == ESP_OK &&
               esp_ieee802154_set_short_address(cfg.short_address) == ESP_OK &&
               esp_ieee802154_set_promiscuous(cfg.promiscuous) == ESP_OK &&
-              esp_ieee802154_set_rx_when_idle(true) == ESP_OK;
+              esp_ieee802154_set_rx_when_idle(true) == ESP_OK &&
+              esp_ieee802154_set_pending_mode(ESP_IEEE802154_AUTO_PENDING_ENABLE) == ESP_OK &&
+              esp_ieee802154_reset_pending_table(true) == ESP_OK &&
+              esp_ieee802154_reset_pending_table(false) == ESP_OK;
     if (ok && cfg.tx_power != 0)
         ok = esp_ieee802154_set_txpower(cfg.tx_power) == ESP_OK;
     if (ok)
@@ -141,6 +144,20 @@ bool wpan_hw_get_extended_address(uint port, ref ubyte[8] address)
     return true;
 }
 
+bool wpan_hw_set_frame_pending(uint port, const(ubyte)[] address, bool pending)
+{
+    if (port >= num_wpan || !_opened)
+        return false;
+    ubyte[8] le = void;
+    foreach (i, b; address)
+        le[address.length - 1 - i] = b;
+    bool is_short = address.length == 2;
+    if (pending)
+        return esp_ieee802154_add_pending_addr(le.ptr, is_short) == ESP_OK;
+    esp_ieee802154_clear_pending_addr(le.ptr, is_short);
+    return true;
+}
+
 bool wpan_hw_tx(uint port, const(ubyte)[] frame, bool cca)
 {
     if (port >= num_wpan || !_opened || frame.length == 0 || frame.length > wpan_max_frame - wpan_fcs_length)
@@ -212,6 +229,7 @@ private:
 
 enum int ESP_OK = 0;
 enum int ESP_MAC_IEEE802154 = 4;
+enum int ESP_IEEE802154_AUTO_PENDING_ENABLE = 1;
 
 struct QueuedRx
 {
@@ -392,6 +410,10 @@ extern(C) nothrow @nogc
     int esp_ieee802154_get_extended_address(ubyte* ext_addr);
     int esp_ieee802154_set_extended_address(const(ubyte)* ext_addr);
     int esp_ieee802154_set_rx_when_idle(bool enable);
+    int esp_ieee802154_set_pending_mode(int mode);
+    int esp_ieee802154_reset_pending_table(bool is_short);
+    int esp_ieee802154_add_pending_addr(const(ubyte)* addr, bool is_short);
+    int esp_ieee802154_clear_pending_addr(const(ubyte)* addr, bool is_short);
     int esp_ieee802154_receive();
     int esp_ieee802154_transmit(const(ubyte)* frame, bool cca);
     int esp_read_mac(ubyte* mac, int type);

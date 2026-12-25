@@ -9,15 +9,22 @@ nothrow @nogc:
 ulong chip_unique_id()
 {
     version (BK7239N)
-        enum uint device_id = 0x4b01_0000 + 0x5f8;
+        enum uint device_id = 0x5f8;
     else
-        enum uint device_id = 0x4b10_0400 + 0x3c0;
+        enum uint device_id = 0x3c0;
 
     otp_enable();
-    return reg_read(device_id) | ulong(reg_read(device_id + 4)) << 32;
+    return otp_read(device_id) | ulong(otp_read(device_id + 4)) << 32;
 }
 
-private:
+package(urt.driver.bk7258):
+
+version (BK7239N)
+    enum uint otp = 0x4b01_0000;
+else
+    enum uint otp = 0x4b10_0400;
+
+uint otp_read(uint offset) => reg_read(otp + offset);
 
 void otp_enable()
 {

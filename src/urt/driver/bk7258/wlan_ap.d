@@ -11,7 +11,7 @@ import urt.driver.vendor_tasks : task_create, task_sleep;
 import urt.driver.wifi;
 import urt.driver.wpa : wpa2_psk_ccmp_rsn_ie;
 import urt.driver.wpa.authenticator : WpaApAuthenticator;
-import urt.driver.wpa.beacon : build_beacon_head, build_beacon_tail, matches_ap_probe;
+import urt.driver.wpa.beacon : beacon_extended_rates, beacon_rates, build_beacon_head, build_beacon_tail, matches_ap_probe;
 import urt.log;
 import urt.mem.pagepool : page_free;
 
@@ -29,7 +29,7 @@ bool ap_start(ref const WifiApConfig cfg, ApNotify notify)
     const wpa2 = cfg.auth == WifiAuth.wpa2_psk, password = cfg.password.length;
     if ((state != State.idle && state != State.stopping) || wanted || !cfg.ssid.length || cfg.ssid.length > 32 ||
         (!wpa2 && cfg.auth != WifiAuth.open) || wpa2 != (password != 0) || (wpa2 && (password < 8 || password > 63)) ||
-        cfg.bandwidth != WifiBandwidth.bw_20mhz || cfg.max_clients > max_clients || !cfg.channel || cfg.channel > 13)
+        cfg.bandwidth != WifiBandwidth.bw_20mhz || cfg.max_clients > max_clients || !channel_hosts(cfg.channel))
         return false;
     if (state == State.idle && !task_create(&bk7258_ap_task, "wlan-ap", 8192, null, 1))
         return false;
@@ -94,7 +94,7 @@ struct Client
 enum ulong quiet_ms = 60_000, answer_ms = 5_000;
 enum ubyte probes = 3;
 enum uint derive_slice = 32;
-enum ushort inactive = 4, wrong_password = 15, network_full = 17;
+enum ushort inactive = 4, wrong_password = 15, network_full = 17, no_shared_rate = 18;
 enum size_t beacon_map = 6;
 
 __gshared State state;
@@ -109,8 +109,6 @@ __gshared WpaApAuthenticator authenticator;
 __gshared ubyte[32] pmk;
 __gshared ubyte[192] beacon;
 __gshared size_t beacon_length, map_at;
-
-static immutable ubyte[12] rates = [0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24, 0x30, 0x48, 0x60, 0x6c];
 
 const(char)[] name()
     => name_buffer[0 .. name_length];
@@ -142,7 +140,7 @@ string start()
     map_at = build_beacon_head(beacon[], mac, hidden ? null : name, channel, secured != 0);
     static immutable ubyte[beacon_map] empty_map = [5, 4, 0, 2, 0, 0];
     beacon[map_at .. map_at + beacon_map] = empty_map;
-    beacon_length = map_at + beacon_map + build_beacon_tail(beacon[map_at + beacon_map .. $], secured != 0);
+    beacon_length = map_at + beacon_map + build_beacon_tail(beacon[map_at + beacon_map .. $], secured != 0, channel);
     if (secured)
     {
         authenticator = WpaApAuthenticator.init;
@@ -346,12 +344,15 @@ void answer_association(ubyte request, const(ubyte)[6] to, ushort outcome, ushor
     put(frame, n, outcome ? 0 : aid | 0xc000);
     frame[n++] = 1;
     frame[n++] = 8;
-    frame[n .. n + 8] = rates[0 .. 8];
+    frame[n .. n + 8] = beacon_rates(channel);
     n += 8;
-    frame[n++] = 50;
-    frame[n++] = 4;
-    frame[n .. n + 4] = rates[8 .. 12];
-    n += 4;
+    if (band_of(channel) == WifiBand._2_4ghz)
+    {
+        frame[n++] = 50;
+        frame[n++] = 4;
+        frame[n .. n + 4] = beacon_extended_rates;
+        n += 4;
+    }
     bk7258_wlan_send_management(vif, frame.ptr, cast(ushort)n);
 }
 
@@ -414,7 +415,7 @@ void manage(const(ubyte)[] frame)
             // A client that lost the first answer asks again, and may also have started over with a new key.
             if (c)
                 drop(*c);
-            associate(kind, peer);
+            associate(kind, peer, frame[kind == association ? 28 : 34 .. $]);
             break;
         case disassociation:
         case deauthentication:
@@ -426,15 +427,20 @@ void manage(const(ubyte)[] frame)
     }
 }
 
-void associate(ubyte kind, const(ubyte)[6] peer)
+void associate(ubyte kind, const(ubyte)[6] peer, const(ubyte)[] elements)
 {
+    // The MAC cannot serve a client without a rate it knows.
+    ubyte[12] rates;
+    const count = shared_rates(elements, channel, rates);
+    if (!count)
+        return answer_association(kind, peer, no_shared_rate, 0);
     foreach (i, ref c; clients[0 .. client_limit])
     {
         if (c.peer != no_vif)
             continue;
         ubyte index = no_vif;
         const aid = cast(ushort)(i + 1);
-        if (bk7258_wlan_add_client(vif, peer.ptr, aid, &index) != 0)
+        if (bk7258_wlan_add_client(vif, peer.ptr, aid, rates.ptr, count, &index) != 0)
             break;
         c = Client(peer, index, false, 0, now_ms());
         answer_association(kind, peer, 0, aid);

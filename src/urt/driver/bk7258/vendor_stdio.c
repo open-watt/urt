@@ -33,16 +33,30 @@ int bk_get_printf_sync(void) { return 0; }
 void shell_log_flush(void) {}
 void shell_set_log_level(int level) { (void)level; }
 
+/* The library reports a failure in several pieces, and then has the vendor's assertion stop the chip. */
+static char failure[240];
+static size_t failure_length;
+
 int shell_assert_out(bool resume, char *format, ...)
 {
-    char text[160];
+    if (failure_length > sizeof failure - 80)
+        failure_length = 0;
+    const size_t room = sizeof failure - failure_length;
     va_list args;
     va_start(args, format);
-    int n = vsnprintf(text, sizeof text, format, args);
+    const int n = vsnprintf(failure + failure_length, room, format, args);
     va_end(args);
+    if (n > 0)
+        failure_length += (size_t)n < room ? (size_t)n : room - 1;
     if (!resume)
-        bk7258_wlan_assert(text, n > 0 && (size_t)n < sizeof text ? (size_t)n : 0);
+        bk7258_wlan_assert(failure, failure_length);
     return 1;
+}
+
+void bk_reboot_ex(uint32_t source)
+{
+    (void)source;
+    bk7258_wlan_assert(failure, failure_length);
 }
 
 int32_t os_snprintf(char *buffer, uint32_t size, const char *format, ...)

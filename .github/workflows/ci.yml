@@ -154,14 +154,16 @@ jobs:
         run: python3 tools/tests/bk7258_image.py bin/${{ matrix.target.name }}_unittest/urt_test.bin
 
       - name: Setup Beken IDK files
-        if: matrix.target.name == 'bk7258'
+        if: contains(fromJSON('["bk7239n", "bk7258"]'), matrix.target.name)
         uses: ./.github/actions/setup-beken-idk
+        with:
+          chip: ${{ matrix.target.name }}
 
-      - name: Build the BK7258 image with the Wi-Fi driver
-        if: matrix.target.name == 'bk7258'
+      - name: Build the Beken image with the Wi-Fi driver
+        if: contains(fromJSON('["bk7239n", "bk7258"]'), matrix.target.name)
         run: |
-          make PLATFORM=bk7258 CONFIG=unittest BK7258_WLAN=1 OBJDIR=obj/bk7258_wlan TARGETDIR=bin/bk7258_wlan
-          python3 tools/tests/bk7258_image.py bin/bk7258_wlan/urt_test.bin
+          make ${{ matrix.target.args }} CONFIG=unittest BK7258_WLAN=1 OBJDIR=obj/beken_wlan TARGETDIR=bin/beken_wlan
+          python3 tools/tests/bk7258_image.py bin/beken_wlan/urt_test.bin
 
       - name: Setup AmebaD SDK files
         if: matrix.target.name == 'rtl8720'

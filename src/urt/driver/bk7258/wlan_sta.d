@@ -21,7 +21,8 @@ bool sta_configure(ref const WifiStaConfig cfg)
 {
     const password = cfg.password.length;
     if ((phase != Phase.idle && phase != Phase.closing) || wanted || !cfg.ssid.length || cfg.ssid.length > 32 ||
-        (password && (password < 8 || password > 63)) || cfg.pmf_required)
+        (password && (password < 8 || password > 63)) || cfg.pmf_required ||
+        !channel_usable(0, cfg.band))
         return false;
     forget();
     secured = password;
@@ -29,6 +30,7 @@ bool sta_configure(ref const WifiStaConfig cfg)
     name_length = cfg.ssid.length;
     name_buffer[0 .. name_length] = cfg.ssid;
     only = cfg.bssid;
+    band = cfg.band;
     return true;
 }
 
@@ -95,6 +97,7 @@ __gshared char[32] name_buffer;
 __gshared char[64] secret = 0;
 __gshared size_t name_length, secured;   // password length, 0 for an open network
 __gshared ubyte[6] only, bssid;
+__gshared WifiBand band;
 __gshared ubyte channel, peer;
 __gshared ulong started;
 __gshared WpaStaSupplicant supplicant;
@@ -138,7 +141,7 @@ bool find_network()
     enum attempts = 3;
     foreach (_; 0 .. attempts)
     {
-        if (!scan(name, 0))
+        if (!scan(name, 0, band))
         {
             lose("Radio refused the scan");
             return false;

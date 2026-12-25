@@ -18,6 +18,39 @@ package:
 enum ubyte no_vif = 0xff, all_peers = 0xff;
 enum size_t max_frame = 1522;
 
+version (BK7239N)
+    enum bool has_5ghz = true;
+else
+    enum bool has_5ghz = false;
+
+WifiBand band_of(ubyte channel)
+    => channel > 14 ? WifiBand._5ghz : WifiBand._2_4ghz;
+
+static if (has_5ghz)
+    static immutable ubyte[26] channels = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13,
+        36, 40, 44, 48, 52, 56, 60, 64, 149, 153, 157, 161, 165];
+else
+    static immutable ubyte[13] channels = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
+
+/// Channel 0 leaves the choice open.
+bool channel_usable(ubyte channel, WifiBand band)
+{
+    if (band != WifiBand.any && band != WifiBand._2_4ghz && !(has_5ghz && band == WifiBand._5ghz))
+        return false;
+    if (!channel)
+        return true;
+    if (band != WifiBand.any && band != band_of(channel))
+        return false;
+    foreach (known; channels)
+        if (known == channel)
+            return true;
+    return false;
+}
+
+/// An access point must keep off the channels it would share with radar.
+bool channel_hosts(ubyte channel)
+    => channel && channel_usable(channel, WifiBand.any) && (channel <= 48 || channel >= 149);
+
 /// The strings are lent for the duration of a callback.
 struct Network
 {
@@ -44,6 +77,20 @@ const(ubyte)[] element(const(ubyte)[] list, ubyte id)
         if (list[0] == id)
             return list[2 .. 2 + list[1]];
     return null;
+}
+
+/// The rates of a client that the band has, as the client lists them. 5 GHz lacks 1, 2, 5.5 and 11 Mbit/s.
+ubyte shared_rates(const(ubyte)[] elements, ubyte channel, ref ubyte[12] rates)
+{
+    static immutable ubyte[12] known = [2, 4, 11, 22, 12, 18, 24, 36, 48, 72, 96, 108];
+    ubyte used;
+    static immutable ubyte[2] lists = [1, 50];
+    foreach (id; lists)
+        foreach (rate; element(elements, id))
+            foreach (k; known[band_of(channel) == WifiBand._5ghz ? 4 : 0 .. $])
+                if (k == (rate & 0x7f) && used < rates.length)
+                    rates[used++] = rate;
+    return used;
 }
 
 /// How a network admits its stations, from its beacon.
@@ -115,7 +162,7 @@ ubyte[6] mac_address(WifiVif vif)
 }
 
 /// Scans for one network, or for any. One scan runs at a time. The outcome is in `each_network` until the next scan.
-bool scan(const(char)[] name, ubyte channel)
+bool scan(const(char)[] name, ubyte channel, WifiBand band)
 {
     enum ulong scan_ms = 5_000;
     await_scan();
@@ -134,8 +181,14 @@ bool scan(const(char)[] name, ubyte channel)
     scope(exit) if (lent != no_vif)
         bk7258_wlan_remove(lent);
 
+    ubyte[channels.length] wanted;
+    ubyte count;
+    foreach (c; channels)
+        if ((!channel || c == channel) && channel_usable(c, band))
+            wanted[count++] = c;
+
     scanned = false;
-    if (bk7258_wlan_scan(vif, name.ptr, cast(ubyte)name.length, channel) != 0)
+    if (bk7258_wlan_scan(vif, name.ptr, cast(ubyte)name.length, wanted.ptr, count) != 0)
         return false;
     for (const begun = now_ms(); !scanned; task_sleep(5))
         if (now_ms() - begun > scan_ms)
@@ -315,7 +368,7 @@ extern(C) int bk7258_wlan_rssi(ubyte peer);
 extern(C) uint bk7258_wlan_idle(ubyte peer);
 extern(C) int bk7258_wlan_start_ap(ubyte vif, ubyte channel, const(ubyte)* beacon, ushort length, ushort map, bool secured);
 extern(C) int bk7258_wlan_stop_ap(ubyte vif);
-extern(C) int bk7258_wlan_add_client(ubyte vif, const(ubyte)* mac, ushort aid, ubyte* peer);
+extern(C) int bk7258_wlan_add_client(ubyte vif, const(ubyte)* mac, ushort aid, const(ubyte)* rates, ubyte count, ubyte* peer);
 extern(C) int bk7258_wlan_remove_client(ubyte peer);
 extern(C) int bk7258_wlan_probe_client(ubyte vif, ubyte peer);
 extern(C) int bk7258_wlan_send_management(ubyte vif, const(ubyte)* frame, ushort length);
@@ -333,7 +386,7 @@ __gshared WifiReadyCallback notify;
 
 extern(C) int bk7258_wlan_add(const(ubyte)* mac, bool ap, ubyte* vif);
 extern(C) int bk7258_wlan_remove(ubyte vif);
-extern(C) int bk7258_wlan_scan(ubyte vif, const(char)* name, ubyte length, ubyte channel);
+extern(C) int bk7258_wlan_scan(ubyte vif, const(char)* name, ubyte length, const(ubyte)* channels, ubyte count);
 extern(C) void bk7258_wlan_networks(void function(void*, const(Network)*) nothrow @nogc found, void* context);
 extern(C) int bk7258_wlan_add_key(ubyte vif, ubyte peer, ubyte index, const(ubyte)* key);
 extern(C) int bk7258_wlan_send(ubyte vif, const(ubyte)* frame, ushort length);
@@ -456,6 +509,12 @@ unittest
         0, 15, 172, 8, 0, 0];
     assert(element(wpa2[], 0) == cast(const(ubyte)[])"ab" && element(wpa2[], 3) is null);
     assert(element(wpa2[0 .. 20], 0x30) is null);
+
+    static immutable ubyte[15] listed = [0, 1, 'a', 1, 6, 0x82, 0x84, 0x8c, 0x12, 0xff, 5, 50, 2, 0x6c, 0x60];
+    ubyte[12] rates;
+    assert(shared_rates(listed[], 6, rates) == 6 && rates[0 .. 6] == [0x82, 0x84, 0x8c, 0x12, 0x6c, 0x60]);
+    assert(shared_rates(listed[], 36, rates) == 4 && rates[0 .. 4] == [0x8c, 0x12, 0x6c, 0x60]);
+    assert(!shared_rates(listed[0 .. 3], 6, rates));
     assert(network_auth(0x11, wpa2[]) == WifiAuth.wpa2_psk);
     assert(network_auth(0x11, both[]) == WifiAuth.wpa2_wpa3_psk);
     assert(network_auth(0x11, wpa2[0 .. 4]) == WifiAuth.wep && network_auth(1, null) == WifiAuth.open);

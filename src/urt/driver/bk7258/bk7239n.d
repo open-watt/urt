@@ -47,6 +47,56 @@ void clock_init()
     sys_write(SysReg.clock_div1, (sys_read(SysReg.clock_div1) & ~core_divider) | (480_000_000 / cpu_hz - 1));
 }
 
+version (BK7258Wlan)
+{
+    // The radio's settings, which its library reads where the vendor's build lays them out.
+    extern(C) const(void)* get_sys_persist_trx() => &radio_settings[128];
+    extern(C) const(void)* get_sys_persist_rc() => &radio_settings[288];
+    extern(C) const(void)* get_sys_persist_rf_config() => &radio_settings[672];
+
+    private align(4) static immutable ubyte[800] radio_settings = parse_settings(import("sys_persist_config.csv"));
+
+    // Each line is a space, an offset, a size, a name and a value.
+    private ubyte[800] parse_settings(string csv)
+    {
+        ubyte[800] result = 0xff;
+        while (csv.length)
+        {
+            string[5] fields;
+            size_t field, start, i;
+            for (; i < csv.length && csv[i] != '\n'; ++i)
+            {
+                if (csv[i] != ',')
+                    continue;
+                if (field < fields.length)
+                    fields[field] = csv[start .. i];
+                ++field;
+                start = i + 1;
+            }
+            csv = csv[i < csv.length ? i + 1 : i .. $];
+            if (fields[4].length < 3 || fields[4][0 .. 2] != "0x" || fields[3] == "reserved")
+                continue;
+            immutable offset = decimal(fields[1]), size = decimal(fields[2]);
+            if (size > 4 || offset + size > result.length)
+                continue;
+            uint value;
+            foreach (c; fields[4][2 .. $])
+                value = value << 4 | (c >= 'a' ? c - 'a' + 10 : c >= 'A' ? c - 'A' + 10 : c - '0');
+            foreach (n; 0 .. size)
+                result[offset + n] = cast(ubyte)(value >> 8 * n);
+        }
+        return result;
+    }
+
+    private uint decimal(string text)
+    {
+        uint value;
+        foreach (c; text)
+            value = value * 10 + (c - '0');
+        return value;
+    }
+}
+
 
 private:
 

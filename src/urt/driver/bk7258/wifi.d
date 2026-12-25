@@ -1,4 +1,4 @@
-/// BK7258 WLAN service: one station and one access point on 2.4 GHz, separately or together.
+/// BK7258 WLAN service: one station and one access point on one channel, separately or together. The BK7239N adds 5 GHz.
 module urt.driver.bk7258.wifi;
 
 version (BK7258Wlan):
@@ -19,14 +19,15 @@ enum ubyte wifi_max_ap_clients = max_clients;
 enum ubyte wifi_default_ap_clients = max_clients;
 
 ubyte wifi_hw_supported_bands(ubyte port) pure
-    => 1 << WifiBand._2_4ghz;
+    => 1 << WifiBand._2_4ghz | has_5ghz << WifiBand._5ghz;
 
 bool wifi_hw_open(ubyte port, ref const WifiConfig config)
 {
-    if (port || opened || config.tx_power || config.country != [0, 0] || config.channel > 13 ||
-        (config.band != WifiBand.any && config.band != WifiBand._2_4ghz) || !start_radio())
+    if (port || opened || config.tx_power || config.country != [0, 0] ||
+        !channel_usable(config.channel, config.band) || !start_radio())
         return false;
     fixed_channel = config.channel;
+    fixed_band = config.band;
     opened = true;
     take_drops();
     return true;
@@ -167,7 +168,9 @@ bool wifi_hw_ap_configure(ubyte port, ref const WifiApConfig cfg)
         return false;
     WifiApConfig c = cfg;
     if (!c.channel)
-        c.channel = 1;
+        c.channel = fixed_band == WifiBand._5ghz ? 36 : 1;
+    if (!channel_usable(c.channel, fixed_band))
+        return false;
     if (!ap_start(c, &enqueue_peer))
         return false;
     signal();
@@ -184,12 +187,12 @@ size_t wifi_hw_ap_get_clients(ubyte port, WifiStaInfo[] clients)
 bool wifi_hw_scan_start(ubyte port, ref const WifiScanConfig cfg)
 {
     if (port || !opened || startup != Startup.done || scanning || sta_joining() || cfg.ssid.length > 32 ||
-        cfg.bssid != (ubyte[6]).init || cfg.channel > 13 || cfg.passive || cfg.dwell_ms ||
-        (cfg.band != WifiBand.any && cfg.band != WifiBand._2_4ghz))
+        cfg.bssid != (ubyte[6]).init || !channel_usable(cfg.channel, cfg.band) || cfg.passive || cfg.dwell_ms)
         return false;
     sought_length = cfg.ssid.length;
     sought[0 .. sought_length] = cfg.ssid;
     sought_channel = cfg.channel;
+    sought_band = cfg.band;
     scanning = task_create(&bk7258_scan_task, "wlan-scan", 4096, null, 1) !is null;
     signal();
     return scanning;
@@ -208,7 +211,8 @@ size_t wifi_hw_scan_get_results(ubyte port, WifiScanResult[] results)
         return 0;
     each_network((ref const Network n) {
         const name = n.name;
-        if (used == results.length || (sought_length && name != sought[0 .. sought_length]))
+        if (used == results.length || (sought_length && name != sought[0 .. sought_length]) ||
+            (sought_band != WifiBand.any && sought_band != band_of(n.channel)))
             return;
         auto r = &results[used++];
         *r = WifiScanResult.init;
@@ -216,7 +220,7 @@ size_t wifi_hw_scan_get_results(ubyte port, WifiScanResult[] results)
         r.channel = n.channel;
         r.rssi = cast(byte)n.rssi;
         r.auth = network_auth(n.capabilities, n.elements);
-        r.band = WifiBand._2_4ghz;
+        r.band = band_of(n.channel);
         r.ssid_len = cast(ubyte)name.length;
         r.ssid_buf[0 .. name.length] = name;
     });
@@ -245,7 +249,7 @@ bool wifi_hw_get_sta_link_info(ubyte port, ref WifiStaLinkInfo info)
     info = WifiStaLinkInfo.init;
     info.bssid = bssid[0 .. 6];
     info.rssi = sta_rssi();
-    info.band = WifiBand._2_4ghz;
+    info.band = band_of(sta_channel());
     info.bandwidth = WifiBandwidth.bw_20mhz;
     info.nss = 1;
     return true;
@@ -253,7 +257,7 @@ bool wifi_hw_get_sta_link_info(ubyte port, ref WifiStaLinkInfo info)
 
 bool wifi_hw_get_capability(ubyte port, WifiBand band, ref WifiCapability caps)
 {
-    if (port || !opened || band != WifiBand._2_4ghz)
+    if (port || !opened || (band != WifiBand._2_4ghz && !(has_5ghz && band == WifiBand._5ghz)))
         return false;
     caps = WifiCapability(band, WifiPhyMode.ax, WifiBandwidth.bw_20mhz, 1);
     return true;
@@ -305,6 +309,7 @@ struct Event
 
 __gshared Startup startup;
 __gshared ubyte fixed_channel, sought_channel;
+__gshared WifiBand fixed_band, sought_band;
 __gshared bool opened, servicing, want_sta, want_ap, scanning, scan_unwanted;
 __gshared char[32] sought;
 __gshared size_t sought_length;
@@ -330,7 +335,7 @@ extern(C) void bk7258_start_task(void*)
 extern(C) void bk7258_scan_task(void*)
 {
     scan_unwanted = false;
-    scan(sought[0 .. sought_length], sought_channel);
+    scan(sought[0 .. sought_length], sought_channel, sought_band);
     scanning = false;
     if (!scan_unwanted)
         enqueue(Event(WifiEvent.scan_done));

@@ -165,6 +165,14 @@ uint rtos_disable_int() => irq_global_disable();
 void rtos_enable_int(uint level) { irq_global_set(cast(bool)level); }
 uint rtos_enter_critical() => irq_global_disable();
 void rtos_exit_critical(uint level) { irq_global_set(cast(bool)level); }
+bool rtos_is_in_interrupt_context() => in_interrupt();
+
+bool rtos_local_irq_disabled()
+{
+    uint masked;
+    asm nothrow @nogc { "mrs %0, primask" : "=r" (masked); }
+    return masked != 0;
+}
 
 
 // Timers. The periodic kind passes its one argument, the one-shot kind both of its own; the caller owns the struct.
@@ -253,6 +261,9 @@ uint bk_get_ticks_per_second() => 1000;
 uint rtos_get_ms_per_tick() => 1;
 ulong bk_aon_rtc_get_current_tick(uint) => (getTime() - typeof(getTime())()).as!"usecs" * 32 / 1000;
 float bk_rtc_get_ms_tick_count() => 32;
+ulong bk_aon_rtc_get_us() => (getTime() - typeof(getTime())()).as!"usecs";
+ulong bk_aon_rtc_us_to_tick(ulong us) => us * 32 / 1000;
+ulong bk_aon_rtc_tick_to_us(ulong ticks) => ticks * 1000 / 32;
 
 void bk_delay_us(uint us)
 {
@@ -338,6 +349,17 @@ void sys_hal_enter_low_analog() {}
 void sys_hal_exit_low_analog() {}
 void sys_hal_set_ioldo_lp(uint) {}
 int bk_wdt_stop() => ok;
+void bk_pm_wifi_rtc_set(uint, void*) {}
+void bk_pm_wifi_rtc_clear() {}
+int bk_pm_wakeup_source_set(uint, void*) => ok;
+int bk_pm_wakeup_source_clear(uint, void*) => ok;
+int bk_alarm_register(uint, void*) => ok;
+int bk_alarm_unregister(uint, const(ubyte)*) => ok;
+uint sys_hal_get_bootup_restore_time_us() => 0;
+uint sys_hal_get_low_voltage_wakeup_time_us() => 0;
+void sys_hal_set_low_voltage_wakeup_time_us(uint) {}
+uint sys_hal_get_low_voltage_sleep_duration_us() => 0;
+void sys_hal_set_low_voltage_sleep_duration_us(uint) {}
 uint bk_misc_get_reset_reason() => 0;
 
 
@@ -355,6 +377,28 @@ int temp_detect_deinit() => ok;
 int temp_detect_get_temperature(uint*) => failed;
 int volt_single_get_current_voltage(uint*) => failed;
 int bk_sensor_set_current_temperature(float) => ok;
+version (BK7239N)
+{
+    int bk_adc_channel_init(const(AdcSettings)* settings)
+    {
+        sampler_start(settings.channel, settings.clock * 26, settings.steady);
+        return ok;
+    }
+
+    int bk_adc_channel_raw_read(uint, ushort* buffer, uint count, uint timeout) => bk_adc_read_raw(buffer, count, timeout);
+    int bk_adc_channel_deinit(uint) => bk_adc_stop();
+
+    // The library that checks the part number reads it straight from OTP.
+    int bk_otp_activate(uint)
+    {
+        import urt.driver.bk7258.identity : otp_enable;
+        otp_enable();
+        return ok;
+    }
+
+    int bk_otp_deactivate(uint) => ok;
+}
+
 int bk_adc_acquire() => ok;
 int bk_adc_release() => ok;
 int bk_adc_init(uint) => ok;
@@ -379,6 +423,10 @@ int bk_adc_read_raw(ushort* buffer, uint count, uint timeout)
     => sampler_read(buffer[0 .. count], timeout) ? ok : failed;
 
 float saradc_calculate(ushort) => 0;
+float bk_adc_data_calculate(ushort, ubyte) => 0;
+int bk_sensor_register_temperature_callback(void*) => ok;
+int bk_sensor_unregister_temperature_callback(void*) => ok;
+int bk_sensor_set_enable_temperature(int) => ok;
 __gshared uint g_saradc_flag;
 
 
@@ -451,6 +499,12 @@ int ke_mgmt_packet_rx(ubyte*, int, int) => 0;
 int bk_work_init(void*, void*, void*) => ok;
 int bk_work_sched(void*, uint) => ok;
 int bk_trigger_mqttping() => ok;
+int bk_event_post(uint, int, void*, size_t, uint) => ok;
+void bk_wlan_dhcp_timeout() {}
+int bk_wifi_bcn_miss_cb() => 0;
+ubyte bk_wifi_get_scan_policy() => 1;      // all channels
+const(char)* wpa_ssid_txt(const(ubyte)*, size_t) => "";
+__gshared bool g_wifi_enable_flag = true;
 int bk_get_phy_libs_commit_id() => 0;
 int bk_get_phy_libs_build_time() => 0;
 int bk_get_phy_libs_build_date() => 0;

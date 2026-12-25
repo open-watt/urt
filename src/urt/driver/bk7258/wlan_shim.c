@@ -67,6 +67,9 @@ int bk7258_wlan_init(void)
     bk_pm_module_vote_power_ctrl(PM_POWER_MODULE_NAME_WIFIP_MAC, PM_POWER_MODULE_STATE_ON);
     bk_pm_module_vote_power_ctrl(PM_POWER_MODULE_NAME_PHY, PM_POWER_MODULE_STATE_ON);
     bk_pm_module_vote_power_ctrl(PM_POWER_SUB_MODULE_NAME_PHY_WIFI, PM_POWER_MODULE_STATE_ON);
+#ifdef CONFIG_SOC_BK7239XX
+    bk_pm_clock_ctrl(PM_CLK_ID_RF, PM_CLK_CTRL_PWR_UP);
+#endif
     bk_pm_clock_ctrl(PM_CLK_ID_MAC, PM_CLK_CTRL_PWR_UP);
     bk_pm_clock_ctrl(PM_CLK_ID_PHY, PM_CLK_CTRL_PWR_UP);
     rf_module_vote_ctrl(RF_OPEN, RF_BY_WIFI_BIT);
@@ -106,22 +109,28 @@ int bk7258_wlan_remove(uint8_t vif)
     return rw_msg_send_remove_if(vif);
 }
 
-/* Looks on one channel, or on all of them for channel 0. Ends with bk7258_wlan_scanned. */
-int bk7258_wlan_scan(uint8_t vif, const char *name, uint8_t length, uint8_t channel)
+/* Ends with bk7258_wlan_scanned. */
+int bk7258_wlan_scan(uint8_t vif, const char *name, uint8_t length, const uint8_t *channels, uint8_t count)
 {
-    SCAN_PARAM_T *scan = os_zalloc(sizeof *scan);
-    if (!scan)
+    struct scanu_start_req *req = ke_msg_alloc(SCANU_START_REQ, TASK_SCANU, TASK_API, sizeof *req);
+    if (!req)
         return BK_ERR_NO_MEM;
-    scan->vif_idx = vif;
-    scan->num_ssids = 1;
-    scan->ssids[0].length = length;
-    os_memcpy(scan->ssids[0].array, name, length);
-    os_memset(&scan->bssid, 0xff, sizeof scan->bssid);
-    if (channel)
-        scan->freqs[0] = rw_ieee80211_get_centre_frequency(channel);
-    int result = rw_msg_send_scanu_req(scan);
-    os_free(scan);
-    return result;
+    req->vif_idx = vif;
+    req->ssid_cnt = 1;
+    req->ssid[0].length = length;
+    os_memcpy(req->ssid[0].array, name, length);
+    os_memset(&req->bssid, 0xff, sizeof req->bssid);
+    req->chan_cnt = count;
+    for (unsigned i = 0; i < count; ++i)
+    {
+        const uint8_t channel = channels[i];
+        req->chan[i].freq = rw_ieee80211_get_centre_frequency(channel);
+        req->chan[i].band = channel > 14 ? PHY_BAND_5G : PHY_BAND_2G4;
+        req->chan[i].tx_power = VIF_UNDEF_POWER;
+        /* Only listen where some country forbids 2.4 GHz, and where a radar may be. */
+        req->chan[i].flags = channel == 12 || channel == 13 || (channel >= 52 && channel <= 64) ? CHAN_NO_IR : 0;
+    }
+    return rw_msg_send(req, 0, SCANU_START_CFM, NULL);
 }
 
 /* The networks of the last scan. These two need no task. */
@@ -207,15 +216,17 @@ uint32_t bk7258_wlan_idle(uint8_t peer)
 /* The beacon has the traffic map, 6 bytes, at `map`. The MAC copies the beacon. */
 int bk7258_wlan_start_ap(uint8_t vif, uint8_t channel, const uint8_t *beacon, uint16_t length, uint16_t map, bool secured)
 {
-    /* The MAC sends broadcast frames at the highest of these rates, and clients miss them at 11 Mbit/s. */
-    static const uint8_t basic[] = {130};
+    /* The MAC sends broadcast frames at the highest of these rates, and clients miss them at 11 Mbit/s. 5 GHz starts at
+     * 6 Mbit/s. */
+    const bool high_band = channel > 14;
+    const uint8_t basic[] = {high_band ? 140 : 130};
     struct apm_start_cfm started = {.status = 1};
     struct apm_start_req *req = ke_msg_alloc(APM_START_REQ, TASK_APM, TASK_API, sizeof *req + length);
     if (!req)
         return BK_ERR_NO_MEM;
     req->basic_rates.length = sizeof basic;
     os_memcpy(req->basic_rates.array, basic, sizeof basic);
-    req->chan.band = PHY_BAND_2G4;
+    req->chan.band = high_band ? PHY_BAND_5G : PHY_BAND_2G4;
     req->chan.type = PHY_CHNL_BW_20;
     req->chan.prim20_freq = req->chan.center1_freq = rw_ieee80211_get_centre_frequency(channel);
     req->bcn_addr = (uint32_t)(req + 1);
@@ -236,10 +247,15 @@ int bk7258_wlan_stop_ap(uint8_t vif)
     return rw_msg_send_apm_stop_req(vif);
 }
 
-int bk7258_wlan_add_client(uint8_t vif, const uint8_t *mac, uint16_t aid, uint8_t *peer)
+/* The BK7258's driver ignores the rates, and gives every client all twelve. */
+int bk7258_wlan_add_client(uint8_t vif, const uint8_t *mac, uint16_t aid, const uint8_t *rates, uint8_t count, uint8_t *peer)
 {
     struct me_sta_add_cfm added = {.status = 1};
     struct add_sta_st client = {.aid = aid, .sta_addr = (void *)mac, .ap_vif_idx = vif};
+#ifdef CONFIG_SOC_BK7239XX
+    client.supp_rates = (void *)rates;
+    client.supp_rates_len = count;
+#endif
     int result = rw_msg_send_me_sta_add(&client, &added);
     *peer = added.sta_idx;
     return result ? result : added.status;
@@ -292,11 +308,17 @@ extern uint8_t g_wifi_mac_sta_max_num;
 extern void *sta_info_tab, *sta_stats, *td_sta_env, *txl_buffer_control_desc;
 extern void __real_me_strategy_mem_init(void);
 
+#ifdef CONFIG_SOC_BK7239XX
+enum { station_bytes = 616 };
+#else
+enum { station_bytes = 568 };
+#endif
+
 void __wrap_me_strategy_mem_init(void)
 {
     __real_me_strategy_mem_init();
     const unsigned stations = g_wifi_mac_sta_max_num;
-    os_memset(sta_info_tab, 0, (stations + 2) * 568);
+    os_memset(sta_info_tab, 0, (stations + 2) * station_bytes);
     os_memset(sta_stats, 0, stations * 240);
     os_memset(td_sta_env, 0, stations * 3);
     os_memset(txl_buffer_control_desc, 0, stations * 64);

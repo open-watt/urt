@@ -556,9 +556,8 @@ enum uint timer_priority = 16;
 // adc_config_t
 struct AdcSettings
 {
-    uint clock, sample_rate, filter, steady, mode, source, channel, saturation, open;
-    ushort* buffer;
-    int length;
+    uint clock, sample_rate, filter, steady;
+    ubyte mode, source, channel, saturation;    // the vendor's enums take a byte
 }
 
 struct VendorTimer

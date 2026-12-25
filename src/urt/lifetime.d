@@ -44,7 +44,7 @@ T emplace(T, Args...)(T chunk, auto ref Args args)
     {
         // T defines a genuine constructor accepting args
         // Go the classic route: write .init first, then call ctor
-        chunk.__ctor(forward!args1);
+        mixin("chunk.__ctor(" ~ forward_list!("args1", args1) ~ ");");
     }
     else
     {
@@ -183,6 +183,27 @@ template forward(args...)
     else
         alias forward = Result;
 }
+
+// LDC passes a tuple parameter's own address where the ABI wants a pointer to a copy, but copies a ref result; `name` is the tuple's name at the mixin
+version (LDC) version (Win64) version = LdcTupleArgCopyBug;
+version (LDC) version (AArch64) version = LdcTupleArgCopyBug;
+version (LdcTupleArgCopyBug)
+{
+    package(urt) template forward_list(string name, args...)
+    {
+        enum forward_list = () {
+            string list;
+            static foreach (i, arg; args)
+                list ~= (i ? ", " : "") ~ (__traits(isRef, arg) ? "by_ref(" : "forward!(") ~ name ~ "[" ~ i.stringof ~ "])";
+            return list;
+        }();
+    }
+
+    pragma(inline, true) package(urt) ref T by_ref(T)(return ref T arg) @safe
+        => arg;
+}
+else
+    package(urt) enum forward_list(string name, args...) = "forward!" ~ name;
 
 
 void move(T)(ref T source, ref T target) nothrow @nogc
@@ -624,4 +645,79 @@ unittest
         foreach (word; initialized.rest)
             assert(word == 0);
     }}
+}
+
+unittest
+{
+    static struct Filter
+    {
+        size_t kind;
+        const(char)[] tag;
+    }
+
+    static struct Taker
+    {
+    nothrow @nogc:
+        Filter filter;
+        size_t[4] words;
+
+        this(Filter filter, size_t[4] words)
+        {
+            filter.tag = "changed";
+            words[0] = 9;
+            this.filter = filter;
+            this.words = words;
+        }
+    }
+
+    static class ClassTaker
+    {
+    nothrow @nogc:
+        Filter filter;
+
+        this(Filter filter)
+        {
+            filter.tag = "changed";
+            this.filter = filter;
+        }
+    }
+
+    // a constructor that changes its by-value parameters leaves the caller's variables alone
+    Filter filter = Filter(1, "original");
+    size_t[4] words = [1, 2, 3, 4];
+    Taker taker;
+    emplace(&taker, filter, words);
+    assert(taker.filter.tag == "changed" && taker.words[0] == 9);
+    assert(filter.tag == "original" && words[0] == 1);
+
+    align(size_t.sizeof) void[__traits(classInstanceSize, ClassTaker)] mem = void;
+    ClassTaker built = emplace!ClassTaker(mem[], filter);
+    assert(built.filter.tag == "changed" && filter.tag == "original");
+
+    static struct RefTaker
+    {
+    nothrow @nogc:
+        this(ref Filter filter, ref size_t[4] words)
+        {
+            filter.tag = "changed";
+            words[0] = 9;
+        }
+    }
+
+    // a ref parameter still reaches the caller's variable
+    RefTaker ref_taker;
+    emplace(&ref_taker, filter, words);
+    assert(filter.tag == "changed" && words[0] == 9);
+
+    // forward and by_ref do not let a reference to a local out of @safe code
+    static assert(__traits(compiles, {
+        static ref Filter pass(Args...)(return ref Args args) @safe => forward!args;
+        static ref Filter keep(return ref Filter f) @safe => pass(f);
+    }));
+    static assert(!__traits(compiles, {
+        static ref Filter pass(Args...)(ref Args args) @safe => forward!args;
+        static ref Filter leak() @safe { Filter f; return pass(f); }
+    }));
+    version (LdcTupleArgCopyBug)
+        static assert(!__traits(compiles, { static ref Filter leak() @safe { Filter f; return by_ref(f); } }));
 }

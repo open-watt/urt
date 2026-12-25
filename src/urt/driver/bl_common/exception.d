@@ -141,5 +141,5 @@ private void report_exception(size_t* regs, size_t mcause, size_t mepc, size_t m
         uart0_putc('\n');
     }
 
-    uart0_print("\n*** HALTED ***\n");
+    uart0_drain();
 }

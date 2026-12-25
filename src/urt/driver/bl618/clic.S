@@ -123,3 +123,59 @@ _clic_return:
     csrrw   sp, mscratch, sp
     mret
     .size   _clic_dispatch, . - _clic_dispatch
+
+/* The trap vector until start-up has set gp and sp and copied the RAM code a chip reset runs from, and again once a
+ * crash is being reported, so it uses none of them: it arms the watchdog and spins until the reset. The watchdog counts
+ * the bus clock, which runs while the core does; a loader or earlier firmware may have stopped the 32 kHz one. The
+ * timeout is 1 << 23 cycles, 262 ms at 32 MHz and 26 ms at 320 MHz. The timer block may be gated, so it is opened first.
+ * CLIC mode needs mtvec.base on 64 bytes. */
+#define GLB_CGEN_CFG1   0x20000584
+
+#define WDT_TCCR 0x00
+#define WDT_WMER 0x64
+#define WDT_WMR  0x68
+#define WDT_WSR  0x70
+#define WDT_WCR  0x98
+#define WDT_WFAR 0x9C
+#define WDT_WSAR 0xA0
+#define WDT_TCDR 0xBC
+
+.macro  WDT_UNLOCK
+    sw      t1, WDT_WFAR(t0)
+    sw      t2, WDT_WSAR(t0)
+.endm
+
+    .align  6
+_crash_reset:
+    li      t0, GLB_CGEN_CFG1
+    li      t1, 1 << 21                 /* the timer block's clock */
+    lw      t2, 0(t0)
+    or      t2, t2, t1
+    sw      t2, 0(t0)
+
+    li      t0, 0x2000A500
+    li      t1, 0xBABA
+    li      t2, 0xEB10
+    WDT_UNLOCK
+    sw      zero, WDT_WMER(t0)
+    WDT_UNLOCK
+    sw      zero, WDT_WSR(t0)
+    lw      t3, WDT_TCCR(t0)
+    li      t4, ~(0xF << 8)
+    and     t3, t3, t4                  /* the bus clock */
+    sw      t3, WDT_TCCR(t0)
+    lw      t3, WDT_TCDR(t0)
+    li      t4, 0xFF << 24              /* divided by 256 */
+    or      t3, t3, t4
+    sw      t3, WDT_TCDR(t0)
+    WDT_UNLOCK
+    li      t3, 0x8000
+    sw      t3, WDT_WMR(t0)
+    WDT_UNLOCK
+    li      t3, 1
+    sw      t3, WDT_WCR(t0)
+    WDT_UNLOCK
+    li      t3, 3                       /* enable, reset on match */
+    sw      t3, WDT_WMER(t0)
+.Lcrash_wait:
+    j       .Lcrash_wait

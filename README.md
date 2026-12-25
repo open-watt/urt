@@ -95,6 +95,11 @@ the drivers it uses, so the rest are never linked; `urt_standard_init()` in `urt
 them all. Drivers never start themselves. Unittest builds call `urt_platform_init()` in place of
 the hook.
 
+On bare metal, a failed assert or a CPU fault restarts the chip, after a report on the boot console
+where the port has one. (On the BK7231, CPU faults go to the vendor SDK's handler instead.) What to do
+about a crash at the next boot is up to the application. Nothing in urt counts restarts or gives up, so
+a fault that repeats before the application's own recovery starts restarts the chip continuously.
+
 ## License
 
 This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.

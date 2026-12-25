@@ -1,5 +1,6 @@
 // BK7231 register model: UART2 with 128-entry FIFOs. Its TX interrupt never fires, as on the part; RX raises
 // at the FIFO threshold and on the stop-detect gap. Timer2 fires as the line runs, with write-one-to-clear flags.
+// Of UART1, the console, only the FIFO status is modelled: it reads as empty after a set number of reads.
 // Everything else is plain storage.
 module fixture;
 
@@ -77,6 +78,10 @@ uint programmed_baud()
     return cast(uint)((26_000_000UL + div / 2) / div);
 }
 
+__gshared uint console_reads;           // of the FIFO status
+__gshared uint console_empty_after;     // reads that find the FIFO still sending
+uint console_clocks_per_bit() => ((_regs.get(console + config) >> 8) & 0x1FFF) + 1;
+
 // Time passes on the line with no driver call: the shifter works and interrupts are delivered.
 void run_line()
 {
@@ -100,6 +105,8 @@ uint mmio_read(size_t addr)
         return uart_read(cast(uint)(addr - uart));
     if (addr == timer_ctl)
         return _timer_ctl;
+    if (addr == console + fifo_status)
+        return console_reads++ < console_empty_after ? wr_ready : wr_ready | tx_empty;
     return _regs.get(addr);
 }
 
@@ -118,7 +125,7 @@ void mmio_write(size_t addr, uint value)
 
 private:
 
-enum size_t uart = 0x0080_2200;
+enum size_t uart = 0x0080_2200, console = 0x0080_2100;
 enum uint uart_line = 1;
 enum size_t timer_ctl = 0x0080_2A0C;
 enum uint timer_line = 8;

@@ -36,8 +36,6 @@ extern(C) void sys_init()
     uart0_hw_puts("MT7621: sys_init\r\n");
     irq_init();
     counter_init(cpu_hz);
-    import urt.exception : assert_handler;
-    assert_handler = &assert_reset;
     irq_global_enable();
     static if (fixed_clock)
     {

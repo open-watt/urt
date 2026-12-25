@@ -6,7 +6,7 @@ import core.volatile : volatileLoad, volatileStore;
 import urt.attribute : persist;
 import urt.driver.bl_common.uart : uart0_hw_puts;
 import urt.driver.bl618.timer : mtime_freq_hz, mtime_read;
-import urt.driver.reset : ResetCause, reset_cause;
+import urt.driver.reset : ResetCause, ResetMark, reset_cause, reset_record_take;
 import urt.driver.gpio : gpio_output_init, gpio_output_set;
 import urt.time : getTime, MonoTime;
 
@@ -25,7 +25,9 @@ enum TracePhase : ubyte
 void trace_init()
 {
     const previous = volatileLoad(&checkpoint);
-    if (reset_cause() == ResetCause.watchdog && (previous >> 16) == trace_signature)
+    const mark = reset_record_take();
+    const crashed = reset_cause() == ResetCause.watchdog || mark == ResetMark.crashed || mark == ResetMark.suspected_oom;
+    if (crashed && (previous >> 16) == trace_signature)
     {
         print_word("BL618 stall checkpoint ", previous & 0xffff);
         if (cast(ushort)previous == 3 || cast(ushort)previous == 7)
@@ -91,12 +93,13 @@ void trace_service()
     gpio_output_set(state_pin, lit);
 }
 
-noreturn trace_exception()
+// Flashes for three seconds; the caller then resets.
+void trace_exception()
 {
     enum half_period_ticks = mtime_freq_hz * 75 / 1000;
     bool lit = true;
     gpio_output_init(state_pin, lit);
-    for (;;)
+    foreach (i; 0 .. 40)
     {
         const start = mtime_read();
         while (mtime_read() - start < half_period_ticks) {}

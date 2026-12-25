@@ -517,6 +517,21 @@ void uart0_puts(const(char)[] s)
     else uart0_hw_puts(s);
 }
 
+// Waits a bounded time for the console to finish sending, before a reset that would cut it off.
+version (BareMetal)
+void uart0_drain()
+{
+    static if (__traits(compiles, uart0_hw_drain()))
+        uart0_hw_drain();
+    else static if (num_uarts != 0)
+    {
+        import urt.driver.uart_core : puts_stall_spins;
+
+        uint spins = 0;
+        while (!uart_hw_tx_done(console_uart) && ++spins < puts_stall_spins) {}
+    }
+}
+
 
 // ====================================================================
 // Tests

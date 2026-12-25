@@ -24,6 +24,8 @@ int main()
 {
     uart_contract();
     event_contract();
+    version (BK7231)
+        console_drain_contract();
     assert(storms == 0, "an interrupt stayed asserted after its handler ran");
     import core.stdc.stdio : printf;
     printf("driver contract passed\n");
@@ -533,4 +535,37 @@ void event_contract()
     link_close(a);
     link_close(b);
     link_close(replacement);
+}
+
+// The console's drain knows time only by its register reads. The CPU can run from a 480 MHz DPLL, and a turn of the
+// loop is at least three instructions, a cycle each.
+version (BK7231)
+void console_drain_contract()
+{
+    static bool outlasts(uint reads, uint chars)
+        => ulong(reads) * 3 * 26 >= ulong(chars) * 12 * console_clocks_per_bit() * 480;
+
+    reset();
+    console_reads = 0;
+    uart0_hw_drain();
+    assert(console_reads == 0, "a console that is off has nothing to wait for");
+
+    foreach (rate; [ 3200, UartConfig.init.baud_rate, 921_600, 2_000_000 ])
+    {
+        UartConfig cfg;
+        cfg.baud_rate = rate;
+        assert(uart_hw_init(console_uart, cfg));
+        foreach (sending; [ 0, 1000 ])
+        {
+            console_reads = 0;
+            console_empty_after = sending;
+            uart0_hw_drain();
+            assert(outlasts(console_reads - sending, 1), "the last character has its 12 bits once the FIFO empties");
+        }
+    }
+
+    console_reads = 0;
+    console_empty_after = uint.max;
+    uart0_hw_drain();
+    assert(outlasts(console_reads, 128) && !outlasts(console_reads, 130), "a full FIFO has time to send, and a stuck one ends the wait");
 }

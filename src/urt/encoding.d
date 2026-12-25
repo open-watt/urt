@@ -127,7 +127,7 @@ ptrdiff_t base64_decode(bool url = false)(const char[] data, void[] result) pure
     size_t j = 0;
     while (i < full_len)
     {
-        if (i > full_len - 4)
+        if (full_len - i < 4)
             return -1;
 
         // TODO: this could be faster by using more memory, store a full 256-byte table and no comparisons...
@@ -289,6 +289,10 @@ unittest
     len = base64url_decode(encoded[0..3], decoded[0..2]);
     assert(len == 2);
     assert(decoded[0..2] == urldata[0..2]);
+
+    // a partial group is refused, even where the characters after it would decode
+    foreach (n; [1, 2, 3, 5, 6, 7])
+        assert(base64_decode("AAAAAAAA"[0..n], decoded[]) == -1);
 }
 
 size_t hex_encode_length(size_t sourceLength) pure

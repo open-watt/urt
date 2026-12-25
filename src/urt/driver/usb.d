@@ -14,6 +14,8 @@ debug
 
 version (UsbLoopback)
     public import urt.driver.usb_loopback;
+else version (Espressif)
+    public import urt.driver.esp32.usb;
 else
     enum uint num_usb = 0;
 

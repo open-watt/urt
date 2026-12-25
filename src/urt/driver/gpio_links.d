@@ -1,6 +1,13 @@
-// BL808 M0 link backend. There is no trigger matrix, so only the interrupt tier exists: GPIO edges
-// dispatch through the GPIO block's CLIC line.
-module urt.driver.bl808_m0.event;
+// The link backend of chips with no trigger matrix and no NMI to spare: only the interrupt tier exists, and GPIO edges
+// dispatch through the GPIO backend's interrupt. That backend exports line_irq_open, line_irq_close and link_owner.
+module urt.driver.gpio_links;
+
+version (MT7621)
+    version = GpioLinks;
+else version (BL808_M0)
+    version = GpioLinks;
+
+version (GpioLinks):
 
 import urt.driver.event;
 import urt.driver.event_core : EventLinks, gpio_link_check, gpio_link_trigger;
@@ -18,7 +25,7 @@ bool can_route(EventKind, TaskKind) pure
 
 Result link_hw_open(uint slot, EventSource event, Task task, LinkTier minimum, out bool hardware)
 {
-    import urt.driver.bl_common.gpio : line_irq_open, link_owner, num_gpio;
+    import urt.driver.gpio : line_irq_open, link_owner, num_gpio;
 
     hardware = false;
     Result result = gpio_link_check(event, task, minimum, num_gpio);
@@ -37,7 +44,7 @@ Result link_hw_open(uint slot, EventSource event, Task task, LinkTier minimum, o
 
 void link_hw_close(uint slot)
 {
-    import urt.driver.bl_common.gpio : line_irq_close;
+    import urt.driver.gpio : line_irq_close;
 
     auto guard = irq_critical();
     if (!_links.active(slot))
@@ -46,9 +53,10 @@ void link_hw_close(uint slot)
     _links.release(slot);
 }
 
-// The GPIO ISR calls this inside the critical section that took the edge, so the slot's owner is current.
+// The GPIO ISR calls this only while the registration that took the edge still owns its line.
 bool link_fire(uint slot)
     => _links.fire(_links.owner(cast(ubyte)slot));
+
 
 private:
 

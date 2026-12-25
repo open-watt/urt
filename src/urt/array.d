@@ -647,7 +647,8 @@ nothrow @nogc:
     {
         debug assert(_length > 0, "Range error");
         T r = ptr[_length - 1].move;
-        destroy!false(ptr[--_length]);
+        --_length;
+        destroy_all!false(ptr[_length .. _length + 1]);
         return r;
     }
 
@@ -1214,4 +1215,21 @@ unittest
     assert(values.length == 3 && values[0].value == 1 && values[1].value == 2 && values[2].value == 3);
     values.remove(1);
     assert(values.length == 2 && values[0].value == 1 && values[1].value == 3);
+
+    static class Owner
+    {
+        bool destroyed;
+        ~this() nothrow @nogc
+        {
+            destroyed = true;
+        }
+    }
+    import urt.mem : alloc, free;
+    Owner owner = alloc!Owner();
+    Array!Owner owners;
+    owners ~= owner;
+    assert(owners.pop_back() is owner && owners.empty && !owner.destroyed);
+    owners ~= owner;
+    assert(owners.pop_front() is owner && owners.empty && !owner.destroyed);
+    free(owner);
 }

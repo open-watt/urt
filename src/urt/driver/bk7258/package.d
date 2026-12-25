@@ -58,6 +58,8 @@ extern(C) void bk7258_init()
 
     console_init();
     latch_reset_cause();
+    version (BK7258Wlan)
+        sram_uncache();
     data_cache_enable();
     timer_init();
     analog_init();
@@ -69,12 +71,6 @@ extern(C) void bk7258_init()
     timer_compare_arm(ulong.max);   // samples the cycle counter from here on
 }
 
-
-private:
-
-uint analog_read(uint reg)
-    => sys_read(SysReg.analog + reg);
-
 // The word crosses to the analog die serially.
 void analog_write(uint reg, uint value)
 {
@@ -82,6 +78,12 @@ void analog_write(uint reg, uint value)
     while (sys_read(SysReg.analog_busy) & (1u << reg))
     {}
 }
+
+
+private:
+
+uint analog_read(uint reg)
+    => sys_read(SysReg.analog + reg);
 
 struct AnalogReg
 {
@@ -127,6 +129,21 @@ void clock_init()
 }
 
 enum uint analog9_latch = 1 << 9;
+
+// The radio's DMA does not see the data cache, and the vendor's drivers do not maintain it.
+version (BK7258Wlan) void sram_uncache()
+{
+    enum uint mpu_control = 0xe000_ed94, mpu_region = 0xe000_ed98, mpu_base = 0xe000_ed9c, mpu_limit = 0xe000_eda0;
+    enum uint mpu_attributes = 0xe000_edc0, uncached = 0x44;
+    enum uint read_write = 1 << 1, enable = 1, others_default = 1 << 2;
+
+    reg_write(mpu_region, 0);
+    reg_write(mpu_attributes, uncached);
+    reg_write(mpu_base, 0x2800_0000 | read_write);
+    reg_write(mpu_limit, 0x2809_ffe0 | enable);
+    reg_write(mpu_control, others_default | enable);
+    asm nothrow @nogc { "dsb sy; isb" ::: "memory"; }
+}
 
 void data_cache_enable()
 {

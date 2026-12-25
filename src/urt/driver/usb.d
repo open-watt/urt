@@ -16,6 +16,10 @@ version (UsbLoopback)
     public import urt.driver.usb_loopback;
 else version (Espressif)
     public import urt.driver.esp32.usb;
+else version (MT7621)
+    public import urt.driver.xhci;
+else version (IPQ4018)
+    public import urt.driver.xhci;
 else
     enum uint num_usb = 0;
 

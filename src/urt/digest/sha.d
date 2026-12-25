@@ -111,7 +111,6 @@ void sha_init(Context)(ref Context ctx)
         }
         else
         {
-            ets_sha_enable();
             static if (is(Context == SHA1Context))
                 ets_sha_init(&ctx.ctx, SHA_TYPE.SHA1);
             else static if (is(Context == SHA224Context))
@@ -142,7 +141,11 @@ void sha_update(Context)(ref Context ctx, const void[] input)
             ets_sha_update(&ctx.ctx, sha_type, cast(const ubyte*)input.ptr, input.length * 8);
         }
         else
+        {
+            sha_acquire(ctx.ctx);
             ets_sha_update(&ctx.ctx, cast(const ubyte*)input.ptr, cast(uint)input.length, true);
+            esp_sha_release_hardware();
+        }
     }
     else
     {
@@ -184,8 +187,9 @@ ubyte[Context.DigestLen] sha_finalise(Context)(ref Context ctx)
         else
         {
             ubyte[Context.DigestLen] digest;
+            sha_acquire(ctx.ctx);
             ets_sha_finish(&ctx.ctx, digest.ptr);
-            ets_sha_disable();
+            esp_sha_release_hardware();
             return digest;
         }
     }
@@ -491,11 +495,10 @@ version (Espressif):
 
 private extern(C) nothrow @nogc
 {
-    void ets_sha_enable();
-    void ets_sha_disable();
-
     version (Espressif_Modern)
     {
+        void esp_sha_acquire_hardware();
+        void esp_sha_release_hardware();
         int ets_sha_init(SHA_CTX* ctx, SHA_TYPE type);
         int ets_sha_starts(SHA_CTX* ctx, ushort sha512_t);
         void ets_sha_update(SHA_CTX* ctx, const ubyte* input, uint input_bytes, bool update_ctx);
@@ -503,6 +506,8 @@ private extern(C) nothrow @nogc
     }
     else
     {
+        void ets_sha_enable();
+        void ets_sha_disable();
         void ets_sha_init(SHA_CTX* ctx);
         void ets_sha_update(SHA_CTX* ctx, SHA_TYPE type, const ubyte* input, size_t input_bits);
         void ets_sha_finish(SHA_CTX* ctx, SHA_TYPE type, ubyte* output);
@@ -521,6 +526,14 @@ version (Espressif_Modern)
         uint[16] state;
         ubyte[128] buffer;
         uint[4] total_bits;
+    }
+
+    // Takes the engine for one step of a hash. Another hash, ours or the IDF's, may have had it since the last step, so
+    // the ROM is told to load this one's state again.
+    private void sha_acquire(ref SHA_CTX ctx) nothrow @nogc
+    {
+        esp_sha_acquire_hardware();
+        ctx.in_hardware = false;
     }
 }
 else

@@ -8,7 +8,10 @@ nothrow @nogc:
 // The device ID the factory burns in OTP; zero on a part without one.
 ulong chip_unique_id()
 {
-    enum uint device_id = 0x4b10_0400 + 0x3c0;
+    version (BK7239N)
+        enum uint device_id = 0x4b01_0000 + 0x5f8;
+    else
+        enum uint device_id = 0x4b10_0400 + 0x3c0;
 
     otp_enable();
     return reg_read(device_id) | ulong(reg_read(device_id + 4)) << 32;

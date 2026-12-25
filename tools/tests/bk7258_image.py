@@ -24,10 +24,14 @@ def check(image):
         block, crc = image[start:start + 32], image[start + 32:start + 34]
         assert int.from_bytes(crc, "big") == crc16(block), hex(start)
         plain += block
-    stack, reset = struct.unpack_from("<II", plain)
-    assert stack == 0x2809FC00
+    if plain[0x100:0x108] == b"BK7236\0\0":
+        entry, stack_top = 0, 0x2809FC00
+    else:
+        entry, stack_top = 0x1000, 0x2807F800   # BK7239N
+    stack, reset = struct.unpack_from("<II", plain, entry)
+    assert stack == stack_top
     assert reset & 1 and 0x02010000 <= reset < 0x02010000 + len(plain)
-    assert plain[0x100:0x108] == b"BK7236\0\0"
+    assert plain[entry + 0x100:entry + 0x108] == b"BK7236\0\0"
 
 
 if __name__ == "__main__":
@@ -35,6 +39,7 @@ if __name__ == "__main__":
 
     marked = bytes(0x100) + b"BK7236\0\0"
     assert len(pack(marked, 9 * 34)) == 9 * 34
+    pack(bytes(0x1000) + marked)
     assert encode(b"") == b""
     for bad, limit in ((bytes(0x108), None), (marked, 9 * 34 - 1)):
         try:

@@ -33,7 +33,8 @@ def encode(image):
 
 def pack(image, limit=None):
     # The boot ROM's download mode looks for this name in the vector table.
-    if image[0x100:0x108] != b"BK7236\0\0":
+    # On the BK7239N that table follows 4 KB of settings.
+    if b"BK7236\0\0" not in (image[0x100:0x108], image[0x1100:0x1108]):
         raise ValueError("BK7236 marker missing at offset 0x100")
     packed = encode(image)
     if limit is not None and len(packed) > limit:

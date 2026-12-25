@@ -7,7 +7,10 @@ import core.volatile : volatileLoad, volatileStore;
 nothrow @nogc:
 
 enum uint cpu_hz = 240_000_000;
-enum uint xtal_hz = 26_000_000;
+version (BK7239N)
+    enum uint xtal_hz = 40_000_000;
+else
+    enum uint xtal_hz = 26_000_000;
 
 package(urt.driver.bk7258):
 
@@ -19,6 +22,7 @@ enum SysReg : uint
 {
     clock_div1 = 0x08,
     clock_div2 = 0x09,
+    clock_div3 = 0x0a,
     clock_enable = 0x0c,
     power = 0x10,
     irq_enable = 0x20,      // CPU0, two words
@@ -55,6 +59,8 @@ extern(C) void bk7258_init()
     import urt.driver.bk7258.reset : latch_reset_cause;
     import urt.driver.bk7258.timer : timer_compare_arm, timer_init;
     import urt.driver.bk7258.uart : console_init;
+    version (BK7239N)
+        import urt.driver.bk7258.bk7239n : analog_init, clock_init;
 
     console_init();
     latch_reset_cause();
@@ -69,12 +75,6 @@ extern(C) void bk7258_init()
     timer_compare_arm(ulong.max);   // samples the cycle counter from here on
 }
 
-
-private:
-
-uint analog_read(uint reg)
-    => sys_read(SysReg.analog + reg);
-
 // The word crosses to the analog die serially.
 void analog_write(uint reg, uint value)
 {
@@ -82,6 +82,38 @@ void analog_write(uint reg, uint value)
     while (sys_read(SysReg.analog_busy) & (1u << reg))
     {}
 }
+
+uint analog_read(uint reg)
+    => sys_read(SysReg.analog + reg);
+
+
+private:
+
+void data_cache_enable()
+{
+    enum uint ccr = 0xe000_ed14, ccsidr = 0xe000_ed80, csselr = 0xe000_ed84, dcisw = 0xe000_ef60;
+    enum uint data_cache = 1 << 16;
+
+    if (reg_read(ccr) & data_cache)
+        return;
+    reg_write(csselr, 0);
+    asm nothrow @nogc { "dsb sy" ::: "memory"; }
+    immutable geometry = reg_read(ccsidr);
+    immutable sets = (geometry >> 13 & 0x7fff) + 1, ways = (geometry >> 3 & 0x3ff) + 1;
+    immutable line_shift = (geometry & 7) + 4;
+    uint way_shift = 32;
+    for (uint n = ways - 1; n; n >>= 1)
+        --way_shift;
+    foreach (set; 0 .. sets)
+        foreach (way; 0 .. ways)
+            reg_write(dcisw, way << (way_shift & 31) | set << line_shift);
+    asm nothrow @nogc { "dsb sy" ::: "memory"; }
+    reg_write(ccr, reg_read(ccr) | data_cache);
+    asm nothrow @nogc { "dsb sy; isb" ::: "memory"; }
+}
+
+version (BK7239N) {}
+else:
 
 struct AnalogReg
 {
@@ -127,26 +159,3 @@ void clock_init()
 }
 
 enum uint analog9_latch = 1 << 9;
-
-void data_cache_enable()
-{
-    enum uint ccr = 0xe000_ed14, ccsidr = 0xe000_ed80, csselr = 0xe000_ed84, dcisw = 0xe000_ef60;
-    enum uint data_cache = 1 << 16;
-
-    if (reg_read(ccr) & data_cache)
-        return;
-    reg_write(csselr, 0);
-    asm nothrow @nogc { "dsb sy" ::: "memory"; }
-    immutable geometry = reg_read(ccsidr);
-    immutable sets = (geometry >> 13 & 0x7fff) + 1, ways = (geometry >> 3 & 0x3ff) + 1;
-    immutable line_shift = (geometry & 7) + 4;
-    uint way_shift = 32;
-    for (uint n = ways - 1; n; n >>= 1)
-        --way_shift;
-    foreach (set; 0 .. sets)
-        foreach (way; 0 .. ways)
-            reg_write(dcisw, way << (way_shift & 31) | set << line_shift);
-    asm nothrow @nogc { "dsb sy" ::: "memory"; }
-    reg_write(ccr, reg_read(ccr) | data_cache);
-    asm nothrow @nogc { "dsb sy; isb" ::: "memory"; }
-}

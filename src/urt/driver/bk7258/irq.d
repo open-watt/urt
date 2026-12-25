@@ -8,4 +8,7 @@ enum bool has_wait_for_interrupt = true;
 enum bool has_global_irq_state = true;
 enum bool has_smp = false;
 enum uint irq_max = 64;
-package(urt.driver) enum uint[2] test_irq_lines = [18, 46];     // CAN and H264
+version (BK7239N)
+    package(urt.driver) enum uint[2] test_irq_lines = [19, 46];     // unused
+else
+    package(urt.driver) enum uint[2] test_irq_lines = [18, 46];     // CAN and H264

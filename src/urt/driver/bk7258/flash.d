@@ -91,7 +91,10 @@ private:
 
 enum uint sector_size = 4096;
 enum uint transfer = 32;
-enum uint protected_size = 0x40_0000;
+version (BK7239N)
+    enum uint lowest_window = 0x1d_c000;    // where the application slot ends; its parts come unprotected
+else
+    enum uint lowest_window = 0x40_0000;
 enum uint gigadevice = 0xc8;
 
 enum Reg : uint
@@ -129,7 +132,7 @@ __gshared uint _boot_clock;
 bool window(out NorWindow w)
 {
     w = NorWindow(cast(uint)&__filesystem_start, cast(uint)&__filesystem_end);
-    return w.start >= protected_size && w.valid(device_size(), sector_size);
+    return w.start >= lowest_window && w.valid(device_size(), sector_size);
 }
 
 // 2^n bytes from the JEDEC capacity code of the identity startup read.

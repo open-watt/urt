@@ -1,6 +1,8 @@
     .syntax unified
     .cpu cortex-m33
+#ifdef __ARM_FP
     .fpu fpv5-sp-d16
+#endif
     .thumb
 
     /* The bootloader takes its stack and entry from here. The boot ROM's download mode looks for the name at 0x100,
@@ -62,9 +64,11 @@ Reset_Handler:
     ldr     r0, =0xe000ed00
     ldr     r1, =__vector_table
     str     r1, [r0, #0x08]             /* VTOR */
+#ifdef __ARM_FP
     ldr     r1, [r0, #0x88]             /* CPACR */
     orr     r1, r1, #(0xf << 20)
     str     r1, [r0, #0x88]
+#endif
     /* Start with no peripheral enables inherited from the bootloader. */
     ldr     r0, =0xe000e180
     mvn     r1, #0

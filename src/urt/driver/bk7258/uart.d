@@ -13,7 +13,10 @@ import urt.time : MonoTime, getTime, usecs;
 
 nothrow @nogc:
 
-enum num_uarts = 3;
+version (BK7239N)
+    enum num_uarts = 4;
+else
+    enum num_uarts = 3;
 enum uint uart_drive_modes = 1 << DriveMode.interrupt;
 enum uint uart_data_bits = 0xF << 5;
 enum uint uart_parities = 1 << Parity.none | 1 << Parity.even | 1 << Parity.odd;
@@ -129,15 +132,30 @@ struct Hardware
     uint base;
     ubyte irq;
     ubyte clock_bit;
-    ubyte divider_shift;    // the divider and source fields in clock_div1, three bits
-    ubyte tx_pin, rx_pin, pin_function;
+    ubyte source_shift;     // the clock source in source_register
+    ubyte tx_pin, rx_pin, tx_function, rx_function;
 }
 
-static immutable Hardware[num_uarts] hardware = [
-    Hardware(0x4482_0000, 4, 2, 8, 11, 10, 0),
-    Hardware(0x4583_0000, 15, 10, 11, 0, 1, 0),
-    Hardware(0x4584_0000, 16, 11, 14, 31, 30, 1),
-];
+version (BK7239N)
+{
+    enum uint source_register = SysReg.clock_div3, source_mask = 1;
+    static immutable Hardware[num_uarts] hardware = [
+        Hardware(0x4482_0000, 4, 2, 12, 11, 10, 83, 82),
+        Hardware(0x4583_0000, 15, 10, 13, 0, 1, 85, 84),
+        Hardware(0x4584_0000, 16, 11, 14, 19, 18, 87, 86),
+        Hardware(0x4581_0000, 9, 6, 15, 14, 15, 91, 90),
+    ];
+}
+else
+{
+    // Three bits: a divider follows the source.
+    enum uint source_register = SysReg.clock_div1, source_mask = 7;
+    static immutable Hardware[num_uarts] hardware = [
+        Hardware(0x4482_0000, 4, 2, 8, 11, 10, 0, 0),
+        Hardware(0x4583_0000, 15, 10, 11, 0, 1, 0, 0),
+        Hardware(0x4584_0000, 16, 11, 14, 31, 30, 1, 1),
+    ];
+}
 
 enum Reg : uint
 {
@@ -182,15 +200,15 @@ void clock_enable(uint id)
 {
     auto guard = irq_critical();
     immutable port = &hardware[id];
-    sys_write(SysReg.clock_div1, sys_read(SysReg.clock_div1) & ~(7u << port.divider_shift));
+    sys_write(source_register, sys_read(source_register) & ~(source_mask << port.source_shift));
     sys_write(SysReg.clock_enable, sys_read(SysReg.clock_enable) | 1u << port.clock_bit);
 }
 
 void route_pins(uint id)
 {
     immutable port = &hardware[id];
-    gpio_set_function(port.tx_pin, port.pin_function, Pull.up);
-    gpio_set_function(port.rx_pin, port.pin_function, Pull.up);
+    gpio_set_function(port.tx_pin, port.tx_function, Pull.up);
+    gpio_set_function(port.rx_pin, port.rx_function, Pull.up);
 }
 
 void configure(uint id, ref const UartConfig cfg)
@@ -262,7 +280,9 @@ bool tx_idle(uint id)
 
 void uart_isr(uint irq)
 {
-    immutable uint id = irq == hardware[0].irq ? 0 : irq == hardware[1].irq ? 1 : 2;
+    uint id;
+    while (irq != hardware[id].irq)
+        ++id;
 
     immutable uint status = read(id, Reg.int_status);
     write(id, Reg.int_status, status);
@@ -288,6 +308,6 @@ void uart_isr(uint irq)
 
 unittest
 {
-    assert(divisor(115_200) == 226 && divisor(2_000_000) == 13);
-    assert(divisor(400) && !divisor(300), "the 16-bit divisor floors the rate near 397 baud");
+    assert(divisor(115_200) == (xtal_hz + 57_600) / 115_200 && divisor(2_000_000) == xtal_hz / 2_000_000);
+    assert(divisor(xtal_hz / 0x1_0000 + 1) && !divisor(xtal_hz / 0x1_0000 - 1), "the divisor has 16 bits");
 }

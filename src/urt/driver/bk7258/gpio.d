@@ -8,7 +8,10 @@ import urt.result : InternalResult, Result;
 
 nothrow @nogc:
 
-enum uint num_gpio = 56;
+version (BK7239N)
+    enum uint num_gpio = 24;
+else
+    enum uint num_gpio = 56;
 enum bool has_pull_up = true;
 enum bool has_pull_down = true;
 enum bool has_open_drain = false;
@@ -22,7 +25,7 @@ uint gpio_count() => num_gpio;
 void gpio_output_init(uint pin, bool initial = false, DriveMode mode = DriveMode.push_pull)
 {
     assert(mode == DriveMode.push_pull);
-    configure(pin, initial ? output_level : 0);
+    configure(pin, output_enable | (initial ? output_level : 0));
 }
 
 void gpio_input_init(uint pin, Pull pull = Pull.none)
@@ -61,13 +64,22 @@ void gpio_release(uint pin)
 
 void gpio_set_function(uint pin, uint function_id, Pull pull = Pull.none, DriveMode mode = DriveMode.push_pull)
 {
-    assert(function_id < 8 && mode == DriveMode.push_pull);
+    assert(mode == DriveMode.push_pull);
+    version (BK7239N)
     {
-        auto guard = irq_critical();
-        immutable reg = SysReg.pin_function + pin / 8, shift = pin % 8 * 4;
-        sys_write(reg, (sys_read(reg) & ~(0xfu << shift)) | function_id << shift);
+        assert(function_id < 0x5f);
+        configure(pin, function_id << 24 | pull_bits(pull));
     }
-    configure(pin, output_disable | peripheral | pull_bits(pull));
+    else
+    {
+        assert(function_id < 8);
+        {
+            auto guard = irq_critical();
+            immutable reg = SysReg.pin_function + pin / 8, shift = pin % 8 * 4;
+            sys_write(reg, (sys_read(reg) & ~(0xfu << shift)) | function_id << shift);
+        }
+        configure(pin, output_disable | peripheral | pull_bits(pull));
+    }
 }
 Result gpio_interrupt_hw_open(uint port, ref const GpioInterruptConfig config)
 {
@@ -92,7 +104,7 @@ Result line_irq_open(uint line, GpioInterruptTrigger trigger, ubyte owner)
         return InternalResult.already_exists;
     _owner[line] = owner;
     immutable addr = pad(line);
-    uint value = (reg_read(addr) & ~(trigger_mask | interrupt_enable)) | input_enable;
+    uint value = (reg_read(addr) & ~(trigger_mask | interrupt_enable | function_mask)) | input_enable;
     reg_write(addr, value);
     // The pad has no both-edges trigger: a change waits for the level the line does not have.
     _change[line] = trigger == GpioInterruptTrigger.change;
@@ -105,6 +117,8 @@ Result line_irq_open(uint line, GpioInterruptTrigger trigger, ubyte owner)
     reg_write(addr, value | interrupt_enable);
     if (!_irq_hooked)
     {
+        version (BK7239N)       // the pads work without their clock, their interrupts do not
+            sys_write(SysReg.clock_enable, sys_read(SysReg.clock_enable) | 1 << 7);
         irq_handler_set(gpio_irq, &gpio_irq_handler);
         irq_line_enable(gpio_irq);
         _irq_hooked = true;
@@ -127,11 +141,8 @@ enum : uint
 {
     input_level    = 1 << 0,
     output_level   = 1 << 1,
-    input_enable   = 1 << 2,
-    output_disable = 1 << 3,
     pull_up        = 1 << 4,
     pull_enable    = 1 << 5,
-    peripheral     = 1 << 6,
     drive          = 3 << 8,
     trigger_low    = 0 << 10,
     trigger_high   = 1 << 10,
@@ -142,7 +153,19 @@ enum : uint
     interrupt_clear  = 1 << 13,
 }
 
-enum uint interrupt_status = 0x4400_0500;   // a bit per pin over two words, cleared in the pad
+// interrupt_status has a bit per pin, cleared in the pad.
+version (BK7239N)
+{
+    // The pad selects among the functions of FUNC_CODE_xxx in the vendor's hal_io_matrix_types.h, any on any pin.
+    enum uint pads = 0x4483_0100, interrupt_status = 0x4483_0300;
+    enum uint function_mask = 0xff << 24, output_disable = 0, input_enable = 1 << 24, output_enable = 2 << 24;
+}
+else
+{
+    enum uint pads = 0x4400_0400, interrupt_status = 0x4400_0500;
+    enum uint input_enable = 1 << 2, output_disable = 1 << 3, peripheral = 1 << 6, output_enable = 0;
+    enum uint function_mask = input_enable;
+}
 enum uint gpio_irq = 55;
 enum ubyte no_owner = 0xff;
 
@@ -155,7 +178,7 @@ __gshared bool _irq_hooked;
 uint pad(uint pin)
 {
     assert(pin < num_gpio);
-    return 0x4400_0400 + pin * 4;
+    return pads + pin * 4;
 }
 
 uint pull_bits(Pull pull)
@@ -170,14 +193,18 @@ void configure(uint pin, uint mode)
 
 void clear_pending(uint line)
 {
-    reg_write(pad(line), reg_read(pad(line)) | interrupt_clear);
+    immutable addr = pad(line), value = reg_read(addr);
+    reg_write(addr, value | interrupt_clear);
+    // The BK7239N holds the bit, and the line quiet with it.
+    version (BK7239N)
+        reg_write(addr, value & ~interrupt_clear);
 }
 
 void gpio_irq_handler(uint)
 {
     import urt.internal.bitop : bsf;
 
-    foreach (word; 0 .. 2)
+    foreach (word; 0 .. (num_gpio + 31) / 32)
     {
         for (uint pending = reg_read(interrupt_status + word * 4); pending; pending &= pending - 1)
             line_fired(word * 32 + bsf(pending));

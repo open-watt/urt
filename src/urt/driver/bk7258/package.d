@@ -21,13 +21,18 @@ enum uint pmu_base = 0x4400_0000;
 enum SysReg : uint
 {
     clock_div1 = 0x08,
+    clock_div2 = 0x09,
     clock_div3 = 0x0a,
     clock_enable = 0x0c,
+    power = 0x10,
     irq_enable = 0x20,      // CPU0, two words
     pin_function = 0x30,    // 4 bits a pin, 8 pins a word
     analog_busy = 0x3a,
     analog = 0x40,
 }
+
+// Always inline: code in SRAM uses these while the flash cannot be fetched from.
+pragma(inline, true):
 
 uint reg_read(uint addr)
     => volatileLoad(cast(uint*)addr);
@@ -45,9 +50,12 @@ void sys_write(uint reg, uint value)
     reg_write(sys_base + reg * 4, value);
 }
 
+pragma(inline):
+
 // Before any interrupt is on.
 extern(C) void bk7258_init()
 {
+    import urt.driver.bk7258.flash : fast_reads_enable;
     import urt.driver.bk7258.reset : latch_reset_cause;
     import urt.driver.bk7258.timer : timer_compare_arm, timer_init;
     import urt.driver.bk7258.uart : console_init;
@@ -62,6 +70,7 @@ extern(C) void bk7258_init()
     timer_init();
     analog_init();
     clock_init();
+    fast_reads_enable();
     // The controller gates each line ahead of the NVIC; uRT masks in the NVIC alone.
     sys_write(SysReg.irq_enable, ~0u);
     sys_write(SysReg.irq_enable + 1, ~0u);

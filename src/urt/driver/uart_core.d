@@ -19,7 +19,7 @@ enum uint puts_stall_spins = 1_000_000;     // tens of milliseconds of register 
 // (ticks << 16) | offset: when the frame's last stop bit ended, and where its bytes end. The gap interrupt comes a fixed
 // time after that stop bit, so the tag is its time less the gap. Each tag lowers the page's capacity, so its tailroom is
 // the room left; a page no frame ends on has none.
-enum uint rx_tag_size = 8;
+package(urt.driver) enum uint rx_tag_size = 8;
 
 // How full a received page must be, in percent, to call for larger pages; and how little of a small page a large page's
 // take must need to go back to small pages.
@@ -319,6 +319,22 @@ nothrow @nogc:
         (cast(ubyte*)page)[page.offset + page.length] = b;
         ++page.length;
         return true;
+    }
+
+    // ISR side, for a part whose DMA fills the pages itself: the port takes the page as it is.
+    void receive_page(uint id, Page* page)
+    {
+        Port* p = &_port[id];
+        if (!p.open)
+        {
+            pool.page_free_isr(page);
+            return;
+        }
+        if (p.rx_page)
+            close_page(p);
+        p.rx_page = page;
+        p.rx_frame_open = true;
+        p.counters.rx_bytes += page.length;
     }
 
     // ISR side, in the receive timeout's interrupt: the frame before it ended the gap time ago, and whether there was one,

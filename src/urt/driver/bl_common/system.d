@@ -10,7 +10,7 @@ module urt.driver.bl_common.system;
 import urt.driver.uart;
 import urt.driver.irq : irq_init, irq_global_enable;
 import urt.driver.timer;
-import urt.driver.bl_common.exception : exception_init;
+import urt.driver.riscv.exception : exception_init;
 import urt.driver.bl_common.trng;
 
 @nogc nothrow:

@@ -1,4 +1,4 @@
-// RP2350 register model: UART0 (a PL011 with 32-entry FIFOs), RESETS, IO_BANK0's edge latches, the pads and
+// RP2 register model: UART0 (a PL011 with 32-entry FIFOs), RESETS, IO_BANK0's edge latches, the pads and
 // SIO outputs; atomic set and clear aliases apply to everything else, which is plain storage.
 module fixture;
 
@@ -10,7 +10,8 @@ nothrow @nogc:
 
 enum ubyte uart_port = 0;
 enum ubyte other_port = 1;
-enum uint uart_line = 33;
+version (RP2040) enum uint uart_line = 20;
+else enum uint uart_line = 33;
 
 static immutable uint[3] event_pins = [ 2, 3, 4 ];
 enum bool event_pins_share_line = false;
@@ -28,7 +29,7 @@ void reset()
     _regs.clear();
     uart_reset();
     _reset_bits = uint.max;
-    foreach (pin; 0 .. 48)
+    foreach (pin; 0 .. pins)
         _regs.set(pads + 4 + pin * 4, pad_iso);
     asserted = &is_asserted;
     line_on[] = false;
@@ -72,7 +73,7 @@ uint tx_fifo_overflows() => _line.tx_overflows;
 uint programmed_baud()
 {
     immutable ulong div = _regs.get(uart0 + 0x24) * 64 + _regs.get(uart0 + 0x28);
-    return div ? cast(uint)((150_000_000UL * 4 + div / 2) / div) : 0;
+    return div ? cast(uint)((ulong(clock_hz) * 4 + div / 2) / div) : 0;
 }
 
 // Time passes on the line with no driver call: the shifter works and interrupts are delivered.
@@ -83,6 +84,15 @@ void run_line()
         _line.step();
         deliver();
     }
+}
+
+void hold_level(uint pin, bool high)
+{
+    immutable size_t reg = io_bank0 + intr + (pin >> 3) * 4;
+    immutable uint shift = (pin & 7) * 4;
+    _regs.set(reg, (_regs.get(reg) & ~(3u << shift)) | (high ? 2u : 1u) << shift);
+    latch(pin, high);
+    deliver();
 }
 
 void edge(uint pin, bool rising)
@@ -112,7 +122,7 @@ uint mmio_read(size_t addr)
         return uart_read(cast(uint)(addr - uart0));
     if (addr == resets + 0x08)
         return ~_reset_bits;
-    if (addr >= io_bank0 + ints && addr < io_bank0 + ints + 24)
+    if (addr >= io_bank0 + ints && addr < io_bank0 + ints + bank_bytes)
     {
         immutable r = (addr - io_bank0 - ints) / 4;
         return _regs.get(io_bank0 + intr + r * 4) & _regs.get(io_bank0 + inte + r * 4);
@@ -126,13 +136,13 @@ void mmio_write(size_t addr, uint value)
         return uart_write(cast(uint)(addr - uart0), value);
     if (addr >= sio && addr < sio + 0x100)
     {
-        if (addr == sio + 0x18)
+        if (addr == sio + out_set)
             _out |= value;
-        else if (addr == sio + 0x20)
+        else if (addr == sio + out_clr)
             _out &= ~value;
         return;
     }
-    if (addr >= io_bank0 + intr && addr < io_bank0 + intr + 24)
+    if (addr >= io_bank0 + intr && addr < io_bank0 + intr + bank_bytes)
     {
         _regs.set(addr, _regs.get(addr) & ~value);
         return;
@@ -159,10 +169,22 @@ void mmio_write(size_t addr, uint value)
 
 private:
 
-enum size_t uart0 = 0x4007_0000, resets = 0x4002_0000, io_bank0 = 0x4002_8000, pads = 0x4003_8000, sio = 0xD000_0000;
-enum uint intr = 0x230, inte = 0x248, ints = 0x278;
+enum size_t sio = 0xD000_0000;
 enum uint pad_ie = 1 << 6, pad_iso = 1 << 8;
-enum uint reset_uart0 = 1 << 26;
+version (RP2040)
+{
+    enum size_t uart0 = 0x4003_4000, resets = 0x4000_C000, io_bank0 = 0x4001_4000, pads = 0x4001_C000;
+    enum uint intr = 0xF0, inte = 0x100, ints = 0x120, bank_bytes = 16, pins = 30;
+    enum uint reset_uart0 = 1 << 22, io_irq = 13, clock_hz = 125_000_000;
+    enum uint out_set = 0x14, out_clr = 0x18;
+}
+else
+{
+    enum size_t uart0 = 0x4007_0000, resets = 0x4002_0000, io_bank0 = 0x4002_8000, pads = 0x4003_8000;
+    enum uint intr = 0x230, inte = 0x248, ints = 0x278, bank_bytes = 24, pins = 48;
+    enum uint reset_uart0 = 1 << 26, io_irq = 21, clock_hz = 150_000_000;
+    enum uint out_set = 0x18, out_clr = 0x20;
+}
 
 enum uint dr = 0x00, fr = 0x18, cr = 0x30, ifls = 0x34, imsc = 0x38, ris = 0x3C, mis = 0x40, icr = 0x44;
 enum uint uarten = 1 << 0, txe = 1 << 8, rxe = 1 << 9;
@@ -196,7 +218,7 @@ uint raw()
     uint r = _ris & ~(rxi | txi);
     if (_line.rx_count >= rx_level[(_ifls >> 3) & 7])
         r |= rxi;
-    if (_line.tx_count <= 4)
+    if (_line.tx_count <= rx_level[_ifls & 7])
         r |= txi;
     if (!_line.rx_count)
         r &= ~rt;
@@ -207,9 +229,9 @@ bool is_asserted(uint line)
 {
     if (line == uart_line)
         return (raw() & _imsc) != 0;
-    if (line == 21)
+    if (line == io_irq)
     {
-        foreach (r; 0 .. 6)
+        foreach (r; 0 .. bank_bytes / 4)
             if (_regs.get(io_bank0 + intr + r * 4) & _regs.get(io_bank0 + inte + r * 4))
                 return true;
     }

@@ -24,6 +24,7 @@ int main()
 {
     uart_contract();
     event_contract();
+    version (RP2) held_level_contract();
     assert(storms == 0, "an interrupt stayed asserted after its handler ran");
     import core.stdc.stdio : printf;
     printf("driver contract passed\n");
@@ -338,10 +339,20 @@ void uart_contract()
 
     rx_calls = 0;
     rx('a');
+    version (RP2)
+    {
+        tx_hold(true);
+        assert(uart_write(u, big[0 .. 96]) == 96);
+        assert(uart_tx_queued(u) > 0);
+        tx_hold(false);
+        run_line();
+        assert(settles(u) && !rx_calls, "a TX interrupt leaves the single RX byte for the timeout");
+    }
     line_idle();
     assert(rx_calls > 0, "a pause delivers what preceded it");
     bool gap;
-    assert(read(u, buf[], &gap) == 1 && buf[0] == 'a' && gap, "received bytes are read, ended by the gap");
+    size_t idle_tags;
+    assert(read(u, buf[], &gap, &idle_tags) == 1 && idle_tags == 1 && buf[0] == 'a' && gap, "received bytes are read, ended by the gap");
 
     immutable uint burst = chars_in(cfg, timing);
     rx_calls = 0;
@@ -482,6 +493,48 @@ __gshared uint a_calls, b_calls, replacement_calls;
 }
 
 EventSource rising(uint pin) => gpio_event(GpioLine(0, pin), GpioInterruptTrigger.rising);
+
+version (RP2)
+{
+    import urt.driver.gpio : GpioCallbackContext, GpioInterrupt, GpioInterruptConfig, gpio_interrupt_open,
+        gpio_interrupt_close, gpio_interrupt_set_callback;
+
+    __gshared uint level_calls;
+
+    bool count_level(GpioInterrupt, GpioCallbackContext)
+    {
+        ++level_calls;
+        return false;
+    }
+
+    void held_level_contract()
+    {
+        foreach (high; [true, false])
+        {
+            reset();
+            uint edges;
+            level_calls = 0;
+            GpioInterrupt input;
+            immutable pin = event_pins[0];
+            auto config = GpioInterruptConfig(GpioLine(0, pin), high ? GpioInterruptTrigger.high : GpioInterruptTrigger.low);
+            assert(gpio_interrupt_open(input, 0, config));
+            assert(link_open(a, 0, rising(event_pins[1]), isr_task!count(&edges)));
+            hold_level(pin, high);
+            gpio_interrupt_set_callback(input, &count_level);
+            edge(event_pins[1], true);
+            assert(level_calls == 1 && edges == 1 && !storms, "a held level leaves the shared interrupt free");
+            hold_level(pin, !high);
+            hold_level(pin, high);
+            assert(level_calls == 2, "a new assertion fires again");
+            gpio_interrupt_set_callback(input, null);
+            hold_level(pin, !high);
+            hold_level(pin, high);
+            assert(level_calls == 2 && !storms);
+            gpio_interrupt_close(input);
+            link_close(a);
+        }
+    }
+}
 
 void event_contract()
 {

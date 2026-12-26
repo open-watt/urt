@@ -29,7 +29,14 @@ enum bool has_rtc = false;
 enum bool has_mcycle = false;
 enum bool has_timer_compare = true;
 
-void timer_compare_arm(ulong deadline)
+version (StockFreeRTOS)
+{
+    import urt.driver.freertos.compare : KernelCompare;
+    mixin KernelCompare!(mtime_freq_hz, mtime_read, program_compare);
+}
+else alias timer_compare_arm = program_compare;
+
+void program_compare(ulong deadline)
 {
     mtimecmp_write(mtimecmp, deadline);
     irq_line_enable(timer_irq);

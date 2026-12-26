@@ -17,6 +17,7 @@
 #                projects set this to e.g. `third_party/urt/src`.
 #   URT_CONFIG_DIR - directory of the urt_config module that tunes uRT. Default
 #                uRT's own `config`; a consumer supplies its own to override it.
+#   CH32_MEMORY - the CH32V307 code/RAM split its option bytes select (c192_r128, ...).
 #   STM32_PART, STM32_HSE_HZ, STM32_DFU_BUTTON
 #              - STM32 board facts: memory map (platforms/stm32/stm32_<part>.ld), HSE crystal,
 #                and the button that enters the ROM bootloader.
@@ -145,6 +146,8 @@ else ifeq ($(PLATFORM),esp32-p4x)
 else ifeq ($(PLATFORM),bl808)
     # BL808 M0, the T-Head E907 RV32IMAFC that owns the chip; D0 is an optional expansion core
     BUILDNAME := bl808
+    RTOS_PORT_NAME := RISC-V
+    RTOS_CPU_HZ := 320000000
     PROCESSOR := e907
     OS = baremetal
 else ifeq ($(PLATFORM),bl808_d0)
@@ -155,6 +158,8 @@ else ifeq ($(PLATFORM),bl808_d0)
 else ifeq ($(PLATFORM),bl618)
     # Sipeed M0P -- Bouffalo BL618, single-core T-Head E907 RV32IMAFC, 320MHz
     BUILDNAME := bl618
+    RTOS_PORT_NAME := RISC-V
+    RTOS_CPU_HZ := 320000000
     PROCESSOR := e907
     OS = baremetal
 else ifneq ($(filter bk7231n bk7231t,$(PLATFORM)),)
@@ -169,17 +174,33 @@ else ifneq ($(filter bk7231n bk7231t,$(PLATFORM)),)
     RAM_IMAGE ?= raw
 else ifeq ($(PLATFORM),rtl8720)
     BUILDNAME := rtl8720
+    RTOS_PORT_NAME := ARM_CM33_NTZ/non_secure
+    RTOS_DEFINES := -DURT_KM4
+    RTOS_CPU_HZ := 0
     PROCESSOR := cortex-m33
     STRICT_ALIGN := 0
     OS = baremetal
 else ifeq ($(PLATFORM),rp2350)
     # Raspberry Pi RP2350 -- dual Cortex-M33, 150MHz, 520KB SRAM, XIP QSPI flash
     BUILDNAME := rp2350
+    RTOS_PORT_NAME := ARM_CM33_NTZ/non_secure
+    RTOS_CPU_HZ := 150000000
     PROCESSOR := cortex-m33
     STRICT_ALIGN := 0
     OS = baremetal
+else ifeq ($(PLATFORM),ch32v307)
+    # WCH CH32V307 -- QingKe V4F RV32IMAFC; the low end of flash runs from an SRAM mirror.
+    BUILDNAME := ch32v307
+    RTOS_PORT_NAME := RISC-V
+    RTOS_CPU_HZ := 96000000
+    RTOS_DEFINES := -DURT_CH32 -msave-restore
+    PROCESSOR := qingke-v4f
+    OS = baremetal
+    CH32_MEMORY ?= c192_r128
 else ifeq ($(PLATFORM),stm32h7)
     BUILDNAME := stm32h7
+    RTOS_PORT_NAME := ARM_CM7/r0p1
+    RTOS_CPU_HZ := 400000000
     PROCESSOR := cortex-m7
     STRICT_ALIGN := 0
     OS = baremetal
@@ -354,6 +375,12 @@ ifdef PROCESSOR
       MATTR = +m,+a,+f,+c
       MABI  = ilp32f
       OS ?= freertos
+  else ifeq ($(PROCESSOR),qingke-v4f)
+      ARCH  = riscv
+      MARCH = rv32imafc
+      MATTR = +m,+a,+f,+c,+relax,+save-restore
+      MABI  = ilp32f
+      OS ?= baremetal
   else ifeq ($(PROCESSOR),esp32c6)
       # RV32IMAC with no FPU (ESP32-C5 and C6); IDF links these soft-float.
       ARCH  = riscv
@@ -515,6 +542,8 @@ endif
 ifneq ($(filter riscv riscv64,$(ARCH)),)
   ifeq ($(OS),baremetal)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/riscv)
+  else ifeq ($(RTOS_PORT_NAME),RISC-V)
+    URT_SOURCES += $(addprefix $(URT_SRCDIR)/urt/driver/riscv/,clint.d csr.d exception.d)
   else ifneq ($(OS),freertos)
     URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/riscv/fibre.d
   endif
@@ -536,6 +565,11 @@ else ifeq ($(CONFIG)$(filter windows linux ubuntu freebsd,$(OS)),unittest$(OS))
 endif
 ifeq ($(PLATFORM),rp2350)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/rp2350)
+endif
+ifeq ($(PLATFORM),ch32v307)
+    URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/ch32)
+    # Peripheral IP the CH32 shares with the STM32 line.
+    URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/stm32/trng.d $(URT_SRCDIR)/urt/driver/stm32/uart.d
 endif
 ifneq ($(filter bk7231n bk7231t,$(PLATFORM)),)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/bk7231)
@@ -582,10 +616,20 @@ DFLAGS := $(DFLAGS) -preview=bitfields -preview=rvaluerefparam -preview=in #-pre
 
 # OS-level versions
 ifeq ($(OS),freertos)
+  ifeq ($(strip $(RTOS_PORT_NAME)$(filter esp%,$(PLATFORM))),)
+    $(error No FreeRTOS port for $(PLATFORM))
+  endif
+endif
+ifneq ($(and $(filter freertos,$(OS)),$(RTOS_PORT_NAME)),)
+    BUILDNAME := $(BUILDNAME)_freertos
+    URT_STOCK_KERNEL := 1
+    DFLAGS := $(DFLAGS) -d-version=StockFreeRTOS -d-version=StandaloneMCU
+endif
+ifeq ($(OS),freertos)
     DFLAGS := $(DFLAGS) -d-version=FreeRTOS
 endif
 ifeq ($(OS),baremetal)
-    DFLAGS := $(DFLAGS) -d-version=BareMetal
+    DFLAGS := $(DFLAGS) -d-version=BareMetal -d-version=StandaloneMCU
 endif
 ifneq ($(filter freertos baremetal,$(OS)),)
     DFLAGS := $(DFLAGS) -d-version=Embedded
@@ -594,7 +638,7 @@ endif
 # "Tiny" targets: <~350KB RAM and <2MB flash, or no external memory at all.
 # Code gates nice-to-haves (verbose help, optional protocols) behind
 # `version (Tiny)` to minimise binary size. Override with TINY=1/0.
-ifneq ($(filter esp8266 bk7231n bk7231t esp32-c2 esp32-h2 esp32-s2,$(PLATFORM)),)
+ifneq ($(filter esp8266 bk7231n bk7231t esp32-c2 esp32-h2 esp32-s2 ch32v307,$(PLATFORM)),)
     TINY ?= 1
 endif
 ifeq ($(TINY),1)
@@ -636,6 +680,15 @@ ifeq ($(PLATFORM),ipq4018)
 endif
 ifeq ($(PLATFORM),ipq6010)
     DFLAGS := $(DFLAGS) -d-version=IPQ6010 -d-version=Qualcomm
+endif
+ifeq ($(PLATFORM),ch32v307)
+    DFLAGS := $(DFLAGS) -d-version=CH32 -d-version=CH32V307 -d-version=CRuntime_Picolibc
+    # SRAM tops out at 128 KB; urt.driver.ch32.heap sizes the TLSF control block to match.
+    TLSF_DEFINES := -DTLSF_FL_INDEX_MAX=17
+    CH32_LD_DIR := $(URT_ROOT)platforms/ch32
+    CH32_LD := $(CH32_LD_DIR)/ch32v307_$(CH32_MEMORY).ld
+    BAREMETAL_LD_DEPS := $(CH32_LD) $(CH32_LD_DIR)/ch32v307.ld
+    DFLAGS := $(DFLAGS) -L-L$(CH32_LD_DIR)
 endif
 ifdef STM32_VARIANT
     DFLAGS := $(DFLAGS) -d-version=STM32 -d-version=CRuntime_Picolibc
@@ -906,6 +959,9 @@ ifeq ($(COMPILER),ldc)
       else ifeq ($(PLATFORM),rp2350)
         BAREMETAL_DIR  := $(URT_SRCDIR)/urt/driver/rp2350
         BAREMETAL_SRCS := start.S
+      else ifeq ($(PLATFORM),ch32v307)
+        BAREMETAL_DIR  := $(URT_SRCDIR)/urt/driver/ch32
+        BAREMETAL_SRCS := start.S
       else ifdef STM32_VARIANT
         BAREMETAL_DIR  := $(URT_SRCDIR)/urt/driver/stm32
         BAREMETAL_SRCS := start.S
@@ -999,7 +1055,7 @@ ifeq ($(COMPILER),ldc)
         DFLAGS := $(DFLAGS) -release --enable-asserts $(OPTIMISE) -enable-inlining
     else ifdef BAREMETAL_DIR
         # Embedded debug/unittest: still optimize to fit in firmware partition
-        DFLAGS := $(DFLAGS) --enable-asserts -O2 -enable-inlining
+        DFLAGS := $(DFLAGS) --enable-asserts $(if $(filter ch32v307,$(PLATFORM)),$(OPTIMISE),-O2) -enable-inlining
     else ifneq ($(filter freertos baremetal,$(OS)),)
         DFLAGS := $(DFLAGS) --enable-asserts $(OPTIMISE) -enable-inlining -d-debug
     else
@@ -1049,6 +1105,10 @@ ifeq ($(NOEXCEPTIONS),1)
     NOEH_DISCARD := 0
     ifdef BAREMETAL_DIR
         NOEH_DISCARD := 1
+    endif
+    # The CH32 script discards them itself.
+    ifeq ($(PLATFORM),ch32v307)
+        NOEH_DISCARD := 0
     endif
     ifeq ($(OS),linux)
       ifneq ($(filter x86 x86_64,$(ARCH)),)
@@ -1102,3 +1162,7 @@ DFLAGS := $(DFLAGS) -J=$(BUILD_CONFIG_DIR)
 # Bouffalo vendor C deps: paths, $(VENDOR_OBJS), compile rules and -L/-I.
 # Consumers just link $(VENDOR_OBJS); the per-blob lists stay private.
 include $(URT_ROOT)vendor.mk
+ifdef URT_STOCK_KERNEL
+    BAREMETAL_CFLAGS += -DURT_FREERTOS
+    include $(URT_ROOT)platforms/freertos/kernel.mk
+endif

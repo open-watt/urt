@@ -27,4 +27,10 @@ int bflb_trng_readlen(ubyte* data, uint length)
 void* platform_malloc(uint size) => malloc(size);
 void platform_free(void* memory) { free(memory); }
 
-int* __errno() => &errno;
+version (StockFreeRTOS)
+{
+    import urt.internal.stdc.errno : urt_errno_location;
+    int* __errno() => urt_errno_location();
+}
+else
+    int* __errno() => &errno;

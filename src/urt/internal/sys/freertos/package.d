@@ -58,6 +58,8 @@ enum UBaseType_t tskDEFAULT_INDEX_TO_NOTIFY = 0;
 
 extern(C)
 {
+    version (StockFreeRTOS) void urt_yield_from_isr();
+
     // queue / semaphore (queue.c)
     QueueHandle_t xQueueCreateMutex(ubyte ucQueueType);
     QueueHandle_t xQueueCreateCountingSemaphore(UBaseType_t uxMaxCount, UBaseType_t uxInitialCount);
@@ -65,7 +67,6 @@ extern(C)
     BaseType_t    xQueueGenericSend(QueueHandle_t xQueue, const(void)* pvItemToQueue, TickType_t xTicksToWait, BaseType_t xCopyPosition);
     void          vQueueDelete(QueueHandle_t xQueue);
 
-    BaseType_t   xTaskCreatePinnedToCore(TaskFunction_t pxTaskCode, const(char)* pcName, uint usStackDepth, void* pvParameters, UBaseType_t uxPriority, TaskHandle_t* pxCreatedTask, BaseType_t xCoreID);
     void         vTaskDelete(TaskHandle_t xTaskToDelete);
     TaskHandle_t xTaskGetCurrentTaskHandle();
     UBaseType_t  uxTaskPriorityGet(TaskHandle_t xTask);
@@ -119,24 +120,10 @@ pragma(inline, true)
 void vTaskNotifyGiveFromISR(TaskHandle_t task, BaseType_t* higher_priority_task_woken)
     => vTaskGenericNotifyGiveFromISR(task, tskDEFAULT_INDEX_TO_NOTIFY, higher_priority_task_woken);
 
-version (Espressif)
-{
-    // IDF's xTaskCreate is a static inline, and the affinity constant it passes is
-    // 0x7FFFFFFF on IDF's kernel but -1 on the SMP one, so the shim calls it instead.
-    extern(C) BaseType_t urt_task_create(TaskFunction_t code, const(char)* name, uint stack_depth, void* params, UBaseType_t priority, TaskHandle_t* task);
-
-    pragma(inline, true)
-    BaseType_t xTaskCreate(TaskFunction_t code, const(char)* name, uint stack_depth, void* params, UBaseType_t priority, TaskHandle_t* task)
-        => urt_task_create(code, name, stack_depth, params, priority, task);
-}
-else
-{
-    enum BaseType_t tskNO_AFFINITY = -1;
-
-    pragma(inline, true)
-    BaseType_t xTaskCreate(TaskFunction_t code, const(char)* name, uint stack_depth, void* params, UBaseType_t priority, TaskHandle_t* task)
-        => xTaskCreatePinnedToCore(code, name, stack_depth, params, priority, task, tskNO_AFFINITY);
-}
+// Both IDF and the standalone kernel adapter take stack sizes in bytes.
+extern(C) BaseType_t urt_task_create(TaskFunction_t code, const(char)* name, uint stack_bytes,
+    void* params, UBaseType_t priority, TaskHandle_t* task);
+alias xTaskCreate = urt_task_create;
 
 pragma(inline, true)
 EventBits_t xEventGroupGetBits(EventGroupHandle_t group)

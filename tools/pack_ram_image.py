@@ -59,8 +59,13 @@ def pack(image, symbols, image_format):
         encoded = encoder.compress(raw) + encoder.flush()
         if zlib.decompress(encoded, -15) != raw:
             raise ValueError("RAM image compression verification failed")
-        image[ram_offset:] = encoded
-        image[flag_offset] = 1
+        # Startup can only read up to the end of the raw load region.
+        # Keep the raw initializer if deflate would expand it.
+        if len(encoded) < len(raw):
+            image[ram_offset:] = encoded
+            image[flag_offset] = 1
+        else:
+            image[flag_offset] = 0
     else:
         image[flag_offset] = 0
 
@@ -94,7 +99,8 @@ def main():
     image = bytearray(args.binary.read_bytes())
     raw_length, stored_length = pack(image, symbols, args.format)
     replace(args.binary, image)
-    print(f"RAM image: {raw_length} -> {stored_length} bytes ({args.format})")
+    stored_format = "deflate" if stored_length < raw_length else "raw"
+    print(f"RAM image: {raw_length} -> {stored_length} bytes ({stored_format})")
 
 
 if __name__ == "__main__":

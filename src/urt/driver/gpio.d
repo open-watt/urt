@@ -55,7 +55,7 @@ else version (MT7621)
     public import urt.driver.mt7621.gpio;
 else version (Qualcomm)
     public import urt.driver.qualcomm.tlmm;
-else version (RP2350)
+else version (RP2)
     public import urt.driver.rp2350.gpio;
 else version (linux)
     public import urt.driver.posix.gpio;
@@ -74,6 +74,8 @@ else
 version (Espressif) {}
 else version (MT7621) {}
 else version (BL808_M0) {}
+else version (RP2)
+    public import urt.driver.rp2350.event : num_gpio_interrupts, gpio_interrupt_hw_open, gpio_interrupt_hw_listen, gpio_interrupt_hw_close;
 else enum uint num_gpio_interrupts = 0;
 
 nothrow @nogc:

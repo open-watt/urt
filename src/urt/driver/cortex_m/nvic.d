@@ -3,6 +3,7 @@
 module urt.driver.cortex_m.nvic;
 
 import core.volatile;
+import urt.attribute : irq_hot;
 
 @nogc nothrow:
 
@@ -62,10 +63,30 @@ bool irq_clear_enable(uint irq)
     return prev;
 }
 
+version (StockFreeRTOS)
+{
+    // Reset priority zero is too urgent to call the kernel's FromISR APIs.
+    void init_kernel_priorities(uint count)
+    {
+        foreach (irq; 0 .. count)
+            irq_set_priority(irq, 0xc0);
+    }
+}
+
 // 0 is the most urgent; parts implement only the top bits of each byte.
 void irq_set_priority(uint irq, ubyte priority)
 {
-    volatileStore(cast(ubyte*)(NVIC_IPR0 + irq), priority);
+    version (RP2040)
+    {
+        // ARMv6-M priority registers require word accesses.
+        import urt.driver.irq : irq_critical;
+        auto guard = irq_critical();
+        auto reg = cast(uint*)(NVIC_IPR0 + (irq & ~3u));
+        immutable shift = 8 * (irq & 3);
+        volatileStore(reg, (volatileLoad(reg) & ~(255u << shift)) | (uint(priority) << shift));
+    }
+    else
+        volatileStore(cast(ubyte*)(NVIC_IPR0 + irq), priority);
 }
 
 void irq_set_pending(uint irq)
@@ -83,7 +104,7 @@ void irq_clear_pending(uint irq)
 // and set lr to EXC_RETURN, so the normal function return triggers exception
 // return. IPSR holds the active exception number; peripheral IRQ n is exception
 // n + 16.
-extern(C) void _nvic_dispatch()
+@irq_hot extern(C) void _nvic_dispatch()
 {
     import urt.driver.irq : irq_dispatch;
 

@@ -2,6 +2,7 @@ module urt.mem.pagepool;
 
 public import urt.mem.page;
 
+import urt.attribute : irq_hot;
 import urt.mem.alloc : default_alignment;
 
 import urt_config : page_classes;
@@ -237,7 +238,7 @@ Page* page_share(Page* page)
 }
 
 // Any context, ISRs included; a page from the heap is freed by the next page_pool_wake().
-void page_free_isr(Page* page)
+@irq_hot void page_free_isr(Page* page)
 {
     release(page, true);
 }
@@ -470,7 +471,7 @@ __gshared Counters _jumbo;
 __gshared FreeStack!true _deferred;     // heap pages released in an ISR
 shared bool _trimming;
 
-Page* new_page(bool grow, size_t bytes, size_t alignment, size_t headroom, size_t tailroom)
+@irq_hot Page* new_page(bool grow, size_t bytes, size_t alignment, size_t headroom, size_t tailroom)
 {
     size_t required = page_required_capacity(bytes, alignment, headroom, tailroom);
     if (required > ushort.max)
@@ -487,7 +488,7 @@ Page* new_page(bool grow, size_t bytes, size_t alignment, size_t headroom, size_
     return page;
 }
 
-void[] alloc_payload(size_t bytes, bool grow)
+@irq_hot void[] alloc_payload(size_t bytes, bool grow)
 {
     foreach (i; 0 .. _num_categories)
     {
@@ -523,7 +524,7 @@ void[] alloc_payload(size_t bytes, bool grow)
     return mem;
 }
 
-void[] take_page(Category* c, bool grow)
+@irq_hot void[] take_page(Category* c, bool grow)
 {
     void* link = c.free.pop();
     if (!link && grow && (undrain(c) || add_slab(c)))
@@ -542,7 +543,7 @@ void[] take_page(Category* c, bool grow)
     return link[0 .. c.cfg.page_size];
 }
 
-void release(Page* page, bool defer)
+@irq_hot void release(Page* page, bool defer)
 {
     if (page_foreign(page))
         return;
@@ -560,7 +561,7 @@ void release(Page* page, bool defer)
     page_freed();
 }
 
-void free_payload(void* payload)
+@irq_hot void free_payload(void* payload)
 {
     Page* page = cast(Page*)payload;
     if (is_heap(page))

@@ -33,7 +33,7 @@ ifeq ($(CONFIG),unittest)
   else ifeq ($(PLATFORM),rtl8720)
     BAREMETAL_LD := platforms/ameba/rtl8720.ld
     BAREMETAL_LD_DEPS := tools/pack_amebad.py
-  else ifeq ($(PLATFORM),rp2350)
+  else ifneq ($(filter rp2040 rp2350,$(PLATFORM)),)
     BAREMETAL_LD := platforms/rp2350/rp2350.ld
   else ifdef STM32_VARIANT
     BAREMETAL_LD := $(STM32_LD)
@@ -201,4 +201,8 @@ ifneq ($(FLAGS_CHANGED),)
 .PHONY: flags_changed
 flags_changed:
 $(TARGET): flags_changed
+endif
+
+ifeq ($(PLATFORM),rp2040)
+include platforms/rp2350/boot2.mk
 endif

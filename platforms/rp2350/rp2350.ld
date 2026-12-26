@@ -5,12 +5,16 @@ EXTERN(_Dmodule_ref __errno_location stdout)
 
 MEMORY
 {
-    FLASH (rx)  : ORIGIN = 0x10000000, LENGTH = 4M
-    SRAM  (rwx) : ORIGIN = 0x20000000, LENGTH = 520K
+    FLASH (rx)  : ORIGIN = 0x10000000, LENGTH = DEFINED(__filesystem_start) ? __filesystem_start : 4M
+    SRAM  (rwx) : ORIGIN = 0x20000000, LENGTH = DEFINED(__rp2040) ? 264K : 520K
 }
 
 SECTIONS
 {
+    .boot2 : { KEEP(*(.boot2)) } > FLASH
+
+    ASSERT(SIZEOF(.boot2) == (DEFINED(__rp2040) ? 256 : 0), "RP2040 boot2 must be 256 bytes")
+
     .vector_table : ALIGN(4)
     {
         KEEP(*(.vector_table))
@@ -105,6 +109,7 @@ SECTIONS
      * block alignment: lld places each thread-local at tp + 8 + ((block - 8) mod align). */
     _tls_base = ((SIZEOF(.tdata) ? ADDR(.tdata) : ADDR(.tbss)) - 8) & ~(MAX(ALIGNOF(.tdata), ALIGNOF(.tbss)) - 1);
 
+    ASSERT(!DEFINED(__urt_task_tls_capacity) || (_tbss_end - _tls_base <= __urt_task_tls_capacity && MAX(ALIGNOF(.tdata), ALIGNOF(.tbss)) <= 16), "FreeRTOS task TLS overflow")
     .bss (NOLOAD) : ALIGN(4)
     {
         __bss_start__ = .;
@@ -124,18 +129,19 @@ SECTIONS
         _persist_end = .;
     } > SRAM
 
-    /* The reset record lives in watchdog SCRATCH0-3, which survive every reset but power-on. The
-     * boot ROM's reboot() passes its parameters in SCRATCH2-3, so a ROM reboot reads as an update. */
-    __reset_record = 0x400d800c;
-
     _stack_size = 32K;
+    _stack_low = ORIGIN(SRAM) + LENGTH(SRAM) - _stack_size;
 
+    /* RP2040 reset_usb_boot overwrites SCRATCH0-1. Keep the 16-byte record
+     * at a fixed SRAM address below the stack across firmware changes.
+     * RP2350 keeps its existing watchdog SCRATCH0-3 layout. */
+    __reset_record = DEFINED(__rp2040) ? _stack_low - 16 : 0x400d800c;
     __heap_start = ALIGN(_persist_end, 8);
-    __heap_end   = ORIGIN(SRAM) + LENGTH(SRAM) - _stack_size;
+    __heap_end   = DEFINED(__rp2040) ? __reset_record : _stack_low;
 
     _stack_top = ORIGIN(SRAM) + LENGTH(SRAM);
+    ASSERT(!DEFINED(__filesystem_start) || (__filesystem_end == 4M && __filesystem_start < __filesystem_end && __filesystem_start % 4096 == 0), "Invalid RP flash partition")
     _flash_app_end = ORIGIN(FLASH) + LENGTH(FLASH);
-    _stack_low = __heap_end;
     __StackTop = _stack_top;
     ASSERT(__heap_end > __heap_start, "SRAM exhausted: static data collides with the stack")
 

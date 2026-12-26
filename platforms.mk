@@ -561,6 +561,10 @@ else ifeq ($(CONFIG)$(filter windows linux ubuntu freebsd,$(OS)),unittest$(OS))
 endif
 ifneq ($(filter bk7239n bk7258,$(PLATFORM)),)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/bk7258)
+    ifeq ($(BK7258_WLAN),1)
+        URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/bk7231/pbuf.d
+        URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/wpa)
+    endif
 endif
 ifeq ($(PLATFORM),rp2350)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/rp2350)

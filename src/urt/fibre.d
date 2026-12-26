@@ -123,11 +123,15 @@ nothrow @nogc:
             assert(finished && aborted, "Fibre did not abort!");
         }
 
+        version (FreeRTOS)
+            assert(co_active() == co_get_fibre_data(fibre).owner, "Only the creating task may drive a fibre");
         co_delete(fibre);
     }
 
     void resume()
     {
+        version (FreeRTOS)
+            assert(co_active() == co_get_fibre_data(fibre).owner, "Only the creating task may drive a fibre");
         co_switch(fibre);
     }
 
@@ -141,6 +145,8 @@ nothrow @nogc:
         // every yield in the fibre returns `aborted` from here on, so it falls out through its own error paths
         abort_requested = true;
         aborted = true;
+        version (FreeRTOS)
+            assert(co_active() == co_get_fibre_data(fibre).owner, "Only the creating task may drive a fibre");
         co_switch(fibre);
         abort_requested = false;
 
@@ -298,7 +304,11 @@ bool is_in_fibre()
 
 private:
 
-__gshared void* main_fibre = null;
+// The fibre runs in another task, so each task needs its own return target.
+version (FreeRTOS)
+    package void* main_fibre;
+else
+    __gshared void* main_fibre = null;
 
 
 unittest

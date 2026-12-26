@@ -14,4 +14,10 @@ allocations share the uRT heap.
 
 Use the FromISR calls only at interrupt priorities permitted by the port.
 The reactor uses notification index 0 on its owner task and fibres use
-index 1. A native task can use its own notifications independently.
+index 1. Reserve index 1 in any native task that uses fibres. Each task
+must resume, abort and destroy its own fibres before exiting.
+
+Join each successful `thread_spawn` exactly once. Its opaque handle tracks
+completion separately from the kernel task and stays valid after task exit.
+Joining waits for the entry function to return. FreeRTOS may reclaim the
+task stack later when the idle task runs.

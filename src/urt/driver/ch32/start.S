@@ -2,7 +2,8 @@
  *
  * The boot alias maps the code region at 0, where entry 0 of the vector table is the reset jump.
  * mtvec mode 3 makes the PFIC vector through a table of absolute handler addresses: every core
- * exception lands in _trap_exception, every interrupt in _pfic_dispatch.
+ * exception lands in _trap_exception, every interrupt in _pfic_dispatch on bare metal.
+ * FreeRTOS handles machine ECALL (5) and interrupts (12 onward) on its own stack.
  *
  * QingKe custom CSRs:
  *   intsyscr = 0x804   (hardware prologue/epilogue and nesting; both off)
@@ -18,12 +19,25 @@
     .align 2
 __vectors:
     j       _start
+#ifdef URT_FREERTOS
+    .rept 4
+    .word   _trap_exception
+    .endr
+    .word   freertos_risc_v_exception_handler
+    .rept 6
+    .word   _trap_exception
+    .endr
+    .rept 104 - 12
+    .word   freertos_risc_v_interrupt_handler
+    .endr
+#else
     .rept 11
     .word   _trap_exception
     .endr
     .rept 104 - 12
     .word   _pfic_dispatch
     .endr
+#endif
     .option pop
 
     .section .rodata.ram_image, "a"
@@ -104,7 +118,11 @@ _start:
     li      a1, 0
     li      s0, 0
     li      ra, 0
+#ifdef URT_FREERTOS
+    j       urt_start_scheduler
+#else
     j       main
+#endif
 
 .Lhalt:
     j       .Lhalt

@@ -82,7 +82,7 @@ extern(C) void sys_init()
     uart0_hw_puts("CH32V307: sys_init\r\n");
 
     mtime_init();
-    irq_global_enable();
+    version (StockFreeRTOS) {} else irq_global_enable();
 
     uart0_hw_puts("CH32V307: ready\r\n");
 }

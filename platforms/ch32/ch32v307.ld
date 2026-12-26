@@ -41,7 +41,9 @@ SECTIONS
     } > SRAM
 
     /* .data and .tdata are the RAM image: the packer deflates them as one stream. */
-    .data : ALIGN(16)
+    /* The uncompressed initializer is only an intermediate in packed builds.
+     * Keep code in FLASH and check the final byte count in pack_ram_image.py. */
+    .data : AT(ALIGN(LOADADDR(.init_array) + SIZEOF(.init_array), 16)) ALIGN(16)
     {
         _data_start = .;
         PROVIDE(__global_pointer$ = . + 0x800);
@@ -51,17 +53,18 @@ SECTIONS
         *(.data .data.*)
         . = ALIGN(8);
         _data_end = .;
-    } > SRAM AT > FLASH
+    } > SRAM
 
-    .tdata : ALIGN(8)
+    .tdata : AT(LOADADDR(.data) + SIZEOF(.data)) ALIGN(8)
     {
         _tdata_start = .;
         *(.tdata .tdata.*)
         _tdata_end = .;
-    } > SRAM AT > FLASH
+    } > SRAM
 
     _data_load = LOADADDR(.data);
-    _tdata_load = LOADADDR(.tdata);
+    /* ram_init inflates the TLS template before the first task starts. */
+    _tdata_load = ADDR(.tdata);
     __ram_load_addr = _data_load;
     __ram_data_start__ = _data_start;
     __ram_data_end__ = _data_end;
@@ -71,7 +74,10 @@ SECTIONS
     _ram_image_load = _data_load;
     _ram_image_start = _data_start;
     _ram_image_end = _tdata_end;
-    _flash_end = _tdata_load + SIZEOF(.tdata);
+    _raw_end = LOADADDR(.tdata) + SIZEOF(.tdata);
+    ASSERT(_raw_end <= _image_limit || DEFINED(__urt_pack_ram), "unpacked image exceeds application flash")
+    ASSERT(_data_load < _image_limit, "application code exceeds flash")
+    _flash_end = MIN(_raw_end, _image_limit);
 
     .tbss (NOLOAD) : ALIGN(4)
     {
@@ -107,6 +113,9 @@ SECTIONS
 
     _stack_top = ORIGIN(SRAM) + LENGTH(SRAM);
     _stack_low = __heap_end;
+    __freertos_irq_stack_top = _stack_top;
+    _tls_base = _tdata_start;
+    ASSERT(!DEFINED(__urt_task_tls_capacity) || (_tbss_end - _tdata_start <= __urt_task_tls_capacity && MAX(ALIGNOF(.tdata), ALIGNOF(.tbss)) <= 16), "FreeRTOS task TLS overflow")
     __StackTop = _stack_top;
     ASSERT(__heap_end > __heap_start, "SRAM exhausted: static data collides with the stack")
 

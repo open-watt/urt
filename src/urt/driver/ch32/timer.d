@@ -38,11 +38,24 @@ ulong mtime_read()
     return (ulong(hi) << 32) | lo;
 }
 
-// The compare fires on equality, so a deadline already passed would wait out a wrap; pend it instead.
-void timer_compare_arm(ulong deadline)
+version (StockFreeRTOS)
 {
-    auto guard = irq_critical();
-    _deadline = deadline;
+    import urt.driver.freertos.compare : KernelCompare;
+    mixin KernelCompare!(mtime_freq_hz, mtime_read, program_compare);
+}
+else
+{
+    void timer_compare_arm(ulong deadline)
+    {
+        auto guard = irq_critical();
+        _deadline = deadline;
+        program_compare(deadline);
+    }
+}
+
+// Equality triggers the compare. Pend it explicitly if programming ran late.
+private void program_compare(ulong deadline)
+{
     mtimecmp_write(stk_base + stk_cmplr, deadline);
     if (deadline != ulong.max && mtime_read() >= deadline)
         irq_line_pend(systick_irq);
@@ -118,7 +131,9 @@ void systick_isr(uint)
     import urt.driver.timer : timer_compare_fired;
 
     volatileStore(reg(stk_sr), 0);
-    if (mtime_read() >= _deadline)
+    version (StockFreeRTOS)
+        kernel_compare_fired();
+    else if (mtime_read() >= _deadline)
         timer_compare_fired();
     else
         timer_compare_arm(_deadline);

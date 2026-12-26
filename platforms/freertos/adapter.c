@@ -41,7 +41,7 @@ BaseType_t urt_task_create(TaskFunction_t entry, const char *name, uint32_t byte
 }
 
 #ifdef __riscv
-// The CLIC dispatcher runs with interrupts masked. Change contexts only
+// The RISC-V dispatcher runs with interrupts masked. Change contexts only
 // after all callbacks have returned, once per trap.
 static BaseType_t switch_pending;
 extern void _irq_dispatch(unsigned);
@@ -60,7 +60,7 @@ void freertos_risc_v_application_interrupt_handler(uint32_t cause)
         vTaskSwitchContext();
     }
 }
-// start.S filters the CLIC cause to machine ECALL before entry.
+// Startup selects machine ECALL via the CLIC cause or PFIC vector 5.
 void freertos_risc_v_application_exception_handler(void)
 {
     vTaskSwitchContext();

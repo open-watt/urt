@@ -31,41 +31,8 @@ enum bool has_timer_compare = true;
 
 version (StockFreeRTOS)
 {
-    import urt.driver.irq : irq_critical;
-    private __gshared ulong nextTick = ulong.max, alarm = ulong.max;
-    private enum period = mtime_freq_hz / 1000;
-    static assert(mtime_freq_hz % 1000 == 0);
-    private extern(C) void urt_kernel_tick();
-
-    extern(C) void vPortSetupTimerInterrupt()
-    {
-        nextTick = mtime_read() + period;
-        timer_compare_arm(alarm);
-    }
-
-    void timer_compare_arm(ulong deadline)
-    {
-        auto guard = irq_critical();
-        alarm = deadline;
-        program_compare(deadline < nextTick ? deadline : nextTick);
-    }
-
-    void kernel_compare_fired()
-    {
-        import urt.driver.timer : timer_compare_fired;
-        const now = mtime_read();
-        while (now >= nextTick)
-        {
-            nextTick += period;
-            urt_kernel_tick();
-        }
-        if (now >= alarm)
-        {
-            alarm = ulong.max;
-            timer_compare_fired();
-        }
-        timer_compare_arm(alarm);
-    }
+    import urt.driver.freertos.compare : KernelCompare;
+    mixin KernelCompare!(mtime_freq_hz, mtime_read, program_compare);
 }
 else alias timer_compare_arm = program_compare;
 

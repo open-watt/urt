@@ -10,11 +10,15 @@
 
 ## Standalone FreeRTOS
 
-Add `OS=freertos` to the normal STM32H7, RP2350, BL618, BL808 M0 or RTL8720 KM4
+Add `OS=freertos` to the normal STM32H7, RP2350, BL618, BL808 M0, CH32V307 or RTL8720 KM4
 make command. For BL808 use `D0=0` to build the M0 image alone. The first
 build uses Python 3 with tarfile data filters to download and verify
 FreeRTOS-Kernel V11.2.0. For offline builds set `FREERTOS_KERNEL` to an
 extracted copy of that version. Bare-metal builds skip the download.
+
+On CH32V307 the PFIC routes machine ECALL through vector 5. SysTick
+serves both the kernel and the uRT compare. The boot routine expands the
+RAM image before the scheduler copies the per-task TLS template.
 
 Compile native tasks against the same FreeRTOSConfig.h and port flags as the
 kernel. The single-core scheduler runs at 1 kHz. The application starts at

@@ -191,6 +191,9 @@ else ifeq ($(PLATFORM),rp2350)
 else ifeq ($(PLATFORM),ch32v307)
     # WCH CH32V307 -- QingKe V4F RV32IMAFC; the low end of flash runs from an SRAM mirror.
     BUILDNAME := ch32v307
+    RTOS_PORT_NAME := RISC-V
+    RTOS_CPU_HZ := 96000000
+    RTOS_DEFINES := -DURT_CH32 -msave-restore
     PROCESSOR := qingke-v4f
     OS = baremetal
     CH32_MEMORY ?= c192_r128
@@ -540,7 +543,7 @@ ifneq ($(filter riscv riscv64,$(ARCH)),)
   ifeq ($(OS),baremetal)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/riscv)
   else ifeq ($(RTOS_PORT_NAME),RISC-V)
-    URT_SOURCES += $(addprefix $(URT_SRCDIR)/urt/driver/riscv/,clint.d csr.d)
+    URT_SOURCES += $(addprefix $(URT_SRCDIR)/urt/driver/riscv/,clint.d csr.d exception.d)
   else ifneq ($(OS),freertos)
     URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/riscv/fibre.d
   endif

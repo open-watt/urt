@@ -26,13 +26,8 @@ nothrow @nogc:
         if (priority == 0)
             return false;
 
-        version (Espressif)
-            immutable bytes_per_stack_unit = 1;
-        else
-            immutable bytes_per_stack_unit = size_t.sizeof;
-        immutable stack_units = (stack_size - 1) / bytes_per_stack_unit + 1;
         TaskHandle_t task;
-        if (xTaskCreate(&run, "urt-worker", cast(uint)stack_units, &this, priority - 1, &task) != pdPASS)
+        if (xTaskCreate(&run, "urt-worker", cast(uint)stack_size, &this, priority - 1, &task) != pdPASS)
             return false;
         _owner = owner;
         _task = task;

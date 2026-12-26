@@ -13,8 +13,7 @@ nothrow @nogc:
 
 
 // Keep a reactor wakeup from resuming a suspended fibre on the same task.
-version (Espressif) private enum fibre_index = 1;
-else private enum fibre_index = tskDEFAULT_INDEX_TO_NOTIFY;
+private enum fibre_index = 1;
 
 struct co_fibre_data
 {

@@ -9,9 +9,9 @@ else version (SingleSRAM) { static import urt.driver.cortex_m.sram; alias topolo
 else version (CH32)      { static import urt.driver.ch32.heap; alias topology = urt.driver.ch32.heap; }
 else version (MT7621)    { static import urt.driver.mt7621.heap; alias topology = urt.driver.mt7621.heap; }
 else version (Qualcomm)  { static import urt.driver.qualcomm.heap; alias topology = urt.driver.qualcomm.heap; }
-else version (BareMetal) static assert(false, "No heap topology for this bare-metal platform");
+else version (StandaloneMCU) static assert(false, "No heap topology for this bare-metal platform");
 
-version (BareMetal):
+version (StandaloneMCU):
 
 import urt.attribute : fast_data;
 import urt.mem.alloc : MemFlags, default_alignment;

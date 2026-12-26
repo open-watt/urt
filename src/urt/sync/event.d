@@ -1,6 +1,7 @@
 module urt.sync.event;
 
 import urt.atomic;
+import urt.attribute : critical;
 import urt.time;
 
 
@@ -247,6 +248,92 @@ nothrow @nogc:
 
 private:
     void* _internal;
+}
+
+
+// A task notification avoids the timer daemon required by event groups in an ISR.
+// Only the task that binds the event may wait or reset. Quiesce senders before destroy.
+version (FreeRTOS)
+{
+    struct SingleWaiterEvent
+    {
+    nothrow @nogc:
+        @disable this(this);
+
+        bool init()
+        {
+            _waiter = xTaskGetCurrentTaskHandle();
+            atomicStore!(MemoryOrder.relaxed)(_signalled, false);
+            return _waiter !is null;
+        }
+
+        void destroy()
+        {
+            _waiter = null;
+            atomicStore!(MemoryOrder.relaxed)(_signalled, false);
+        }
+
+        void set()
+        {
+            if (cas(&_signalled, false, true) && _waiter !is null)
+                xTaskNotifyGive(_waiter);
+        }
+
+        @critical bool set_from_isr()
+        {
+            if (!cas(&_signalled, false, true) || _waiter is null)
+                return false;
+            BaseType_t woken = pdFALSE;
+            vTaskNotifyGiveFromISR(_waiter, &woken);
+            version (StockFreeRTOS)
+            {
+                if (woken != pdFALSE)
+                    urt_yield_from_isr();
+            }
+            return woken != pdFALSE;
+        }
+
+        void reset()
+        {
+            atomicStore!(MemoryOrder.release)(_signalled, false);
+            ulTaskNotifyTake(pdTRUE, 0);
+        }
+
+        bool wait(Duration timeout)
+        {
+            if (atomicLoad!(MemoryOrder.acquire)(_signalled))
+                return true;
+            if (timeout <= Duration.zero)
+                return false;
+            immutable ns = timeout.as!"nsecs";
+            immutable ms = 1 + (ns - 1) / 1_000_000;
+            ulTaskNotifyTake(pdTRUE, ms >= portMAX_DELAY ? portMAX_DELAY - 1 : cast(TickType_t)ms);
+            return atomicLoad!(MemoryOrder.acquire)(_signalled);
+        }
+
+    private:
+        import urt.internal.sys.freertos;
+        TaskHandle_t _waiter;
+        shared bool _signalled;
+    }
+}
+else
+    alias SingleWaiterEvent = Event;
+
+
+version (FreeRTOS) unittest
+{
+    SingleWaiterEvent event;
+    assert(event.init());
+    assert(!event.wait(Duration.zero));
+    event.set();
+    event.set();
+    assert(event.wait(Duration.zero));
+    assert(event.wait(Duration.zero));
+    event.reset();
+    assert(!event.wait(Duration.zero));
+    assert(!event.wait(msecs(1)));
+    event.destroy();
 }
 
 

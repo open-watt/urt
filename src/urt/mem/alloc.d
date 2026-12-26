@@ -506,7 +506,7 @@ version (Espressif)
     public import urt.driver.esp32.alloc;
 else version (Beken)
     public import urt.driver.bk7231.alloc;
-else version (BareMetal)
+else version (StandaloneMCU)
     public import urt.driver.baremetal.heap;
 else version (Windows)
     public import urt.driver.windows.alloc;

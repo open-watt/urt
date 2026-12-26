@@ -662,10 +662,20 @@ DFLAGS := $(DFLAGS) -preview=bitfields -preview=rvaluerefparam -preview=in #-pre
 
 # OS-level versions
 ifeq ($(OS),freertos)
+  ifeq ($(strip $(RTOS_PORT_NAME)$(filter esp%,$(PLATFORM))),)
+    $(error No FreeRTOS port for $(PLATFORM))
+  endif
+endif
+ifneq ($(and $(filter freertos,$(OS)),$(RTOS_PORT_NAME)),)
+    BUILDNAME := $(BUILDNAME)_freertos
+    URT_STOCK_KERNEL := 1
+    DFLAGS := $(DFLAGS) -d-version=StockFreeRTOS -d-version=StandaloneMCU
+endif
+ifeq ($(OS),freertos)
     DFLAGS := $(DFLAGS) -d-version=FreeRTOS
 endif
 ifeq ($(OS),baremetal)
-    DFLAGS := $(DFLAGS) -d-version=BareMetal
+    DFLAGS := $(DFLAGS) -d-version=BareMetal -d-version=StandaloneMCU
 endif
 ifneq ($(filter freertos baremetal,$(OS)),)
     DFLAGS := $(DFLAGS) -d-version=Embedded
@@ -1233,3 +1243,7 @@ DFLAGS := $(DFLAGS) -J=$(BUILD_CONFIG_DIR)
 # Bouffalo vendor C deps: paths, $(VENDOR_OBJS), compile rules and -L/-I.
 # Consumers just link $(VENDOR_OBJS); the per-blob lists stay private.
 include $(URT_ROOT)vendor.mk
+ifdef URT_STOCK_KERNEL
+    BAREMETAL_CFLAGS += -DURT_FREERTOS
+    include $(URT_ROOT)platforms/freertos/kernel.mk
+endif

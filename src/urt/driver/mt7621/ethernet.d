@@ -21,7 +21,7 @@ enum bool has_eth_tx_checksum = false;
 enum uint num_front_ports = 5;
 
 const(char)[] eth_hw_name(uint mac)
-    => mac == 0 ? "ge1" : "ge2";
+    => mac == 0 ? "switch0" : "ge2";
 
 uint eth_hw_ports(uint mac)
     => mac == 0 ? num_front_ports : 1;
@@ -211,6 +211,14 @@ bool eth_hw_get_link(uint mac, uint port, ref EthLinkInfo info)
 
 bool eth_hw_set_link_mode(uint mac, uint port, bool autonegotiate, EthSpeed speed, bool full_duplex)
     => false;
+
+bool eth_hw_set_port_groups(uint mac, scope const(ubyte)[] groups)
+{
+    if (!_ready)
+        return false;
+    _groups[] = groups[];
+    return switch_apply();
+}
 
 void eth_hw_set_ready_callback(EthReadyCallback cb)
 {
@@ -431,13 +439,57 @@ enum uint mt7530_top_sig_ctrl = 0x7808;
 enum uint top_sig_ctrl_normal = (1 << 17) | (1 << 16);
 enum uint switch_ports = (1 << num_front_ports) - 1;
 enum uint mfc_flood_cpu    = (1 << cpu_port) << 24 | (1 << cpu_port) << 16 | (1 << cpu_port) << 8;
+enum uint mfc_flood_front  = switch_ports << 24 | switch_ports << 16 | switch_ports << 8;
+enum uint mfc_cpu_mask     = (1 << 7) | (7 << 4);
+enum uint mfc_cpu_trap     = (1 << 7) | (cpu_port << 4);
+// BPC: BPDU (:00) in the low half, PAE in the high. RGAC1: :01 low, :02 high. RGAC2: :03 low, :0E high.
+enum uint mt7530_bpc       = 0x24;
+enum uint mt7530_rgac1     = 0x28;
+enum uint mt7530_rgac2     = 0x2C;
+enum uint trap_cpu_only    = 6;
+enum uint trap_bpdu_mask   = (7 << 6) | 7;
+enum uint trap_low_mask    = (1 << 9) | trap_bpdu_mask;
+enum uint trap_low         = (1 << 9) | trap_cpu_only;
+enum uint trap_high_mask   = (1 << 25) | (7 << 22) | (7 << 16);
+enum uint trap_high        = (1 << 25) | (trap_cpu_only << 16);
+// The reserved addresses with no trap (:04 to :0D and :0F) are static entries for the CPU port alone.
+enum uint reserved_untrapped = 0xBFF0;
+enum uint mt7530_ata1      = 0x74;
+enum uint mt7530_ata2      = 0x78;
+enum uint mt7530_atwd      = 0x7C;
+enum uint ata2_ivl         = 1 << 15;
+enum uint atwd_static      = (0xFF << 24) | (3 << 2);
+enum uint mt7530_atc       = 0x80;
+enum uint atc_busy         = 1 << 15;
+enum uint atc_write        = 1;
+enum uint atc_flush        = 2;
+enum uint atc_flush_learned = (4 << 8) | atc_flush;
+enum uint mt7530_vtcr      = 0x90;
+enum uint vtcr_busy        = 1u << 31;
+enum uint vtcr_invalid     = 1 << 16;
+enum uint vtcr_write_vid0  = 1 << 12;
+enum uint mt7530_vawd1     = 0x94;
+enum uint bridge_fid       = 1;
+enum uint vawd1_ivl        = 1 << 30;
+enum uint vawd1_eg_consistent = 1 << 29;
+enum uint vawd1_all_ports  = 0xFF << 16;
+enum uint vawd1_valid      = 1;
+enum uint ssp_forwarding   = 3 << (bridge_fid * 2);
 enum uint pcr_matrix_mask  = 0xFF << 16;
+enum uint pcr_vlan_mask    = 3;
 enum uint pcr_fallback     = 1;
 enum uint psc_sa_dis       = 1 << 4;
+// RouterBOOT enables the MAC of the port it boots through and leaves the others off.
+enum uint pmcr_front       = (1 << 18) | (1 << 16) | (1 << 14) | (1 << 13) | (1 << 9) | (1 << 8) | (1 << 5) | (1 << 4);
 enum uint pvc_spec_tag     = 1 << 5;
 enum uint pvc_eg_tag_mask  = 7 << 8;
 enum uint pvc_eg_consistent = 1 << 8;
+enum uint pvc_attr_mask    = 3 << 6;
+enum uint pvc_transparent  = 3 << 6;
+enum uint pvc_accept_mask  = 3;
 enum uint ppbv_vid_mask    = 0xFFF;
+enum uint switch_polls     = 1000;
+enum ubyte applied_unknown = 0xFF;
 enum uint pmsr_link        = 1 << 0;
 enum uint pmsr_duplex      = 1 << 1;
 enum uint pmsr_speed_100   = 1 << 2;
@@ -497,6 +549,8 @@ __gshared uint _link_up;
 __gshared uint _rx_drops;   // TODO: frames the tag attributes to no port land here and are reported nowhere.
 __gshared ulong _ge2_polled;
 __gshared uint _link_samples;
+__gshared ubyte[num_front_ports] _groups;
+__gshared ubyte[num_front_ports] _applied;
 __gshared bool _switch_irq_pending;
 __gshared Port[num_front_ports + 1] _ports;
 __gshared ubyte _ge2_phy;
@@ -514,6 +568,9 @@ uint tx_desc_phys(uint i)
 uint pcr_matrix(uint ports)
     => ports << 16;
 
+uint mt7530_ssp(uint p)
+    => 0x2000 + p * 0x100;
+
 uint mt7530_pcr(uint p)
     => 0x2004 + p * 0x100;
 
@@ -525,6 +582,9 @@ uint mt7530_pvc(uint p)
 
 uint mt7530_ppbv1(uint p)
     => 0x2014 + p * 0x100;
+
+uint mt7530_pmcr(uint p)
+    => 0x3000 + p * 0x100;
 
 uint mt7530_pmsr(uint p)
     => 0x3008 + p * 0x100;
@@ -578,19 +638,63 @@ bool tx_submit(uint len, uint fport)
 
 bool port_enable(uint slot, bool enable)
 {
-    if (slot == ge2_slot ? !(enable ? phy_open() : phy_close()) : !switch_port_enable(slot, enable))
-        return false;
     immutable bit = 1u << slot;
+    immutable was = _enabled;
     _enabled = enable ? _enabled | bit : _enabled & ~bit;
+    if (slot == ge2_slot ? !(enable ? phy_open() : phy_close()) : !switch_apply())
+    {
+        _enabled = was;
+        if (slot != ge2_slot)
+            switch_apply();
+        return false;
+    }
     if (!enable && (_link_up & bit))
         set_link(slot, false, true);
     return true;
 }
 
-bool switch_port_enable(uint port, bool enable)
+bool switch_apply()
 {
-    uint pcr;
-    return sw_read(mt7530_pcr(port), pcr) && sw_write(mt7530_pcr(port), (pcr & ~pcr_matrix_mask) | (enable ? pcr_matrix(1 << cpu_port) : 0));
+    ubyte[num_front_ports] next;
+    foreach (p; 0 .. num_front_ports)
+    {
+        if (!(_enabled & (1u << p)))
+            continue;
+        next[p] = 1 << cpu_port;
+        foreach (q; 0 .. num_front_ports)
+        {
+            if (_groups[p] && q != p && _groups[q] == _groups[p] && (_enabled & (1u << q)))
+                next[p] |= 1u << q;
+        }
+    }
+    // No port joins a new peer until every port has dropped the peers it is leaving.
+    bool flush;
+    foreach (p; 0 .. num_front_ports)
+    {
+        if (next[p] == _applied[p])
+            continue;
+        flush |= ((next[p] | _applied[p]) & switch_ports) != 0;
+        immutable narrow = next[p] & (_applied[p] == applied_unknown ? 1 << cpu_port : _applied[p]);
+        _applied[p] = applied_unknown;
+        if (!sw_modify(mt7530_psc(p), 0, psc_sa_dis) || !sw_modify(mt7530_pcr(p), pcr_matrix_mask, pcr_matrix(narrow)))
+            return false;
+    }
+    if (flush && !sw_command(mt7530_atc, atc_busy | atc_flush_learned, atc_busy))
+        return false;
+    bool ok = true;
+    foreach (p; 0 .. num_front_ports)
+    {
+        immutable state = next[p];
+        if (state == _applied[p])
+            continue;
+        immutable grouped = (state & switch_ports) != 0;
+        if (sw_modify(mt7530_psc(p), psc_sa_dis, grouped ? 0 : psc_sa_dis) &&
+            sw_modify(mt7530_pcr(p), pcr_matrix_mask | pcr_vlan_mask, pcr_matrix(state) | (grouped ? pcr_fallback : 0)))
+            _applied[p] = state;
+        else
+            ok = false;
+    }
+    return ok;
 }
 
 // GE2's MAC is forced to what its PHY negotiated; the switch ports' link lives in the MT7530.
@@ -643,13 +747,33 @@ bool phy_link(out bool full_duplex)
 bool switch_init()
 {
     if (!sw_write(mt7530_pvc(cpu_port), pvc_spec_tag | pvc_eg_consistent) ||
-        !sw_modify(mt7530_mfc, 0, mfc_flood_cpu) ||
-        !sw_write(mt7530_pcr(cpu_port), pcr_matrix(switch_ports) | pcr_fallback))
+        !sw_modify(mt7530_mfc, mfc_cpu_mask, mfc_flood_cpu | mfc_flood_front | mfc_cpu_trap) ||
+        !sw_modify(mt7530_bpc, trap_high_mask | trap_bpdu_mask, trap_high | trap_cpu_only) ||
+        !sw_modify(mt7530_rgac1, trap_high_mask | trap_low_mask, trap_high | trap_low) ||
+        !sw_modify(mt7530_rgac2, trap_high_mask | trap_low_mask, trap_high | trap_low) ||
+        !sw_write(mt7530_pcr(cpu_port), pcr_matrix(switch_ports) | pcr_fallback) ||
+        !sw_modify(mt7530_psc(cpu_port), 0, psc_sa_dis) ||
+        !sw_modify(mt7530_ppbv1(cpu_port), ppbv_vid_mask, 0) ||
+        !sw_modify(mt7530_ssp(cpu_port), 0, ssp_forwarding))
         return false;
     foreach (p; 0 .. num_front_ports)
     {
-        if (!sw_modify(mt7530_pcr(p), pcr_matrix_mask, 0) || !sw_modify(mt7530_psc(p), 0, psc_sa_dis) ||
-            !sw_modify(mt7530_ppbv1(p), ppbv_vid_mask, 0) || !sw_modify(mt7530_pvc(p), pvc_eg_tag_mask, pvc_eg_consistent))
+        if (!sw_modify(mt7530_pcr(p), pcr_matrix_mask | pcr_vlan_mask, 0) || !sw_modify(mt7530_psc(p), 0, psc_sa_dis) ||
+            !sw_modify(mt7530_ppbv1(p), ppbv_vid_mask, 0) || !sw_modify(mt7530_ssp(p), 0, ssp_forwarding) ||
+            !sw_modify(mt7530_pvc(p), pvc_eg_tag_mask | pvc_attr_mask | pvc_accept_mask, pvc_eg_consistent | pvc_transparent) ||
+            !sw_write(mt7530_pmcr(p), pmcr_front))
+            return false;
+    }
+    if (!sw_write(mt7530_vawd1, vawd1_ivl | vawd1_eg_consistent | vawd1_all_ports | (bridge_fid << 1) | vawd1_valid) ||
+        !sw_command(mt7530_vtcr, vtcr_busy | vtcr_write_vid0, vtcr_busy, vtcr_invalid) ||
+        !sw_command(mt7530_atc, atc_busy | atc_flush, atc_busy))
+        return false;
+    foreach (last; 0 .. 16)
+    {
+        if (!(reserved_untrapped & (1u << last)))
+            continue;
+        if (!sw_write(mt7530_ata1, 0x0180_C200) || !sw_write(mt7530_ata2, (last << 16) | ata2_ivl | (bridge_fid << 12)) ||
+            !sw_write(mt7530_atwd, atwd_static | (1 << (cpu_port + 4))) || !sw_command(mt7530_atc, atc_busy | atc_write, atc_busy))
             return false;
     }
     return sw_write(mt7530_sys_int_en, 0) &&
@@ -754,6 +878,21 @@ bool sw_modify(uint reg, uint clear, uint set)
 {
     uint value;
     return sw_read(reg, value) && sw_write(reg, (value & ~clear) | set);
+}
+
+bool sw_command(uint reg, uint command, uint busy, uint refused = 0)
+{
+    if (!sw_write(reg, command))
+        return false;
+    foreach (k; 0 .. switch_polls)
+    {
+        uint value;
+        if (!sw_read(reg, value))
+            return false;
+        if (!(value & busy))
+            return !(value & refused);
+    }
+    return false;
 }
 
 // Waits for the frame engine to release up to `desc` and hands it back; one frame is in flight at a time.

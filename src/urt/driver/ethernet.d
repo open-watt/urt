@@ -133,13 +133,18 @@ void eth_set_ready_callback(EthReadyCallback cb)
         eth_hw_set_ready_callback(cb);
 }
 
-// The vendor's name for the MAC (e.g. "ge1"); null where the platform does not name its MACs.
+// The device name of the MAC, "eth0" where the platform does not name its own.
 const(char)[] eth_name(ubyte mac)
 {
-    static if (__traits(compiles, eth_hw_name(mac)))
-        return mac < num_ethernet ? eth_hw_name(mac) : null;
-    else
+    if (mac >= num_ethernet)
         return null;
+    static if (__traits(compiles, eth_hw_name(mac)))
+        return eth_hw_name(mac);
+    else
+    {
+        static assert(num_ethernet <= 1);
+        return "eth0";
+    }
 }
 
 uint eth_ports(ubyte mac)
@@ -266,6 +271,25 @@ Result eth_set_link_mode(ref EthPort p, bool autonegotiate, EthSpeed speed, bool
         if (speed == EthSpeed.s1000m && !has_eth_gigabit)
             return InternalResult.unsupported;
         return eth_hw_set_link_mode(p.mac, p.port, autonegotiate, speed, full_duplex) ? Result.success : InternalResult.failed;
+    }
+}
+
+// The complete forwarding state of a MAC's front ports, one group per port. Group 0 is standalone, to and
+// from the CPU only; ports sharing a group also forward to each other, with learning, and still flood to the CPU.
+Result eth_set_port_groups(ubyte mac, scope const(ubyte)[] groups)
+{
+    static if (num_ethernet == 0)
+        assert(false, "no ethernet MAC on this platform");
+    else
+    {
+        if (mac >= num_ethernet || groups.length != eth_hw_ports(mac))
+            return InternalResult.invalid_parameter;
+        if (groups.length < 2)
+            return InternalResult.unsupported;
+        static if (__traits(compiles, eth_hw_set_port_groups(mac, groups)))
+            return eth_hw_set_port_groups(mac, groups) ? Result.success : InternalResult.failed;
+        else
+            return InternalResult.unsupported;
     }
 }
 

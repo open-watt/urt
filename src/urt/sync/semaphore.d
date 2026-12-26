@@ -116,7 +116,10 @@ nothrow @nogc:
             WaitForSingleObject(_internal, INFINITE);
         }
         else version (linux)
-            sem_wait(cast(sem_t*)_internal);
+        {
+            while (sem_wait(cast(sem_t*)_internal) != 0 && errno == EINTR)
+            {}
+        }
         else version (FreeRTOS)
         {
             import urt.internal.sys.freertos;
@@ -160,7 +163,11 @@ nothrow @nogc:
                 ts.tv_sec  += 1;
                 ts.tv_nsec -= 1_000_000_000;
             }
-            return sem_timedwait(cast(sem_t*)_internal, &ts) == 0;
+            // Reuse the original absolute deadline across signal handlers.
+            while (sem_timedwait(cast(sem_t*)_internal, &ts) != 0)
+                if (errno != EINTR)
+                    return false;
+            return true;
         }
         else version (FreeRTOS)
         {
@@ -265,5 +272,6 @@ version (linux)
     int sem_trywait(sem_t*);
     int sem_timedwait(sem_t*, const(timespec)*);
 
+    import urt.internal.stdc.errno : EINTR, errno;
     import urt.internal.sys.posix : timespec, time_t, clock_gettime, CLOCK_REALTIME;
 }

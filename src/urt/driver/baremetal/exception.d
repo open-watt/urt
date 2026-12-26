@@ -9,7 +9,7 @@
 /// (`-frame-pointer=all` on LDC). Without it the fp chain is garbage.
 module urt.driver.baremetal.exception;
 
-version (BareMetal):
+version (StandaloneMCU):
 
 import urt.attribute : noinline;
 import urt.internal.exception : Resolved;

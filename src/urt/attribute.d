@@ -68,6 +68,7 @@ version (Espressif)     alias critical = Attrs!(section(".iram1"), no_tables);
 else version (Bouffalo) alias critical = Attrs!(section(".ramfunc"), no_tables);
 else version (STM32)    alias critical = Attrs!(section(".ramfunc"), no_tables);
 else version (BK7231)   alias critical = Attrs!(section(".ramfunc"), no_tables);
+else version (BK7258)   alias critical = Attrs!(section(".ramfunc"), no_tables);
 else version (RP2350)   alias critical = Attrs!(section(".ramfunc"), no_tables);
 else                    enum critical;
 

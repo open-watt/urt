@@ -42,6 +42,13 @@ the CRC that the flash controller checks behind every 32 bytes. On the
 BK7258 the factory write-protects the lower 4 MB, so the loader has to lift that
 and should put it back.
 
+For a filesystem, define __filesystem_start and __filesystem_end at link time
+as physical flash offsets, aligned to 4 KiB. The end is exclusive and must fit
+the detected flash. Without a valid range URT exposes no filesystem. On the
+WB5E the range must start at or above 0x400000. The BW05S has no factory
+write protection, so URT enforces a lower bound of 0x1dc000. Reserve the
+board's factory settings separately. URT leaves write protection unchanged.
+
 Console and UARTs
 -----------------
 

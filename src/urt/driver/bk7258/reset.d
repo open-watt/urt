@@ -1,7 +1,9 @@
 module urt.driver.bk7258.reset;
 
 import core.volatile : volatileStore;
-import urt.driver.bk7258 : pmu_base, reg_read, reg_write;
+import urt.attribute : critical;
+import urt.driver.bk7258 : pmu_base, reg_read, reg_write, SysReg, sys_read, sys_write;
+import urt.driver.bk7258.flash : reads_restore;
 import urt.driver.reset : ResetCause;
 
 nothrow @nogc:
@@ -11,6 +13,7 @@ noreturn chip_reset()
 {
     asm nothrow @nogc { "cpsid i" ::: "memory"; }
     set_reason(reason_software);
+    reads_restore();
     asm nothrow @nogc { "dsb sy" ::: "memory"; }
     volatileStore(cast(uint*)0xe000_ed0c, 0x05fa_0004u);    // AIRCR SYSRESETREQ
     asm nothrow @nogc { "dsb sy" ::: "memory"; }
@@ -34,6 +37,43 @@ void persist_writeback(const(void)* data, size_t length)
 
 package(urt.driver.bk7258):
 
+// A core reset keeps the flash controller live. Use the watchdog's TOP and AON reset domains
+// without fetching the ordinary NMI reporter or issuing another flash command.
+@critical noreturn flash_timeout_reset()
+{
+    enum uint vtor = 0xe000_ed08, dccmvac = 0xe000_ef68;
+    asm nothrow @nogc { "cpsid i" ::: "memory"; }
+    immutable nmi = reg_read(vtor) + 2 * 4;
+    reg_write(nmi, cast(uint)&await_reset);
+    reg_write(dccmvac, nmi & ~31u);
+    asm nothrow @nogc { "dsb sy; isb" ::: "memory"; }
+    watchdog_enable();
+    watchdog_write(64);
+    await_reset();
+}
+
+@critical void watchdog_enable()
+{
+    enum uint global_control = 0x4480_0008;
+    // The domains the reset reaches, as the vendor selects them.
+    enum uint reset_select = pmu_base + 0x02 * 4;
+    version (BK7239N)
+        reg_write(reset_select, (reg_read(reset_select) & ~0x07) | 0x06);
+    else
+        reg_write(reset_select, (reg_read(reset_select) & ~0x3f) | 0x26);
+
+    sys_write(SysReg.clock_div3, sys_read(SysReg.clock_div3) | 0x3 << 2);
+    sys_write(SysReg.clock_enable, sys_read(SysReg.clock_enable) | 1u << 31);
+    reg_write(global_control, reg_read(global_control) | 0x1);
+}
+
+@critical void watchdog_write(uint ticks)
+{
+    enum uint control = 0x4480_0010;
+    reg_write(control, 0x5a_0000 | ticks);
+    reg_write(control, 0xa5_0000 | ticks);
+}
+
 // PMU register 0 survives a core reset alone. Its latched copy also survives the watchdogs and the reset pin, which
 // leave nothing to tell them apart.
 void latch_reset_cause()
@@ -50,6 +90,12 @@ void latch_reset_cause()
 }
 
 private:
+
+@critical extern(C) noreturn await_reset()
+{
+    for (;;)
+    {}
+}
 
 enum uint pmu_control = pmu_base, pmu_latch = pmu_base + 0x25 * 4, pmu_latched = pmu_base + 0x7b * 4;
 enum uint reason_mask = 0x7f << 24, reason_software = 0x01 << 24, reason_running = 0x52 << 24;

@@ -79,6 +79,14 @@ void console_contract()
     errors = 2;
     deliver();
     assert(uart_check_errors(u) == UartError.overrun && uart_counters(u).overrun == 1);
+    errors = 2;
+    assert(uart_tx_done(u) && uart_tx_done(u));
+    deliver();
+    assert(uart_check_errors(u) == UartError.overrun && uart_counters(u).overrun == 2);
+    errors = 2;
+    uart0_puts("x");
+    deliver();
+    assert(uart_check_errors(u) == UartError.overrun && uart_counters(u).overrun == 3);
     receive(1);
     uart_close(u);
     assert(uart_open(u, 0, cfg, &on_rx));

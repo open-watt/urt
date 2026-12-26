@@ -81,7 +81,7 @@ void uart0_hw_puts(const(char)[] s)
     while (i < s.length && spins < puts_stall_spins)
     {
         auto guard = irq_critical();
-        if (!(read_reg(lsr) & tx_ready))
+        if (!(line_status() & tx_ready))
         {
             ++spins;
             continue;
@@ -135,12 +135,21 @@ void write_reg(uint offset, uint value)
     volatileStore(cast(uint*)(base + offset), value);
 }
 
+// Reading LSR clears overrun even when the transmitter only needs its ready bit.
+uint line_status()
+{
+    immutable status = read_reg(lsr);
+    if (status & 2)
+        _ports.error(0, UartError.overrun);
+    return status;
+}
+
 bool tx_idle(uint id)
-    => (read_reg(lsr) & tx_empty) != 0;
+    => (line_status() & tx_empty) != 0;
 
 void tx_fill(uint id)
 {
-    if (read_reg(lsr) & tx_ready)
+    if (line_status() & tx_ready)
     {
         auto bytes = _ports.tx_bytes(id);
         if (bytes.length)
@@ -163,21 +172,15 @@ void uart_isr(uint irq)
     bool notify;
     if (remaining || cause == line_cause)
     {
-        uint status = read_reg(lsr);
-        if (status & 2)
-        {
-            _ports.error(0, UartError.overrun);
-            notify = true;
-        }
+        uint status = line_status();
+        notify = (status & 2) != 0;
         // LOGUART reports framing, parity and break on the byte just popped.
         // A line interrupt alone must leave the last byte for the idle timeout.
         while (remaining && (status & rx_ready))
         {
             --remaining;
             immutable data = read_reg(data_reg);
-            status = read_reg(lsr);
-            if (status & 2)
-                _ports.error(0, UartError.overrun);
+            status = line_status();
             if (status & 4)
                 _ports.error(0, UartError.parity);
             if (status & 8)

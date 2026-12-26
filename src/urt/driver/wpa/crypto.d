@@ -46,11 +46,11 @@ Result sha1_prf(const(ubyte)[] key, const(char)[] label, const(ubyte)[] data, ub
 
 // Build B = min(AP, STA MAC) || max(AP, STA MAC) || min(ANonce, SNonce) ||
 // max(ANonce, SNonce), then PRF(PMK, "Pairwise key expansion", B).
-Result wpa2_pmk_to_ptk(const(ubyte)[wpa_pmk_len] pmk,
+Result wpa2_pmk_to_ptk(ref const(ubyte)[wpa_pmk_len] pmk,
                        const(ubyte)[6] ap_mac,
                        const(ubyte)[6] sta_mac,
-                       const(ubyte)[wpa_nonce_len] anonce,
-                       const(ubyte)[wpa_nonce_len] snonce,
+                       ref const(ubyte)[wpa_nonce_len] anonce,
+                       ref const(ubyte)[wpa_nonce_len] snonce,
                        ubyte[] ptk)
 {
     if (ptk.length == 0)

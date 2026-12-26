@@ -6,6 +6,8 @@ version (MT7621)
     version = GpioLinks;
 else version (BL808_M0)
     version = GpioLinks;
+else version (BK7258)
+    version = GpioLinks;
 
 version (GpioLinks):
 

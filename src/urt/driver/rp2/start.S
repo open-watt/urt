@@ -79,6 +79,9 @@ __vector_table:
     .type   Reset_Handler, %function
     .thumb_func
 Reset_Handler:
+#ifdef URT_FREERTOS
+    cpsid   i
+#endif
     ldr     r0, =_got_start
     ldr     r1, =_got_load
     ldr     r2, =_got_end
@@ -154,6 +157,15 @@ Reset_Handler:
     isb
 
 #endif
+
+#ifdef URT_FREERTOS
+    /* The kernel takes its exception stack from VTOR on the first SVC. */
+    ldr     r0, =0xE000ED08
+    ldr     r1, =__vector_table
+    str     r1, [r0]
+    dsb
+    isb
+#endif
     bl      sys_init
 
     ldr     r4, =__init_array_start
@@ -170,7 +182,11 @@ Reset_Handler:
     movs    r0, #0
     movs    r1, #0
     mov     r7, r0
+#ifdef URT_FREERTOS
+    bl      urt_start_scheduler
+#else
     bl      main
+#endif
 
 .Lhalt:
     wfi
@@ -276,6 +292,11 @@ Default_Handler:
     .type   __aeabi_read_tp, %function
     .thumb_func
 __aeabi_read_tp:
+#ifdef URT_FREERTOS
+    ldr     r0, =urt_thread_pointer
+    ldr     r0, [r0]
+#else
     ldr     r0, =_tls_base
+#endif
     bx      lr
     .size   __aeabi_read_tp, . - __aeabi_read_tp

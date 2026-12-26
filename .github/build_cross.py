@@ -45,6 +45,10 @@ def build(platform, log):
         elif platform == "rp2350":
             run("python3", "tools/tests/rp2350_tls.py")
 
+        if platform in ("rp2350", "stm32h7"):
+            run("make", "PLATFORM=" + platform, "OS=freertos", "CONFIG=unittest")
+            run("arm-none-eabi-size", f"bin/{platform}_freertos_unittest/urt_test")
+
     if platform == "ipq6010":
         return None
     if platform in ("esp32", "esp32-s3"):

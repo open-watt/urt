@@ -193,6 +193,8 @@ else ifeq ($(PLATFORM),rp2040)
 else ifeq ($(PLATFORM),rp2350)
     # Raspberry Pi RP2350 -- dual Cortex-M33, 150MHz, 520KB SRAM, XIP QSPI flash
     BUILDNAME := rp2350
+    RTOS_PORT_NAME := ARM_CM33_NTZ/non_secure
+    RTOS_CPU_HZ := 150000000
     PROCESSOR := cortex-m33
     STRICT_ALIGN := 0
     OS = baremetal
@@ -204,6 +206,8 @@ else ifeq ($(PLATFORM),ch32v307)
     CH32_MEMORY ?= c192_r128
 else ifeq ($(PLATFORM),stm32h7)
     BUILDNAME := stm32h7
+    RTOS_PORT_NAME := ARM_CM7/r0p1
+    RTOS_CPU_HZ := 400000000
     PROCESSOR := cortex-m7
     STRICT_ALIGN := 0
     OS = baremetal

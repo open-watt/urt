@@ -181,6 +181,11 @@ extern(C) void sys_init()
     put_decimal(flash_size_kb());
     uart0_hw_puts(" KB flash\r\n");
 
+    version (StockFreeRTOS)
+    {
+        import urt.driver.irq : init_kernel_priorities, irq_max;
+        init_kernel_priorities(irq_max);
+    }
     mtime_init();
 }
 

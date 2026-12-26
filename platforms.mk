@@ -145,6 +145,8 @@ else ifeq ($(PLATFORM),esp32-p4x)
 else ifeq ($(PLATFORM),bl808)
     # BL808 M0, the T-Head E907 RV32IMAFC that owns the chip; D0 is an optional expansion core
     BUILDNAME := bl808
+    RTOS_PORT_NAME := RISC-V
+    RTOS_CPU_HZ := 320000000
     PROCESSOR := e907
     OS = baremetal
 else ifeq ($(PLATFORM),bl808_d0)
@@ -155,6 +157,8 @@ else ifeq ($(PLATFORM),bl808_d0)
 else ifeq ($(PLATFORM),bl618)
     # Sipeed M0P -- Bouffalo BL618, single-core T-Head E907 RV32IMAFC, 320MHz
     BUILDNAME := bl618
+    RTOS_PORT_NAME := RISC-V
+    RTOS_CPU_HZ := 320000000
     PROCESSOR := e907
     OS = baremetal
 else ifneq ($(filter bk7231n bk7231t,$(PLATFORM)),)
@@ -169,17 +173,24 @@ else ifneq ($(filter bk7231n bk7231t,$(PLATFORM)),)
     RAM_IMAGE ?= raw
 else ifeq ($(PLATFORM),rtl8720)
     BUILDNAME := rtl8720
+    RTOS_PORT_NAME := ARM_CM33_NTZ/non_secure
+    RTOS_DEFINES := -DURT_KM4
+    RTOS_CPU_HZ := 0
     PROCESSOR := cortex-m33
     STRICT_ALIGN := 0
     OS = baremetal
 else ifeq ($(PLATFORM),rp2350)
     # Raspberry Pi RP2350 -- dual Cortex-M33, 150MHz, 520KB SRAM, XIP QSPI flash
     BUILDNAME := rp2350
+    RTOS_PORT_NAME := ARM_CM33_NTZ/non_secure
+    RTOS_CPU_HZ := 150000000
     PROCESSOR := cortex-m33
     STRICT_ALIGN := 0
     OS = baremetal
 else ifeq ($(PLATFORM),stm32h7)
     BUILDNAME := stm32h7
+    RTOS_PORT_NAME := ARM_CM7/r0p1
+    RTOS_CPU_HZ := 400000000
     PROCESSOR := cortex-m7
     STRICT_ALIGN := 0
     OS = baremetal
@@ -515,6 +526,8 @@ endif
 ifneq ($(filter riscv riscv64,$(ARCH)),)
   ifeq ($(OS),baremetal)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/riscv)
+  else ifeq ($(RTOS_PORT_NAME),RISC-V)
+    URT_SOURCES += $(addprefix $(URT_SRCDIR)/urt/driver/riscv/,clint.d csr.d)
   else ifneq ($(OS),freertos)
     URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/riscv/fibre.d
   endif
@@ -582,10 +595,20 @@ DFLAGS := $(DFLAGS) -preview=bitfields -preview=rvaluerefparam -preview=in #-pre
 
 # OS-level versions
 ifeq ($(OS),freertos)
+  ifeq ($(strip $(RTOS_PORT_NAME)$(filter esp%,$(PLATFORM))),)
+    $(error No FreeRTOS port for $(PLATFORM))
+  endif
+endif
+ifneq ($(and $(filter freertos,$(OS)),$(RTOS_PORT_NAME)),)
+    BUILDNAME := $(BUILDNAME)_freertos
+    URT_STOCK_KERNEL := 1
+    DFLAGS := $(DFLAGS) -d-version=StockFreeRTOS -d-version=StandaloneMCU
+endif
+ifeq ($(OS),freertos)
     DFLAGS := $(DFLAGS) -d-version=FreeRTOS
 endif
 ifeq ($(OS),baremetal)
-    DFLAGS := $(DFLAGS) -d-version=BareMetal
+    DFLAGS := $(DFLAGS) -d-version=BareMetal -d-version=StandaloneMCU
 endif
 ifneq ($(filter freertos baremetal,$(OS)),)
     DFLAGS := $(DFLAGS) -d-version=Embedded
@@ -1102,3 +1125,7 @@ DFLAGS := $(DFLAGS) -J=$(BUILD_CONFIG_DIR)
 # Bouffalo vendor C deps: paths, $(VENDOR_OBJS), compile rules and -L/-I.
 # Consumers just link $(VENDOR_OBJS); the per-blob lists stay private.
 include $(URT_ROOT)vendor.mk
+ifdef URT_STOCK_KERNEL
+    BAREMETAL_CFLAGS += -DURT_FREERTOS
+    include $(URT_ROOT)platforms/freertos/kernel.mk
+endif

@@ -199,7 +199,11 @@ _start:
     li      a1, 0
     li      s0, 0
     li      ra, 0
+#ifdef URT_FREERTOS
+    j       urt_start_scheduler
+#else
     j       main
+#endif
 
     .size _start, . - _start
 
@@ -219,6 +223,22 @@ _start:
     .global _trap_exception
     .type   _trap_exception, @function
 _trap_exception:
+#ifdef URT_FREERTOS
+    /* CLIC encodes previous level and privilege above the exception ID.
+       Only machine ECALL is a scheduler request. Preserve other faults. */
+    addi    sp, sp, -16
+    sw      t0, 0(sp)
+    csrr    t0, mcause
+    andi    t0, t0, 0x3ff
+    addi    t0, t0, -11
+    bnez    t0, .Lnot_ecall
+    lw      t0, 0(sp)
+    addi    sp, sp, 16
+    j       freertos_risc_v_exception_handler
+.Lnot_ecall:
+    lw      t0, 0(sp)
+    addi    sp, sp, 16
+#endif
     la      t0, .Lcrash_spin2
     csrw    mtvec, t0
 

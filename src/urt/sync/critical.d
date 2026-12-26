@@ -6,6 +6,7 @@ nothrow @nogc:
 
 version (Windows) version = OwnerTracked;
 version (Posix)   version = OwnerTracked;
+version (Espressif) version = PortMux;
 
 
 // Scope-based "nothing else touches the protected state right now" guard.
@@ -57,7 +58,7 @@ nothrow @nogc:
             }
             g._critical = &this;
         }
-        else version (FreeRTOS)
+        else version (PortMux)
         {
             import urt.internal.sys.freertos : vPortEnterCritical;
             vPortEnterCritical(&_mux);
@@ -99,7 +100,7 @@ private:
         shared size_t _owner;   // current thread id, or 0 when unowned
         int _count;             // recursion depth (touched only by owner)
     }
-    else version (FreeRTOS)
+    else version (PortMux)
     {
         import urt.internal.sys.freertos : portMUX_TYPE;
         portMUX_TYPE _mux;
@@ -128,7 +129,7 @@ private:
                     ReleaseSRWLockExclusive(&_srw);
             }
         }
-        else version (FreeRTOS)
+        else version (PortMux)
         {
             import urt.internal.sys.freertos : vPortExitCritical;
             vPortExitCritical(&_mux);
@@ -157,7 +158,7 @@ nothrow @nogc:
     ~this()
     {
         version (OwnerTracked)  _critical._leave();
-        else version (FreeRTOS) _critical._leave();
+        else version (PortMux) _critical._leave();
         else
         {
             import urt.driver.irq : irq_global_set, has_smp;
@@ -169,7 +170,7 @@ nothrow @nogc:
 
 private:
     version (OwnerTracked)  Critical* _critical;
-    else version (FreeRTOS) Critical* _critical;
+    else version (PortMux) Critical* _critical;
     else
     {
         import urt.driver.irq : has_smp;

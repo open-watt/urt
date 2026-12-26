@@ -8,6 +8,42 @@
 *   **Lightweight:** The library is small and has minimal dependencies, reducing the overall footprint of your application.
 *   **Real-time Capable:** `urt` is designed with real-time systems in mind, providing predictable performance and low latency.
 
+## Standalone FreeRTOS
+
+Add `OS=freertos` to the normal STM32H7, RP2350, BL618, BL808 M0 or RTL8720 KM4
+make command. For BL808 use `D0=0` to build the M0 image alone. The first
+build uses Python 3 with tarfile data filters to download and verify
+FreeRTOS-Kernel V11.2.0. For offline builds set `FREERTOS_KERNEL` to an
+extracted copy of that version. Bare-metal builds skip the download.
+
+Compile native tasks against the same FreeRTOSConfig.h and port flags as the
+kernel. The single-core scheduler runs at 1 kHz. The application starts at
+priority 3 with a 16 KiB stack. Native xTaskCreate counts stack words and
+the uRT interface counts bytes. Each task also reserves 4352 bytes plus
+alignment space for thread-local data in its task control block. Kernel
+allocations share the uRT heap.
+
+Use the FromISR calls only at interrupt priorities permitted by the port.
+The reactor uses notification index 0 on its owner task and fibres use
+index 1. Reserve index 1 in any native task that uses fibres. Each task
+must resume, abort and destroy its own fibres before exiting.
+
+Join each successful `thread_spawn` exactly once. Its opaque handle tracks
+completion separately from the kernel task and stays valid after task exit.
+Joining waits for the entry function to return. FreeRTOS may reclaim the
+task stack later when the idle task runs.
+
+The RTL8720 kernel owns SysTick. Its timer hook samples the shared 32 kHz
+counter every millisecond, so alarms can run up to one tick late before
+accounting for interrupt latency.
+
+## ESP-IDF task notifications
+
+Set `CONFIG_FREERTOS_TASK_NOTIFICATION_ARRAY_ENTRIES=2` or higher and regenerate
+`sdkconfig` when upgrading an existing build. The application keeps notification
+index 0 for wakeups. μRT reserves index 1 for cooperative fibre handoffs.
+The extra notification value and state use RAM in each task control block.
+
 ## Getting Started
 
 To use `urt` in your D project, simply add it as a dependency in your `dub.json` file:

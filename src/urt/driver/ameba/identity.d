@@ -14,19 +14,51 @@ ulong chip_unique_id()
     return flash_id();
 }
 
+/// Where the eFuse logical map keeps the Wi-Fi address.
+enum size_t efuse_mac_offset = 0x11a;
+
+/// Whether an eFuse Wi-Fi address was programmed: not blank, erased or the SDK's placeholder.
+bool efuse_mac_programmed(scope const(ubyte)[] mac)
+{
+    static immutable ubyte[6] blank = 0;
+    static immutable ubyte[6] erased = 0xff;
+    static immutable ubyte[6] fallback = [0, 0xe0, 0x4c, 0x87, 0x21, 1];
+    return mac != blank[] && mac != erased[] && mac != fallback[];
+}
+
+package uint read_wlan_map(ubyte* map)
+{
+    // Hal_EfuseParseIDCode ignores the MAC unless the map starts with 0x8721.
+    if (!rom_EFUSE_LogicalMap_Read(map) || map[0] != 0x21 || map[1] != 0x87)
+        return 0;
+
+    // Without a channel plan the driver leaves out 5 GHz. This one adds all of it, to be used only where a network is heard.
+    enum channel_plan = 0xc8, world = 0x0e;
+    if (map[channel_plan] == 0xff)
+        map[channel_plan] = world;
+
+    auto mac = map[efuse_mac_offset .. efuse_mac_offset + 6];
+    if (!(mac[0] & 1) && efuse_mac_programmed(mac))
+        return 1;
+
+    immutable id = flash_id();
+    if (!id)
+        return 0;
+    immutable ubyte[6] generated = [0x02, 0x13, 0x37, cast(ubyte)(id >> 16), cast(ubyte)(id >> 8), cast(ubyte)id];
+    mac[] = generated[];
+    return 1;
+}
+
 private:
 
 ulong factory_id()
 {
     align(4) ubyte[1024] map;
-    if (!EFUSE_LogicalMap_Read(map.ptr))
+    if (!rom_EFUSE_LogicalMap_Read(map.ptr))
         return 0;
 
-    const mac = map[0x11a .. 0x120];
-    static immutable ubyte[6] blank = 0;
-    static immutable ubyte[6] erased = 0xff;
-    static immutable ubyte[6] fallback = [0, 0xe0, 0x4c, 0x87, 0x21, 1];
-    if (mac == blank[] || mac == erased[] || mac == fallback[])
+    const mac = map[efuse_mac_offset .. efuse_mac_offset + 6];
+    if (!efuse_mac_programmed(mac))
         return 0;
     immutable id = fnv1a64(mac);
     return id ? id : 1;
@@ -61,7 +93,7 @@ ulong flash_id()
 
 version (AmebaD)
 {
-    extern(C) uint EFUSE_LogicalMap_Read(ubyte* map);
+    extern(C) uint rom_EFUSE_LogicalMap_Read(ubyte* map);
     extern(C) void FLASH_RxCmd(ubyte cmd, uint length, ubyte* data);
 }
 else version (unittest)
@@ -73,8 +105,19 @@ else version (unittest)
     __gshared bool parked;
     __gshared uint commands;
 
-    uint EFUSE_LogicalMap_Read(ubyte* map)
+    __gshared bool read_failed;
+    __gshared bool bad_signature;
+    __gshared uint reads;
+
+    uint rom_EFUSE_LogicalMap_Read(ubyte* map)
     {
+        ++reads;
+        if (read_failed)
+            return 0;
+        map[0 .. 1024] = 0xff;
+        map[0] = 0x21;
+        map[1] = bad_signature ? 0 : 0x87;
+        map[1023] = 0x5a;
         map[0x11a .. 0x120] = address[];
         return 1;
     }
@@ -108,12 +151,29 @@ else version (unittest)
         ++commands;
     }
 
+    package void set_test_identity(ubyte[6] mac, bool readable = true, bool signature = true,
+                                   bool supported = true, bool uniform = false)
+    {
+        reads = commands = 0;
+        address = mac;
+        read_failed = !readable;
+        bad_signature = !signature;
+        jedec = [0x68, 0x40, 0x16];
+        if (!supported)
+            jedec[2] = 0x17;
+        response = [1, 2, 3, 4, 0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10];
+        if (uniform)
+            response[4 .. $] = 0x55;
+    }
+
+    package void check_test_identity(uint expected_commands)
+    {
+        assert(reads == 1 && commands == expected_commands && !parked);
+    }
+
     unittest
     {
-        jedec = [0x68, 0x40, 0x16];
-        response = [1, 2, 3, 4, 0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10];
-        address = [0x00, 0x11, 0x22, 0x33, 0x44, 0x55];
-        commands = 0;
+        set_test_identity([0x00, 0x11, 0x22, 0x33, 0x44, 0x55]);
         assert(chip_unique_id() == fnv1a64(address[]));
         assert(commands == 0 && !parked);
 
@@ -133,5 +193,10 @@ else version (unittest)
         response[4 .. $] = 0x55;
         assert(chip_unique_id() == 0);
         assert(commands == 2 && !parked);
+
+        // A blank channel plan becomes the one that includes 5 GHz.
+        ubyte[1024] map;
+        set_test_identity([0x00, 0x11, 0x22, 0x33, 0x44, 0x55]);
+        assert(read_wlan_map(map.ptr) && map[0xc8] == 0x0e);
     }
 }

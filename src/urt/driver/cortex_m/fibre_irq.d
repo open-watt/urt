@@ -12,8 +12,6 @@ import urt.processor : ProcFeatures;
 nothrow @nogc:
 
 static assert(ProcFeatures.thumb2, "The Cortex-M worker needs Thumb-2");
-version (ARM_HardFloat) {}
-else static assert(false, "The Cortex-M worker requires VFP support");
 
 package(urt.driver):
 
@@ -66,15 +64,19 @@ extern(C) void pendsv_handler() @naked
 {
     // On expiry, return to a Thread-mode trampoline on the worker stack.
     // A second PendSV restores the original frame after the owner resumes it.
+    version (ARM_HardFloat)
+        enum save_floats = "vpush {d8-d15}", restore_floats = "vpop {d8-d15}";
+    else
+        enum save_floats = "", restore_floats = "";
     asm nothrow @nogc
     {
-        `
+        (`
         ldr r1, =cortex_m_worker_restore_frame
         ldr r0, [r1]
         cbnz r0, 1f
 
         push {r3-r11, lr}
-        vpush {d8-d15}
+        ` ~ save_floats ~ `
         mov r0, sp
         sub sp, #32
         str r0, [sp]
@@ -90,10 +92,10 @@ extern(C) void pendsv_handler() @naked
         movs r2, #0
         str r2, [r1]
         mov sp, r0
-        vpop {d8-d15}
+        ` ~ restore_floats ~ `
         pop {r3-r11, lr}
         bx lr
-        `
+        `)
         :
         :
         : "r0", "r1", "r2", "sp", "lr", "memory";

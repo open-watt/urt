@@ -45,6 +45,8 @@ version (Bouffalo)
     public import urt.driver.bl_common.gpio;
 else version (AmebaD)
     public import urt.driver.ameba.gpio;
+else version (BK7258)
+    public import urt.driver.bk7258.gpio;
 else version (Beken)
     public import urt.driver.bk7231.gpio;
 else version (Espressif)
@@ -74,6 +76,7 @@ else
 version (Espressif) {}
 else version (MT7621) {}
 else version (BL808_M0) {}
+else version (BK7258) {}
 else enum uint num_gpio_interrupts = 0;
 
 nothrow @nogc:
@@ -166,9 +169,14 @@ void gpio_interrupt_set_callback(ref GpioInterrupt interrupt, GpioInterruptCallb
     else
     {
         assert(interrupt.is_open, "GPIO interrupt is not open");
+        // A level may remain asserted. Mask it before withdrawing its handler.
+        static if (__traits(compiles, gpio_interrupt_hw_listen(0u, true)))
+            if (callback is null)
+                gpio_interrupt_hw_listen(interrupt.port, false);
         atomicStore!(MemoryOrder.release)(_callbacks[interrupt.port], cast(size_t)callback);
         static if (__traits(compiles, gpio_interrupt_hw_listen(0u, true)))
-            gpio_interrupt_hw_listen(interrupt.port, callback !is null);
+            if (callback !is null)
+                gpio_interrupt_hw_listen(interrupt.port, true);
     }
 }
 
@@ -178,8 +186,8 @@ void gpio_interrupt_close(ref GpioInterrupt interrupt)
     {
         if (interrupt.is_open)
         {
-            atomicStore!(MemoryOrder.release)(_callbacks[interrupt.port], 0);
             gpio_interrupt_hw_close(interrupt.port, _port_lines[interrupt.port].line);
+            atomicStore!(MemoryOrder.release)(_callbacks[interrupt.port], 0);
             atomicOp!"&="(_open_ports, ~(1u << interrupt.port));
         }
     }
@@ -297,6 +305,10 @@ unittest
         }
     }
 }
+
+
+static if (num_gpio_interrupts)
+    package(urt.driver) GpioLine gpio_interrupt_line(uint port) => _port_lines[port];
 
 
 private:

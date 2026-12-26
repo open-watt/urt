@@ -10,7 +10,18 @@ nothrow @nogc:
 // Runs in fault context: no allocations or managed logging.
 extern(C) void fault_report(uint vector, const(uint)* frame)
 {
-    reset_record_crash();
+    // The BK7258's watchdog interrupts before it resets, and is that chip's one source of this.
+    version (BK7258)
+    {
+        import urt.driver.bk7258.watchdog : wdt_bitten;
+        immutable bool bitten = vector == 2;
+        if (bitten)
+            wdt_bitten();
+    }
+    else
+        enum bool bitten = false;
+    if (!bitten)
+        reset_record_crash();
     static immutable string[16] names = [
         "?", "reset", "NMI", "hard fault", "MemManage", "BusFault", "UsageFault",
         "SecureFault", "?", "?", "?", "SVCall", "DebugMon", "?", "PendSV", "SysTick",

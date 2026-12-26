@@ -8,7 +8,7 @@ import urt.driver.uart;
 import urt.mem.page : Page, page_chain_span;
 import urt.mem.pagepool : page_alloc, page_free;
 import urt.result : InternalResult, Result;
-import urt.time : Duration, getTime, msecs;
+import urt.time : Duration, getTime, msecs, usecs;
 
 import fixture;
 import model.cpu : storms;
@@ -24,6 +24,8 @@ int main()
 {
     uart_contract();
     event_contract();
+    static if (is(typeof(&chip_contract)))
+        chip_contract();
     assert(storms == 0, "an interrupt stayed asserted after its handler ran");
     import core.stdc.stdio : printf;
     printf("driver contract passed\n");
@@ -203,7 +205,7 @@ void uart_contract()
         bad.tx_gpio = alt_tx_pin;
         bad.rx_gpio = alt_rx_pin;
         assert(uart_open(u, uart_port, bad), "a pin that carries the signal is taken");
-        assert(pin_function(alt_tx_pin) == alt_af && pin_function(alt_rx_pin) == alt_af, "through the function that carries it");
+        assert(pin_function(alt_tx_pin) == alt_tx_function && pin_function(alt_rx_pin) == alt_rx_function, "through the functions that carry them");
         uart_close(u);
     }
 
@@ -300,6 +302,25 @@ void uart_contract()
     line_idle();
     assert(rx_calls > before_gap, "a gap that ends a frame already taken is still heard");
     assert(delivered + read(u, buf[delivered .. $]) == trigger && buf[trigger - 1] == trigger - 1);
+
+    static if (programs_rx_gap)
+    {
+        // the longest gap a port can be asked for
+        slow.baud_rate = 9600;
+        slow.rx_gap = 255;
+        assert(uart_reconfigure(u, slow) && uart_gap_tenths(slow, rx_gap_bits()) == uart_rx_timing(u).gap);
+        rx('t');
+        immutable quiet = usecs(ulong(rx_gap_bits()) * 1_000_000 / slow.baud_rate), slack = usecs(uart_chars_us(slow, 1) / 10);
+        immutable quieted = getTime();
+        line_idle();
+        immutable heard = getTime();
+        Page* tagged = uart_rx_take(u);
+        UartBurst frame;
+        UartBursts frames = UartBursts(tagged);
+        assert(frames.next(frame) && frame.length == 1 && frame.end);
+        assert(frame.end >= quieted - quiet - slack && frame.end <= heard - quiet + slack, "a frame ended when its line went quiet");
+        free_chain(tagged);
+    }
 
     assert(uart_reconfigure(u, cfg) && uart_rx_timing(u) == timing, "a reconfigure back restores the timing");
     static if (programs_rx_gap)

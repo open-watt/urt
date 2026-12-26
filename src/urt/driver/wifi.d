@@ -11,6 +11,10 @@ else version (BL808_M0)
     public import urt.driver.bl808_m0.wifi;
 else version (BL618WifiAdapter)
     public import urt.driver.bl618.wifi;
+else version (AmebaWlan)
+    public import urt.driver.ameba.wifi;
+else version (BK7258Wlan)
+    public import urt.driver.bk7258.wifi;
 else
     enum uint num_wifi = 0;
 
@@ -345,6 +349,33 @@ Result wifi_open(ref Wifi wifi, ubyte port, ref const WifiConfig cfg)
         wifi.port = port;
         return Result.success;
     }
+}
+
+// Ends all activity. Keep calling wifi_service until this returns true, then close the radio.
+bool wifi_stop(ref Wifi wifi)
+{
+    static if (__traits(compiles, wifi_hw_stop(wifi.port)))
+        return wifi_hw_stop(wifi.port);
+    else
+        return true;
+}
+
+// The radio is still starting, which wifi_service carries on. It accepts a mode once this is false.
+bool wifi_starting(ref const Wifi wifi)
+{
+    static if (__traits(compiles, wifi_hw_starting(wifi.port)))
+        return wifi_hw_starting(wifi.port);
+    else
+        return false;
+}
+
+// The radio could not start.
+bool wifi_failed(ref const Wifi wifi)
+{
+    static if (__traits(compiles, wifi_hw_failed(wifi.port)))
+        return wifi_hw_failed(wifi.port);
+    else
+        return false;
 }
 
 void wifi_close(ref Wifi wifi)
@@ -722,7 +753,9 @@ unittest
             assert(port.port == p);
             assert(wifi_supported_bands(port.port) != 0);
 
-            wifi_service(port);
+            do
+                wifi_service(port);
+            while (!wifi_stop(port));
 
             wifi_close(port);
             assert(!port.is_open);

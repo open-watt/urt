@@ -45,6 +45,8 @@ version (Bouffalo)
     public import urt.driver.bl_common.gpio;
 else version (AmebaD)
     public import urt.driver.ameba.gpio;
+else version (BK7258)
+    public import urt.driver.bk7258.gpio;
 else version (Beken)
     public import urt.driver.bk7231.gpio;
 else version (Espressif)
@@ -74,6 +76,7 @@ else
 version (Espressif) {}
 else version (MT7621) {}
 else version (BL808_M0) {}
+else version (BK7258) {}
 else enum uint num_gpio_interrupts = 0;
 
 nothrow @nogc:

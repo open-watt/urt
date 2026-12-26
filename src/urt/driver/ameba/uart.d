@@ -3,7 +3,7 @@ module urt.driver.ameba.uart;
 import core.volatile;
 import urt.driver.irq : irq_critical, irq_handler_set, irq_line_disable, irq_line_enable;
 import urt.driver.uart : DriveMode, FlowControl, Parity, StopBits, UartConfig, UartCounters, UartError, UartRxCallback,
-    UartRxTiming, UartTxCallback, uart_chars_us;
+    UartRxTiming, UartTxCallback, uart_chars_us, uart_gap_tenths, uart_rx_chars, uart_rx_gap_bits;
 import urt.driver.uart_core : UartPorts, puts_stall_spins;
 import urt.mem.page : Page;
 
@@ -25,10 +25,9 @@ bool uart_hw_open(uint id, ref const UartConfig cfg, UartRxCallback rx_cb, UartT
         return false;
     irq_line_disable(log_irq);
     write_reg(ier, 0);
-    write_reg(fcr, read_reg(fcr) & ~(3u << 6));
-    _ports.start(id, rx_cb, tx_cb, UartRxTiming(uart_chars_us(cfg, 1), 0));
+    _ports.start(id, rx_cb, tx_cb, configure_rx(cfg));
     irq_handler_set(log_irq, &uart_isr);
-    write_reg(ier, rx_irq | line_irq);
+    write_reg(ier, receive_irqs);
     irq_line_enable(log_irq);
     return true;
 }
@@ -37,12 +36,19 @@ void uart_hw_close(uint id)
 {
     irq_line_disable(log_irq);
     write_reg(ier, 0);
+    write_reg(fcr, read_reg(fcr) | clear_rx);
     irq_handler_set(log_irq, null);
     _ports.release(id);
 }
 
 bool uart_hw_reconfigure(uint id, ref const UartConfig cfg)
-    => supported(id, cfg);
+{
+    if (!supported(id, cfg))
+        return false;
+    auto guard = irq_critical();
+    _ports.reconfigure(id, cfg, configure_rx(cfg));
+    return true;
+}
 
 bool uart_hw_send(uint id, Page* chain)
     => _ports.send(id, chain);
@@ -92,11 +98,26 @@ private:
 
 enum uint base = 0x48012000;
 enum uint log_irq = 3;
-enum uint ier = 0x04, lsr = 0x14, data_reg = 0x24, fcr = 0x54;
-enum uint rx_irq = 1, tx_irq = 2, line_irq = 4;
+enum uint ier = 0x04, iir = 0x08, lsr = 0x14, data_reg = 0x24, rx_path = 0x40, fcr = 0x54;
+enum uint line_irq = 4, receive_irqs = 1 | line_irq | (1 << 5), tx_irq = 2;
+enum uint fifo_cause = 2, line_cause = 3, timeout_cause = 6;
+enum uint report_rx_errors = 1, clear_rx = 1 << 1;
 enum uint rx_ready = 1, tx_ready = 1 << 5, tx_empty = 1 << 6;
 
 __gshared UartPorts!(num_uarts, 0, tx_idle, tx_fill) _ports;
+__gshared uint _trigger;
+
+UartRxTiming configure_rx(ref const UartConfig cfg)
+{
+    // Leave a byte for the timeout after each threshold interrupt. The next level above one is four.
+    _trigger = uart_rx_chars(cfg) >= 8 ? 8 : 4;
+    // Allow a full character for the timeout. Shorter gaps can split back-to-back traffic.
+    immutable uint requested = uart_rx_gap_bits(cfg);
+    immutable uint bits = requested < 10 ? 10 : requested;
+    write_reg(rx_path, (read_reg(rx_path) & 0xffff) | (bits << 16));
+    write_reg(fcr, (read_reg(fcr) & ~(report_rx_errors | (3u << 6))) | ((_trigger == 8 ? 2u : 1u) << 6));
+    return UartRxTiming(uart_chars_us(cfg, _trigger), uart_gap_tenths(cfg, bits));
+}
 
 bool supported(uint id, ref const UartConfig cfg) pure
 {
@@ -128,17 +149,33 @@ void tx_fill(uint id)
             _ports.tx_advance(id, 1);
         }
     }
-    write_reg(ier, rx_irq | line_irq | (_ports.tx_queued(id) ? tx_irq : 0));
+    write_reg(ier, (read_reg(ier) & ~tx_irq) | (_ports.tx_queued(id) ? tx_irq : 0));
 }
 
 void uart_isr(uint irq)
 {
+    immutable cause = (read_reg(iir) >> 1) & 7;
+    uint remaining;
+    if (cause == fifo_cause)
+        remaining = _trigger - 1;
+    else if (cause == timeout_cause)
+        remaining = 16;
     bool notify;
-    for (;;)
+    if (remaining || cause == line_cause)
     {
-        immutable status = read_reg(lsr);
-        if (status & 0x1E)
+        uint status = read_reg(lsr);
+        if (status & 2)
         {
+            _ports.error(0, UartError.overrun);
+            notify = true;
+        }
+        // LOGUART reports framing, parity and break on the byte just popped.
+        // A line interrupt alone must leave the last byte for the idle timeout.
+        while (remaining && (status & rx_ready))
+        {
+            --remaining;
+            immutable data = read_reg(data_reg);
+            status = read_reg(lsr);
             if (status & 2)
                 _ports.error(0, UartError.overrun);
             if (status & 4)
@@ -147,15 +184,13 @@ void uart_isr(uint irq)
                 _ports.error(0, UartError.framing);
             if (status & 16)
                 _ports.error(0, UartError.break_);
+            if (!(status & 0x1C))
+                _ports.receive(0, cast(ubyte)data);
             notify = true;
         }
-        if (!(status & rx_ready))
-            break;
-        immutable data = read_reg(data_reg);
-        if (!(status & 0x1C))
-            _ports.receive(0, cast(ubyte)data);
-        notify = true;
     }
+    if (cause == timeout_cause && _ports.gap(0))
+        notify = true;
     if (notify)
         _ports.notify(0);
     if (read_reg(ier) & tx_irq)

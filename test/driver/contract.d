@@ -22,14 +22,21 @@ extern(C) void app_init_drivers()
 
 int main()
 {
-    uart_contract();
-    event_contract();
+    version (AmebaD)
+        console_contract();
+    else
+    {
+        uart_contract();
+        event_contract();
+    }
     assert(storms == 0, "an interrupt stayed asserted after its handler ran");
     import core.stdc.stdio : printf;
     printf("driver contract passed\n");
     return 0;
 }
 
+version (AmebaD) {}
+else:
 
 private:
 

@@ -172,6 +172,11 @@ else ifeq ($(PLATFORM),rtl8720)
     PROCESSOR := cortex-m33
     STRICT_ALIGN := 0
     OS = baremetal
+else ifeq ($(PLATFORM),rp2040)
+    BUILDNAME := rp2040
+    PROCESSOR := cortex-m0plus
+    STRICT_ALIGN := 1
+    OS = baremetal
 else ifeq ($(PLATFORM),rp2350)
     # Raspberry Pi RP2350 -- dual Cortex-M33, 150MHz, 520KB SRAM, XIP QSPI flash
     BUILDNAME := rp2350
@@ -309,9 +314,9 @@ ifdef PROCESSOR
       MARCH = arm968e-s
       MABI = soft
       OS ?= baremetal
-  else ifeq ($(PROCESSOR),cortex-m33)
+  else ifneq ($(filter cortex-m0plus cortex-m33,$(PROCESSOR)),)
       ARCH = thumb
-      MARCH = cortex-m33
+      MARCH = $(PROCESSOR)
   else ifeq ($(PROCESSOR),cortex-m7)
       ARCH = thumb
       MARCH = cortex-m7
@@ -538,7 +543,9 @@ else ifeq ($(CONFIG)$(filter windows linux ubuntu freebsd,$(OS)),unittest$(OS))
     URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ameba/identity.d
     URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ameba/reset.d
 endif
-ifeq ($(PLATFORM),rp2350)
+ifeq ($(PLATFORM),rp2040)
+    URT_SOURCES := $(URT_SOURCES) $(addprefix $(URT_SRCDIR)/urt/driver/rp2350/,package.d uart.d irq.d timer.d gpio.d reset.d watchdog.d flash.d bootrom.d identity.d event.d pwm.d ws2812.d)
+else ifeq ($(PLATFORM),rp2350)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/rp2350)
 endif
 ifneq ($(filter bk7231n bk7231t,$(PLATFORM)),)
@@ -632,14 +639,19 @@ endif
 ifeq ($(PLATFORM),bl618)
     DFLAGS := $(DFLAGS) -d-version=BL618 -d-version=Bouffalo -d-version=CRuntime_Picolibc
 endif
-ifneq ($(filter rtl8720 rp2350,$(PLATFORM)),)
+ifneq ($(filter rtl8720 rp2040 rp2350,$(PLATFORM)),)
     DFLAGS := $(DFLAGS) -d-version=SingleSRAM -d-version=CRuntime_Picolibc
     TLSF_DEFINES := -DTLSF_FL_INDEX_MAX=20
 endif
 ifeq ($(PLATFORM),rtl8720)
     DFLAGS := $(DFLAGS) -d-version=Realtek -d-version=AmebaD
 endif
-ifeq ($(PLATFORM),rp2350)
+ifneq ($(filter rp2040 rp2350,$(PLATFORM)),)
+    DFLAGS := $(DFLAGS) -d-version=RP2
+endif
+ifeq ($(PLATFORM),rp2040)
+    DFLAGS := $(DFLAGS) -d-version=RP2040 -L--defsym=__rp2040=1
+else ifeq ($(PLATFORM),rp2350)
     DFLAGS := $(DFLAGS) -d-version=RP2350
 endif
 ifeq ($(PLATFORM),mt7621)
@@ -797,13 +809,17 @@ ifeq ($(COMPILER),ldc)
             DFLAGS := $(DFLAGS) -gcc=aarch64-linux-gnu-gcc -static -L-static
         endif
     else ifeq ($(ARCH),thumb)
-        ifeq ($(MARCH),cortex-m33)
-            DFLAGS := $(DFLAGS) -mtriple=thumbv8m.main-none-eabihf -gcc=arm-none-eabi-gcc
+        ifeq ($(MARCH),cortex-m0plus)
+            DFLAGS := $(DFLAGS) -mtriple=thumbv6m-none-eabi -gcc=arm-none-eabi-gcc -float-abi=soft
         else
-            DFLAGS := $(DFLAGS) -mtriple=thumbv7em-none-eabihf -gcc=arm-none-eabi-gcc
+            ifeq ($(MARCH),cortex-m33)
+                DFLAGS := $(DFLAGS) -mtriple=thumbv8m.main-none-eabihf -gcc=arm-none-eabi-gcc
+            else
+                DFLAGS := $(DFLAGS) -mtriple=thumbv7em-none-eabihf -gcc=arm-none-eabi-gcc
+            endif
+            # LDC needs an explicit hard-float ABI to match libc.
+            DFLAGS := $(DFLAGS) -float-abi=hard
         endif
-        # LDC needs an explicit hard-float ABI to match libc.
-        DFLAGS := $(DFLAGS) -float-abi=hard
         ifdef MARCH
             DFLAGS := $(DFLAGS) -mcpu=$(MARCH)
         endif
@@ -917,9 +933,12 @@ ifeq ($(COMPILER),ldc)
       else ifeq ($(PLATFORM),rtl8720)
         BAREMETAL_DIR  := $(URT_SRCDIR)/urt/driver/ameba
         BAREMETAL_SRCS := start.S
-      else ifeq ($(PLATFORM),rp2350)
+      else ifneq ($(filter rp2040 rp2350,$(PLATFORM)),)
         BAREMETAL_DIR  := $(URT_SRCDIR)/urt/driver/rp2350
         BAREMETAL_SRCS := start.S
+        ifeq ($(PLATFORM),rp2040)
+          BAREMETAL_SRCS += atomic.c
+        endif
       else ifdef STM32_VARIANT
         BAREMETAL_DIR  := $(URT_SRCDIR)/urt/driver/stm32
         BAREMETAL_SRCS := start.S
@@ -940,8 +959,12 @@ ifeq ($(COMPILER),ldc)
         else ifeq ($(ARCH),thumb)
           BAREMETAL_GCC    := arm-none-eabi-gcc
           BAREMETAL_NM     := arm-none-eabi-nm
-          MFPU ?= fpv5-sp-d16
-          BAREMETAL_CFLAGS := -mcpu=$(MARCH) -mthumb -mfloat-abi=hard -mfpu=$(MFPU)
+          ifeq ($(MARCH),cortex-m0plus)
+            BAREMETAL_CFLAGS := -mcpu=$(MARCH) -mthumb -mfloat-abi=soft -ffunction-sections
+          else
+            MFPU ?= fpv5-sp-d16
+            BAREMETAL_CFLAGS := -mcpu=$(MARCH) -mthumb -mfloat-abi=hard -mfpu=$(MFPU)
+          endif
         else ifeq ($(ARCH),arm64)
           BAREMETAL_GCC    ?= aarch64-none-elf-gcc
           BAREMETAL_CFLAGS := $(if $(MARCH),-mcpu=$(MARCH))

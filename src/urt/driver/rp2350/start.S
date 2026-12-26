@@ -1,4 +1,27 @@
     .syntax unified
+#ifdef __ARM_ARCH_6M__
+    .cpu    cortex-m0plus
+    .thumb
+    .section .boot2, "ax"
+    .thumb_func
+boot2:
+    /* Use the ROM's standard 03h XIP setup, then enter the vector table. */
+    movs    r2, #0x14
+    ldrh    r0, [r2]
+    ldrh    r2, [r2, #4]
+    ldr     r1, =0x5843
+    blx     r2
+    blx     r0
+    ldr     r0, =0x10000100
+    ldr     r1, =0xe000ed08
+    str     r0, [r1]
+    ldmia   r0!, {r1, r2}
+    msr     msp, r1
+    bx      r2
+    .ltorg
+    .org    252
+    .word   0 /* filled by boot2_crc.py */
+#else
     .cpu    cortex-m33
     .fpu    fpv5-sp-d16
     .thumb
@@ -19,6 +42,7 @@ __embedded_block:
 __embedded_block_end:
     .size __embedded_block, . - __embedded_block
 
+#endif
     .section .vector_table, "a"
     .global __vector_table
     .type   __vector_table, %object
@@ -40,7 +64,11 @@ __vector_table:
     .word   PendSV_Handler
     .word   SysTick_Handler
 
+#ifdef __ARM_ARCH_6M__
+    .rept 32
+#else
     .rept 52
+#endif
     .word   _nvic_dispatch
     .endr
 
@@ -120,12 +148,15 @@ Reset_Handler:
     cmp     r0, r2
     blo     .Lbss_zero
 
+#ifndef __ARM_ARCH_6M__
     ldr     r0, =0xE000ED88     /* CPACR */
     ldr     r1, [r0]
     orr     r1, r1, #(0xF << 20)
     str     r1, [r0]
     dsb
     isb
+
+#endif
 
 #ifdef URT_FREERTOS
     /* The kernel takes its exception stack from VTOR on the first SVC. */
@@ -209,11 +240,23 @@ SecureFault_Handler:
     .thumb_func
     .type   fault_entry, %function
 fault_entry:
+#ifdef __ARM_ARCH_6M__
+    mov     r2, lr
+    movs    r1, #4
+    tst     r2, r1
+    bne     1f
+    mrs     r1, msp
+    b       2f
+1:  mrs     r1, psp
+2:  ldr     r2, =fault_report
+    bx      r2
+#else
     tst     lr, #4
     ite     eq
     mrseq   r1, msp
     mrsne   r1, psp
     b       fault_report
+#endif
 
     .thumb_func
     .weak   SVCall_Handler

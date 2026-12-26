@@ -1,25 +1,27 @@
-// The parts of the RP2350 platform package the UART, GPIO and event backends use.
+// The parts of the RP2 platform package the UART, GPIO and event backends use.
 module urt.driver.rp2350;
 
 import core.volatile;
 
 nothrow @nogc:
 
-enum ulong resets_base      = 0x40020000;
-enum ulong io_bank0_base    = 0x40028000;
-enum ulong pads_bank0_base  = 0x40038000;
+version (RP2040)
+{
+    enum ulong resets_base = 0x4000C000, io_bank0_base = 0x40014000, pads_bank0_base = 0x4001C000;
+    enum uint clk_peri_hz = 125_000_000;
+    enum uint reset_uart0 = 1 << 22, reset_uart1 = 1 << 23;
+    enum uint reset_io_bank0 = 1 << 5, reset_pads_bank0 = 1 << 8;
+}
+else
+{
+    enum ulong resets_base = 0x40020000, io_bank0_base = 0x40028000, pads_bank0_base = 0x40038000;
+    enum uint clk_peri_hz = 150_000_000;
+    enum uint reset_uart0 = 1 << 26, reset_uart1 = 1 << 27;
+    enum uint reset_io_bank0 = 1 << 6, reset_pads_bank0 = 1 << 9;
+}
 
-enum uint clk_peri_hz = 150_000_000;
-
-enum ulong reg_alias_set    = 0x00002000;
-enum ulong reg_alias_clr    = 0x00003000;
-enum ulong resets_reset     = 0x00;
-enum ulong resets_done      = 0x08;
-
-enum uint reset_uart0       = 1 << 26;
-enum uint reset_uart1       = 1 << 27;
-enum uint reset_io_bank0    = 1 << 6;
-enum uint reset_pads_bank0  = 1 << 9;
+enum ulong reg_alias_set = 0x2000, reg_alias_clr = 0x3000;
+enum ulong resets_reset = 0, resets_done = 8;
 
 void unreset_wait(uint bits)
 {

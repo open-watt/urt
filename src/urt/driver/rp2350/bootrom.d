@@ -2,13 +2,13 @@ module urt.driver.rp2350.bootrom;
 
 nothrow @nogc:
 
-enum RebootType : uint
+version (RP2350) enum RebootType : uint
 {
     normal  = 0x0,
     bootsel = 0x2,
 }
 
-bool rom_reboot(RebootType type, uint delay_ms = 1)
+version (RP2350) bool rom_reboot(RebootType type, uint delay_ms = 1)
 {
     import urt.driver.rp2350.watchdog : wdt_stop;
 
@@ -22,7 +22,7 @@ bool rom_reboot(RebootType type, uint delay_ms = 1)
     return fn(type, delay_ms ? delay_ms : 1, 0, 0) >= 0;
 }
 
-bool rom_chip_info(out uint[4] info)
+version (RP2350) bool rom_chip_info(out uint[4] info)
 {
     alias SysInfoFn = extern(C) int function(uint* buffer, uint words, uint flags) nothrow @nogc;
 
@@ -34,6 +34,16 @@ bool rom_chip_info(out uint[4] info)
 
 package(urt.driver.rp2350):
 
+version (RP2040)
+void* rom_func_lookup(ushort code)
+{
+    alias LookupFn = extern(C) void* function(ushort* table, uint code) nothrow @nogc;
+    import core.volatile : volatileLoad;
+    auto lookup = cast(LookupFn)size_t(volatileLoad(cast(ushort*)0x18));
+    auto table = cast(ushort*)size_t(volatileLoad(cast(ushort*)0x14));
+    return lookup ? lookup(table, code) : null;
+}
+else
 void* rom_func_lookup(ushort code)
 {
     alias LookupFn = extern(C) void* function(uint code, uint flags) nothrow @nogc;

@@ -6,7 +6,7 @@
 //     nop            side 0 [4]
 module urt.driver.rp2350.ws2812;
 
-import urt.driver.gpio : GpioLine;
+import urt.driver.gpio : GpioLine, num_gpio;
 import urt.driver.rp2350 : clk_sys_hz, gpio_route, mmio_read, mmio_write, reset_io_bank0, reset_pads_bank0, reset_pio0, reset_pulse, unreset_wait;
 import urt.result : InternalResult, Result;
 
@@ -17,7 +17,7 @@ enum uint num_ws2812 = 4;
 
 Result ws2812_hw_open(uint chain, GpioLine line)
 {
-    if (line.chip != 0 || line.line >= 32)
+    if (line.chip != 0 || line.line >= 32 || line.line >= num_gpio)
         return InternalResult.unsupported;
     if (!_loaded)
     {
@@ -116,5 +116,8 @@ ulong sm(uint chain, uint reg)
 
 unittest
 {
-    static assert(clock_div == (18 << 16 | 192 << 8), "150 MHz over 8 MHz is 18.75");
+    version (RP2040)
+        static assert(clock_div == (15 << 16 | 160 << 8), "125 MHz over 8 MHz is 15.625");
+    else
+        static assert(clock_div == (18 << 16 | 192 << 8), "150 MHz over 8 MHz is 18.75");
 }

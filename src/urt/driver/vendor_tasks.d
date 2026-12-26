@@ -383,8 +383,9 @@ unittest
     service_tasks();
     assert(log[0 .. logged] == "wsWS");
 
-    for (uint i = 0; tasks && i < 100_000; ++i)
+    // A driver's tasks may outlive the driver's own tests.
+    for (uint i = 0; find_task("high") && i < 100_000; ++i)
         service_tasks();
-    assert(!tasks && timed_out);
+    assert(!find_task("high") && !find_task("low") && timed_out);
     assert(log[0 .. logged] == "wsWS");
 }

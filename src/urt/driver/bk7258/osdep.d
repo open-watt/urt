@@ -10,6 +10,7 @@ version (BK7258Wlan):
 import urt.driver.baremetal.heap : c_free = free, c_malloc = malloc, c_calloc = calloc, c_realloc = realloc;
 import urt.driver.bk7258 : SysReg, sys_read, sys_write;
 import urt.driver.bk7258.adc : sampler_read, sampler_start, sampler_stop;
+import urt.driver.bk7258.ble : ble_signal = signal;
 import urt.driver.bk7258.wifi : signal;
 import urt.driver.bk7258.wlan_link : mac_address;
 import urt.driver.irq : irq_global_disable, irq_global_set, irq_handler_set, irq_line_disable, irq_line_enable, irq_critical;
@@ -38,6 +39,8 @@ int rtos_create_thread(Task** handle, ubyte priority, const(char)* name, ThreadE
         *handle = task;
     return task ? ok : failed;
 }
+
+int rtos_thread_join(Task**) => ok;     // named by an adapter, never called
 
 int rtos_create_sram_thread(Task** handle, ubyte priority, const(char)* name, ThreadEntry entry, uint stack_bytes, void* context)
     => rtos_create_thread(handle, priority, name, entry, stack_bytes, context);
@@ -201,7 +204,17 @@ int rtos_init_timer(beken_timer_t* timer, uint ms, void* callback, void* argumen
 int rtos_start_timer(beken_timer_t* timer) => arm(timer.handle);
 int rtos_reload_timer(beken_timer_t* timer) => arm(timer.handle);
 int rtos_stop_timer(beken_timer_t* timer) => stop(timer.handle);
+bool rtos_is_timer_init(beken_timer_t* timer) => timer.handle !is null;
 bool rtos_is_timer_running(beken_timer_t* timer) => timer.handle && timer.handle.active;
+
+// Starts the timer too, like the RTOS call behind it.
+int rtos_change_period(beken_timer_t* timer, uint ms)
+{
+    if (!timer.handle)
+        return failed;
+    timer.handle.period = ms;
+    return arm(timer.handle);
+}
 
 int rtos_deinit_timer(beken_timer_t* timer)
 {
@@ -223,7 +236,14 @@ int rtos_init_oneshot_timer(beken2_timer_t* timer, uint ms, void* callback, void
 int rtos_start_oneshot_timer(beken2_timer_t* timer) => arm(timer.handle);
 int rtos_oneshot_reload_timer(beken2_timer_t* timer) => arm(timer.handle);
 int rtos_stop_oneshot_timer(beken2_timer_t* timer) => stop(timer.handle);
+bool rtos_is_oneshot_timer_init(beken2_timer_t* timer) => timer.handle !is null;
 bool rtos_is_oneshot_timer_running(beken2_timer_t* timer) => timer.handle && timer.handle.active;
+
+int rtos_oneshot_reload_timer_ex(beken2_timer_t* timer, uint ms, void* callback, void* left, void* right)
+{
+    rtos_deinit_oneshot_timer(timer);
+    return rtos_init_oneshot_timer(timer, ms, callback, left, right) == ok ? arm(timer.handle) : failed;
+}
 
 int rtos_deinit_oneshot_timer(beken2_timer_t* timer)
 {
@@ -320,8 +340,11 @@ void bk_pm_phy_reinit_flag_clear() { phy_restarted = false; }
 int bk_pm_module_vote_cpu_freq(uint, uint) => ok;
 int bk_pm_module_vote_sleep_ctrl(uint, uint, uint) => ok;
 uint bk_pm_lpo_src_get() => 0;      // the crystal, divided
+uint bk_clk_32k_customer_config_get() => 0;
+int bk_pm_lpo_src_set(uint) => ok;
 int bk_pm_sleep_register_cb(uint, uint, void*, void*) => ok;
 int pm_extern32k_register_cb(void*) => ok;
+int pm_extern32k_unregister_cb(void*) => ok;
 void sys_hal_enter_low_analog() {}
 void sys_hal_exit_low_analog() {}
 void sys_hal_set_ioldo_lp(uint) {}
@@ -519,7 +542,30 @@ noreturn bk7258_wlan_assert(const(char)* text, size_t length)
 }
 
 
+// The Bluetooth controller's factory test, which its adapter names but uRT never starts.
+
+bool cp_is_enabled() => false;
+int bk_gpio_disable_pull(uint) => ok;
+int bk_gpio_pull_up(uint) => ok;
+int bk_gpio_pull_down(uint) => ok;
+int bk_gpio_enable_output(uint) => ok;
+int bk_gpio_set_output_high(uint) => ok;
+int bk_gpio_set_output_low(uint) => ok;
+int bk_get_printf_port() => 0;
+void bk_set_printf_enable(ubyte) {}
+int bk_uart_init(uint, const(void)*) => ok;
+int bk_uart_deinit(uint) => ok;
+int bk_uart_enable_rx_interrupt(uint) => ok;
+int bk_uart_take_rx_isr(uint, void*, void*) => ok;
+void bk_uart_recover_rx_isr(uint) {}
+int uart_read_byte_ex(uint, ubyte*) => failed;
+int uart_write_byte(uint, ubyte) => ok;
+int bkreg_run_command(const(char)*, int) => ok;
+void rwbt_isr() {}      // the classic half, which this library lacks
+
+
 // Failures.
+
 
 __gshared uint __stack_chk_guard = 0x3f1c_a59e;
 
@@ -545,11 +591,17 @@ bool in_interrupt()
     return exception != 0;
 }
 
+void wake()
+{
+    signal();
+    ble_signal();
+}
+
 // The next beacon is lost unless the MAC's task has it ready in time, so the main loop must not finish its sleep first.
 void wake_from_interrupt()
 {
     if (in_interrupt())
-        signal();
+        wake();
 }
 
 // Above the libraries' own threads, so expiries are delivered before the work they gate.
@@ -662,7 +714,7 @@ void expired(void* context)
         timer.next_due = due_head;
         due_head = timer;
     }
-    signal();
+    wake();
 }
 
 VendorTimer* take_due()

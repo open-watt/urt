@@ -276,6 +276,23 @@ void signal()
         ready();
 }
 
+// The Bluetooth controller needs the calibrated radio too.
+
+bool radio_started()
+    => startup == Startup.done;
+bool radio_failed()
+    => startup == Startup.failed;
+bool radio_idle()
+    => !ap_busy() && !sta_busy();
+
+/// Begins to start the radio, or returns false once that has failed.
+bool start_radio()
+{
+    if (startup == Startup.idle && task_create(&bk7258_start_task, "wlan-start", 8192, null, 1))
+        startup = Startup.pending;
+    return startup == Startup.pending || startup == Startup.done;
+}
+
 
 private:
 
@@ -302,14 +319,6 @@ __gshared WifiRxCallback rx;
 __gshared WifiEventCallback event_handler;
 __gshared Event[8] events;
 __gshared uint first, events_used, event_drops;
-
-/// Begins to start the radio, or returns false once that has failed.
-bool start_radio()
-{
-    if (startup == Startup.idle && task_create(&bk7258_start_task, "wlan-start", 8192, null, 1))
-        startup = Startup.pending;
-    return startup == Startup.pending || startup == Startup.done;
-}
 
 extern(C) void bk7258_start_task(void*)
 {

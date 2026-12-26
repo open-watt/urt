@@ -4,6 +4,7 @@ module urt.driver.bk7258.wlan_sta;
 version (BK7258Wlan):
 
 import urt.driver.bk7258.wlan_link;
+import urt.driver.bk7258.wpan : wifi_may_sleep, wifi_uses_radio;
 import urt.driver.vendor_tasks : task_create, task_sleep;
 import urt.driver.wifi;
 import urt.driver.wpa : wpa2_psk_ccmp_rsn_ie;
@@ -116,6 +117,7 @@ void leave()
     if (phase == Phase.idle || phase == Phase.closing)
         return;
     phase = Phase.closing;
+    wifi_may_sleep(false);
     link_changed(WifiVif.sta, false);
 }
 
@@ -256,6 +258,7 @@ void join()
     if (phase != Phase.starting)
         return;
     phase = Phase.online;
+    wifi_may_sleep(true);
     link_changed(WifiVif.sta, true);
     publish(WifiEvent.sta_connected, null, 0);
     while (phase == Phase.online)
@@ -286,6 +289,7 @@ void close()
 
 extern(C) void bk7258_sta_task(void*)
 {
+    wifi_uses_radio(true);
     for (;;)
     {
         join();
@@ -296,6 +300,7 @@ extern(C) void bk7258_sta_task(void*)
         wanted = false;
         phase = Phase.starting;
     }
+    wifi_uses_radio(false);
     phase = Phase.idle;
 }
 

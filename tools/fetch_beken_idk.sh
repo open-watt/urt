@@ -23,6 +23,7 @@ git -C "$dest" sparse-checkout set --no-cone --stdin <<PATTERNS
 /components/bk_libs/$chip/libs/libbluetooth_controller_controller_only.a
 /components/bk_libs/$chip/libs/libbk_coex.a
 /components/bk_libs/$chip/libs/libproduct.a
+/components/bk_libs/$chip/libs/libmac802154.a
 /components/bk_bluetooth/soc/$bluetooth/bluetooth.c
 /components/bk_bluetooth/feat_config/*
 /components/bk_wifi/include/**/*.h

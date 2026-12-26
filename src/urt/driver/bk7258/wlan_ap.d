@@ -7,6 +7,7 @@ version (BK7258Wlan):
 import urt.crypto.pbkdf2 : Pbkdf2Sha1;
 import urt.driver.bk7258.wlan_link;
 import urt.driver.bk7258.wlan_sta : sta_channel;
+import urt.driver.bk7258.wpan : wifi_uses_radio;
 import urt.driver.vendor_tasks : task_create, task_sleep;
 import urt.driver.wifi;
 import urt.driver.wpa : wpa2_psk_ccmp_rsn_ie;
@@ -226,6 +227,7 @@ void serve()
 
 extern(C) void bk7258_ap_task(void*)
 {
+    wifi_uses_radio(true);
     for (;;)
     {
         string failure = secured ? prepare_login() : null;
@@ -265,6 +267,7 @@ extern(C) void bk7258_ap_task(void*)
         wanted = false;
         state = State.starting;
     }
+    wifi_uses_radio(false);
     state = State.idle;
 }
 

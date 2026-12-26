@@ -6,6 +6,7 @@ version (BK7258Wlan):
 
 import urt.driver.bk7258.wifi : radio_failed, radio_idle, radio_started, start_radio;
 import urt.driver.bk7258.wlan_link : Frames;
+import urt.driver.bk7258.wpan : bluetooth_stopped, wpan_active;
 import urt.driver.ble;
 import urt.driver.hci_host;
 import urt.driver.vendor_tasks : service_tasks, task_create, task_sleep;
@@ -246,7 +247,7 @@ extern(C) void bk7258_ble_task(void*)
                     page_free(page);
                 }
                 // Scanning all the time would starve links and Wi-Fi. This interval drifts past every beacon.
-                if (radio_idle && !host_has_links)
+                if (radio_idle && !wpan_active && !host_has_links)
                     host_scan_limit(0, 0);
                 else
                     host_scan_limit(130, 30);
@@ -256,7 +257,10 @@ extern(C) void bk7258_ble_task(void*)
         }
         up = false;
         if (started)
+        {
             bk7258_ble_stop();
+            bluetooth_stopped();
+        }
         received.clear();
         sending.clear();
     }

@@ -217,7 +217,7 @@ void dispatch(uint line, ubyte owner, ubyte generation)
         return;
     if (owner & link_owner)
     {
-        import urt.driver.mt7621.event : link_fire;
+        import urt.driver.gpio_links : link_fire;
         link_fire(owner & ~link_owner);
     }
     else

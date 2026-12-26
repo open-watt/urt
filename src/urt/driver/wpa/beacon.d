@@ -20,15 +20,17 @@ size_t build_beacon_head(ubyte[] dst, const(ubyte)[6] ap_mac, const(char)[] ssid
     // fixed beacon parameters
     dst[p .. p + 8] = 0; p += 8;                // timestamp (set by hw)
     dst[p++] = 0x64; dst[p++] = 0x00;           // beacon interval = 100 TU
-    ushort cap = 0x0001 | 0x0020;               // ESS | ShortPreamble
+    immutable bool high_band = channel > 14;
+    ushort cap = high_band ? 0x0001 : 0x0001 | 0x0020; // ESS, and ShortPreamble where CCK exists
     if (privacy) cap |= 0x0010;                 // Privacy
     dst[p++] = cap & 0xff; dst[p++] = (cap >> 8) & 0xff;
     // SSID IE
     dst[p++] = 0;
     dst[p++] = cast(ubyte)ssid.length;
     dst[p .. p + ssid.length] = cast(const(ubyte)[])ssid; p += ssid.length;
-    // Supported rates IE (1,2,5.5,11 basic + 6,9,12,18)
-    static immutable ubyte[8] rates = [0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24];
+    // Supported rates IE (1,2,5.5,11 basic + 6,9,12,18), or OFDM alone on 5 GHz (6,12,24 basic)
+    static immutable ubyte[8] mixed = [0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24], ofdm = [0x8c, 0x12, 0x98, 0x24, 0xb0, 0x48, 0x60, 0x6c];
+    immutable rates = high_band ? ofdm : mixed;
     dst[p++] = 1; dst[p++] = rates.length;
     dst[p .. p + rates.length] = rates[]; p += rates.length;
     // DS parameter set IE (current channel)
@@ -37,7 +39,21 @@ size_t build_beacon_head(ubyte[] dst, const(ubyte)[6] ap_mac, const(char)[] ssid
 }
 
 // Beacon tail: IEs that follow the TIM. ERP + extended rates + (RSN).
-size_t build_beacon_tail(ubyte[] dst, bool secured)
+size_t build_beacon_tail(ubyte[] dst, bool secured, bool high_band = false)
+{
+    size_t p;
+    if (!high_band)
+        p = put_low_band_elements(dst);
+    // RSN IE
+    if (secured)
+    {
+        dst[p .. p + wpa2_psk_ccmp_rsn_ie.length] = wpa2_psk_ccmp_rsn_ie[];
+        p += wpa2_psk_ccmp_rsn_ie.length;
+    }
+    return p;
+}
+
+private size_t put_low_band_elements(ubyte[] dst)
 {
     size_t p;
     // ERP IE
@@ -46,12 +62,6 @@ size_t build_beacon_tail(ubyte[] dst, bool secured)
     static immutable ubyte[4] ext = [0x30, 0x48, 0x60, 0x6c];
     dst[p++] = 50; dst[p++] = ext.length;
     dst[p .. p + ext.length] = ext[]; p += ext.length;
-    // RSN IE
-    if (secured)
-    {
-        dst[p .. p + wpa2_psk_ccmp_rsn_ie.length] = wpa2_psk_ccmp_rsn_ie[];
-        p += wpa2_psk_ccmp_rsn_ie.length;
-    }
     return p;
 }
 

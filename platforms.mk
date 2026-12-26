@@ -558,6 +558,10 @@ ifeq ($(PLATFORM),ipq6010)
 endif
 ifeq ($(OS),windows)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/windows)
+  ifeq ($(CONFIG),unittest)
+    # Linux builds always have these.
+    URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/wpa)
+  endif
 endif
 ifneq ($(filter linux ubuntu freebsd,$(OS)),)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/posix)

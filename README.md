@@ -8,6 +8,13 @@
 *   **Lightweight:** The library is small and has minimal dependencies, reducing the overall footprint of your application.
 *   **Real-time Capable:** `urt` is designed with real-time systems in mind, providing predictable performance and low latency.
 
+## ESP-IDF task notifications
+
+Set `CONFIG_FREERTOS_TASK_NOTIFICATION_ARRAY_ENTRIES=2` or higher and regenerate
+`sdkconfig` when upgrading an existing build. The application keeps notification
+index 0 for wakeups. μRT reserves index 1 for cooperative fibre handoffs.
+The extra notification value and state use RAM in each task control block.
+
 ## Getting Started
 
 To use `urt` in your D project, simply add it as a dependency in your `dub.json` file:

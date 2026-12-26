@@ -3,6 +3,7 @@ module urt.driver.wpa;
 public import urt.driver.wpa.authenticator;
 public import urt.driver.wpa.eapol;
 public import urt.driver.wpa.fourway;
+public import urt.driver.wpa.mlme;
 public import urt.driver.wpa.supplicant;
 
 // WPA2-PSK / CCMP RSN IE: byte-identical in the STA association request, the AP beacon tail and

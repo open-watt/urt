@@ -67,14 +67,20 @@ nothrow @nogc:
 
         ap_mac = ap_mac_;
         ap_rsn_ie = ap_rsn_ie_;
-        gtk_key_id = 1;
-        gtk_rsc[] = 0;
-        gtk_len = wpa_gtk_len_ccmp;
-        if (!crypto_random_bytes(gtk[0 .. gtk_len]).succeeded)
+        if (!renew_group_key())
             return InternalResult.failed;
 
         have_pmk = true;
         return Result.success;
+    }
+
+    // Packet numbers restart when a BSS restarts, so the BSS needs a group key it has never used.
+    bool renew_group_key()
+    {
+        gtk_key_id = 1;
+        gtk_rsc[] = 0;
+        gtk_len = wpa_gtk_len_ccmp;
+        return crypto_random_bytes(gtk[0 .. gtk_len]).succeeded;
     }
 
     // A station associated -> arm and kick off its 4-way handshake.

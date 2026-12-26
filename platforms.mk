@@ -173,6 +173,9 @@ else ifneq ($(filter bk7231n bk7231t,$(PLATFORM)),)
     RAM_IMAGE ?= raw
 else ifeq ($(PLATFORM),rtl8720)
     BUILDNAME := rtl8720
+    RTOS_PORT_NAME := ARM_CM33_NTZ/non_secure
+    RTOS_DEFINES := -DURT_KM4
+    RTOS_CPU_HZ := 0
     PROCESSOR := cortex-m33
     STRICT_ALIGN := 0
     OS = baremetal

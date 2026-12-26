@@ -22,44 +22,74 @@ ulong mtime_read()
     return _ticks = extend(_ticks, tick);
 }
 
-// Even an empty schedule needs a sample before TIMM00 wraps. Use the longest SysTick period.
+// Even an empty schedule needs a sample before TIMM00 wraps.
 extern(C) void ameba_timer_init()
 {
+    version (StockFreeRTOS)
+    {
+        import urt.driver.irq : init_kernel_priorities, irq_max;
+        init_kernel_priorities(irq_max);
+    }
     timer_compare_arm(ulong.max);
 }
 
-// SysTick wakes KM4 only. The scheduler rechecks TIMM00 and rearms for deadlines beyond 24 bits.
-void timer_compare_arm(ulong deadline)
+version (StockFreeRTOS)
 {
-    volatileStore(cast(uint*)csr, 0u);
-    volatileStore(cast(uint*)icsr, clear_pending);
-    if (!_cpu_hz)
+    // FreeRTOS owns SysTick. Sample TIMM00 at each kernel tick for 1 ms deadlines.
+    private __gshared ulong next_alarm;
+    void timer_compare_arm(ulong deadline)
     {
-        _cpu_hz = CPU_ClkGet(0);
-        volatileStore(cast(ubyte*)systick_priority, ubyte.max);
+        auto guard = irq_critical();
+        next_alarm = deadline;
     }
-    _idle = deadline == ulong.max;
-    immutable now = mtime_read();
-    if (deadline <= now)
-    {
-        volatileStore(cast(uint*)icsr, set_pending);
-        return;
-    }
-    volatileStore(cast(uint*)reload, reload_value(deadline - now, _cpu_hz));
-    volatileStore(cast(uint*)current, 0u);
-    volatileStore(cast(uint*)csr, 7u);
-}
 
-extern(C) void ameba_systick()
-{
-    import urt.driver.timer : timer_compare_fired;
-    if (_idle)
+    extern(C) void vApplicationTickHook()
     {
-        mtime_read();
-        return;
+        import urt.driver.timer : timer_compare_fired;
+        {
+            auto guard = irq_critical();
+            if (mtime_read() < next_alarm)
+                return;
+            next_alarm = ulong.max;
+        }
+        timer_compare_fired();
     }
-    volatileStore(cast(uint*)csr, 0u);
-    timer_compare_fired();
+}
+else
+{
+    // SysTick wakes KM4 only. The scheduler rechecks TIMM00 and rearms for deadlines beyond 24 bits.
+    void timer_compare_arm(ulong deadline)
+    {
+        volatileStore(cast(uint*)csr, 0u);
+        volatileStore(cast(uint*)icsr, clear_pending);
+        if (!_cpu_hz)
+        {
+            _cpu_hz = CPU_ClkGet(0);
+            volatileStore(cast(ubyte*)systick_priority, ubyte.max);
+        }
+        _idle = deadline == ulong.max;
+        immutable now = mtime_read();
+        if (deadline <= now)
+        {
+            volatileStore(cast(uint*)icsr, set_pending);
+            return;
+        }
+        volatileStore(cast(uint*)reload, reload_value(deadline - now, _cpu_hz));
+        volatileStore(cast(uint*)current, 0u);
+        volatileStore(cast(uint*)csr, 7u);
+    }
+
+    extern(C) void ameba_systick()
+    {
+        import urt.driver.timer : timer_compare_fired;
+        if (_idle)
+        {
+            mtime_read();
+            return;
+        }
+        volatileStore(cast(uint*)csr, 0u);
+        timer_compare_fired();
+    }
 }
 
 private:

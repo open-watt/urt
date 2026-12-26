@@ -18,7 +18,11 @@ __vector_table:
     .rept 6
     .word   fault_entry
     .endr
+#ifdef URT_FREERTOS
+    .word   0, 0, 0, SVCall_Handler, fault_entry, 0, PendSV_Handler, SysTick_Handler
+#else
     .word   0, 0, 0, fault_entry, fault_entry, 0, fault_entry, ameba_systick
+#endif
     .rept 64
     .word   _nvic_dispatch
     .endr
@@ -53,7 +57,15 @@ Reset_Handler:
     str     r1, [r0, #4]
     dsb
     isb
+#ifdef URT_FREERTOS
+    ldr     r0, =0xe000ed08
+    ldr     r1, =__vector_table
+    str     r1, [r0]
+    dsb
+    isb
+#else
     cpsie   i
+#endif
     ldr     r4, =__init_array_start
     ldr     r5, =__init_array_end
 4:
@@ -67,7 +79,11 @@ Reset_Handler:
     movs    r0, #0
     movs    r1, #0
     movs    r7, #0
+#ifdef URT_FREERTOS
+    bl      urt_start_scheduler
+#else
     bl      main
+#endif
 6:
     wfi
     b       6b
@@ -84,5 +100,10 @@ fault_entry:
     .global __aeabi_read_tp
     .thumb_func
 __aeabi_read_tp:
+#ifdef URT_FREERTOS
+    ldr     r0, =urt_thread_pointer
+    ldr     r0, [r0]
+#else
     ldr     r0, =_tls_base
+#endif
     bx      lr

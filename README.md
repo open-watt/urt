@@ -10,7 +10,8 @@
 
 ## Standalone FreeRTOS
 
-Add `OS=freertos` to the normal STM32H7 or RP2350 make command. The first
+Add `OS=freertos` to the normal STM32H7, RP2350, BL618, BL808 M0 or RTL8720 KM4
+make command. For BL808 use `D0=0` to build the M0 image alone. The first
 build uses Python 3 with tarfile data filters to download and verify
 FreeRTOS-Kernel V11.2.0. For offline builds set `FREERTOS_KERNEL` to an
 extracted copy of that version. Bare-metal builds skip the download.
@@ -31,6 +32,10 @@ Join each successful `thread_spawn` exactly once. Its opaque handle tracks
 completion separately from the kernel task and stays valid after task exit.
 Joining waits for the entry function to return. FreeRTOS may reclaim the
 task stack later when the idle task runs.
+
+The RTL8720 kernel owns SysTick. Its timer hook samples the shared 32 kHz
+counter every millisecond, so alarms can run up to one tick late before
+accounting for interrupt latency.
 
 ## ESP-IDF task notifications
 

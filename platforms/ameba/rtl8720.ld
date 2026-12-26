@@ -66,10 +66,15 @@ SECTIONS
         *(.tdata .tdata.*)
         . = ALIGN(8);
     } > SRAM AT > FLASH
+    _tdata_start = ADDR(.tdata);
+    /* Image1 copies the packed RAM segment before entry. Its header shifts the flash bytes. */
+    _tdata_load = ADDR(.tdata);
+    _tdata_end = ADDR(.tdata) + SIZEOF(.tdata);
     _zero_start = ADDR(.tdata) + SIZEOF(.tdata);
     .tbss (NOLOAD) : { *(.tbss .tbss.*) } > SRAM
     _tls_base = ((SIZEOF(.tdata) ? ADDR(.tdata) : ADDR(.tbss)) - 8) & ~(MAX(ALIGNOF(.tdata), ALIGNOF(.tbss)) - 1);
-    .bss MAX(_zero_start, ADDR(.tbss) + SIZEOF(.tbss)) (NOLOAD) :
+    ASSERT(!DEFINED(__urt_task_tls_capacity) || (ADDR(.tbss) + SIZEOF(.tbss) - _tls_base <= __urt_task_tls_capacity && MAX(ALIGNOF(.tdata), ALIGNOF(.tbss)) <= 16), "FreeRTOS task TLS overflow")
+    .bss ALIGN(MAX(_zero_start, ADDR(.tbss) + SIZEOF(.tbss)), DEFINED(__urt_task_tls_capacity) ? 16 : 1) (NOLOAD) :
     {
         . = ALIGN(8);
         *(.bss .bss.* COMMON)

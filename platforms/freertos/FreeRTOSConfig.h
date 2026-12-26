@@ -1,12 +1,21 @@
 #pragma once
 
+#ifdef URT_KM4
+extern unsigned int CPU_ClkGet(unsigned char fpga);
+#define configCPU_CLOCK_HZ CPU_ClkGet(0)
+#else
 #define configCPU_CLOCK_HZ URT_CPU_HZ
+#endif
 #define configTICK_RATE_HZ 1000
 #define configTICK_TYPE_WIDTH_IN_BITS TICK_TYPE_WIDTH_32_BITS
 #define configENABLE_MPU 0
 #define configUSE_PREEMPTION 1
 #define configUSE_IDLE_HOOK 0
+#ifdef URT_KM4
+#define configUSE_TICK_HOOK 1
+#else
 #define configUSE_TICK_HOOK 0
+#endif
 #define configMAX_PRIORITIES 8
 #define configMINIMAL_STACK_SIZE 256
 #define configSTACK_DEPTH_TYPE uint32_t
@@ -29,7 +38,11 @@
 #define xPortPendSVHandler PendSV_Handler
 #define xPortSysTickHandler SysTick_Handler
 #define configENABLE_TRUSTZONE 0
+#ifdef URT_KM4
+#define configRUN_FREERTOS_SECURE_ONLY 0
+#else
 #define configRUN_FREERTOS_SECURE_ONLY 1
+#endif
 #define configMAX_SYSCALL_INTERRUPT_PRIORITY 0x80
 #ifdef __ARM_FP
 #define configENABLE_FPU 1

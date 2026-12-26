@@ -286,7 +286,7 @@ pragma(inline, true)
 void move_emplace_all(T, U)(T[] arr, U[] dest)
     => emplace_all!(true, T, U)(arr, dest);
 
-void destroy_all(bool initialize = true, T)(T[] arr)
+void destroy_all(bool initialize = true, T)(T[] arr) nothrow @nogc
 {
     assert(!__ctfe, "destroy_all should not be called at compile time");
 
@@ -400,7 +400,7 @@ struct Array(T, size_t EmbedCount = 0)
         concat(forward!things);
     }
 
-    ~this()
+    ~this() nothrow @nogc
     {
         static if (is_trivial!T && EmbedCount == 0)
         {
@@ -1214,4 +1214,57 @@ unittest
     assert(values.length == 3 && values[0].value == 1 && values[1].value == 2 && values[2].value == 3);
     values.remove(1);
     assert(values.length == 2 && values[0].value == 1 && values[1].value == 3);
+}
+
+version (unittest)
+{
+    struct SelfOwner
+    {
+        int id;
+        ~this() nothrow @nogc { if (id) ++freed; }
+        this(ref typeof(this) rh) nothrow @nogc { id = rh.id; }
+        this(int id) nothrow @nogc { this.id = id; }
+        __gshared uint freed;
+    }
+    struct SelfBranch
+    {
+        this(this) @disable;
+        SelfOwner owner;
+        SelfOwner[2] pair;
+        Array!SelfBranch branches;
+        this(ref typeof(this) rh) nothrow @nogc { owner = rh.owner; branches = rh.branches[]; }
+    }
+    struct SelfMarked
+    {
+        this(this) @disable;
+        int id;
+        Array!SelfMarked marks;
+        ~this() nothrow @nogc { if (id) ++SelfOwner.freed; }
+        this(ref typeof(this) rh) nothrow @nogc { id = rh.id; marks = rh.marks[]; }
+    }
+}
+
+// A struct that holds an array of itself: the array must not decide how to destroy one before the struct is complete.
+unittest
+{
+    {
+        SelfBranch tree;
+        tree.branches.resize(1);
+        tree.branches[0].branches.resize(2);
+        tree.branches[0].branches[0].owner.id = 1;
+        tree.branches[0].branches[1].owner.id = 2;
+        tree.branches[0].branches[1].pair[1].id = 3;
+        SelfOwner.freed = 0;
+    }
+    assert(SelfOwner.freed == 3);
+
+    {
+        SelfMarked tree;
+        tree.marks.resize(1);
+        tree.marks[0].id = 1;
+        tree.marks[0].marks.resize(1);
+        tree.marks[0].marks[0].id = 2;
+        SelfOwner.freed = 0;
+    }
+    assert(SelfOwner.freed == 2);
 }

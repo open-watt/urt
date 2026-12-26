@@ -20,32 +20,26 @@ size_t build_beacon_head(ubyte[] dst, const(ubyte)[6] ap_mac, const(char)[] ssid
     // fixed beacon parameters
     dst[p .. p + 8] = 0; p += 8;                // timestamp (set by hw)
     dst[p++] = 0x64; dst[p++] = 0x00;           // beacon interval = 100 TU
-    ushort cap = 0x0001 | 0x0020;               // ESS | ShortPreamble
+    immutable bool high_band = channel > 14;
+    ushort cap = high_band ? 0x0001 : 0x0001 | 0x0020; // ESS, and ShortPreamble where CCK exists
     if (privacy) cap |= 0x0010;                 // Privacy
     dst[p++] = cap & 0xff; dst[p++] = (cap >> 8) & 0xff;
     // SSID IE
     dst[p++] = 0;
     dst[p++] = cast(ubyte)ssid.length;
     dst[p .. p + ssid.length] = cast(const(ubyte)[])ssid; p += ssid.length;
-    // Supported rates IE (1,2,5.5,11 basic + 6,9,12,18)
-    static immutable ubyte[8] rates = [0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24];
-    dst[p++] = 1; dst[p++] = rates.length;
-    dst[p .. p + rates.length] = rates[]; p += rates.length;
+    p = put_supported(dst, p, high_band);
     // DS parameter set IE (current channel)
     dst[p++] = 3; dst[p++] = 1; dst[p++] = channel;
     return p;
 }
 
 // Beacon tail: IEs that follow the TIM. ERP + extended rates + (RSN).
-size_t build_beacon_tail(ubyte[] dst, bool secured)
+size_t build_beacon_tail(ubyte[] dst, bool secured, bool high_band = false)
 {
     size_t p;
-    // ERP IE
-    dst[p++] = 42; dst[p++] = 1; dst[p++] = 0x00;
-    // Extended supported rates IE (24,36,48,54)
-    static immutable ubyte[4] ext = [0x30, 0x48, 0x60, 0x6c];
-    dst[p++] = 50; dst[p++] = ext.length;
-    dst[p .. p + ext.length] = ext[]; p += ext.length;
+    if (!high_band)
+        p = put_low_band_elements(dst);
     // RSN IE
     if (secured)
     {
@@ -62,6 +56,39 @@ bool matches_ap_probe(scope const(ubyte)[] frame, scope const(char)[] ssid, bool
         return false;
     immutable size_t length = frame[25];
     return length ? frame[26 .. 26 + length] == cast(const(ubyte)[])ssid : !hidden;
+}
+
+package size_t put_rates(ubyte[] dst, size_t p, bool high_band)
+{
+    p = put_supported(dst, p, high_band);
+    return high_band ? p : put_extended(dst, p);
+}
+
+private size_t put_low_band_elements(ubyte[] dst)
+{
+    size_t p;
+    // ERP IE
+    dst[p++] = 42; dst[p++] = 1; dst[p++] = 0x00;
+    return put_extended(dst, p);
+}
+
+// Rates in 500 kb/s units with the basic ones flagged. 5 GHz has no DSSS or CCK.
+private size_t put_supported(ubyte[] dst, size_t p, bool high_band)
+{
+    static immutable ubyte[8] mixed = [0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24], ofdm = [0x8c, 0x12, 0x98, 0x24, 0xb0, 0x48, 0x60, 0x6c];
+    dst[p++] = 1;
+    dst[p++] = 8;
+    dst[p .. p + 8] = high_band ? ofdm : mixed;
+    return p + 8;
+}
+
+private size_t put_extended(ubyte[] dst, size_t p)
+{
+    static immutable ubyte[4] extended = [0x30, 0x48, 0x60, 0x6c];
+    dst[p++] = 50;
+    dst[p++] = 4;
+    dst[p .. p + 4] = extended;
+    return p + 4;
 }
 
 unittest

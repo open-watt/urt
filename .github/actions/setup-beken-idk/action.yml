@@ -1,0 +1,22 @@
+name: Setup Beken IDK files
+description: Restore or fetch the pinned parts of Beken's IDK that a chip's Wi-Fi driver is built from into .bk-idk.
+
+inputs:
+  chip:
+    description: bk7258 or bk7239n
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Cache Beken IDK files
+      id: idk
+      uses: actions/cache@v5
+      with:
+        path: .bk-idk/${{ inputs.chip }}
+        key: bk-idk-${{ inputs.chip }}-${{ hashFiles('tools/fetch_beken_idk.sh') }}
+
+    - name: Fetch Beken IDK files
+      if: steps.idk.outputs.cache-hit != 'true'
+      shell: bash
+      run: sh tools/fetch_beken_idk.sh .bk-idk/${{ inputs.chip }} ${{ inputs.chip }}

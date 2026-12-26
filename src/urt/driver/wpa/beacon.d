@@ -5,6 +5,17 @@ import urt.driver.wpa : wpa2_psk_ccmp_rsn_ie;
 nothrow @nogc:
 
 
+// 1, 2, 5.5 and 11 basic, then 6, 9, 12 and 18. In 5 GHz: 6 to 54, with 6, 12 and 24 basic.
+ubyte[8] beacon_rates(ubyte channel) pure
+{
+    static immutable ubyte[8] low = [0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24];
+    static immutable ubyte[8] high = [0x8c, 0x12, 0x98, 0x24, 0xb0, 0x48, 0x60, 0x6c];
+    return channel > 14 ? high : low;
+}
+
+// 24, 36, 48 and 54, which 2.4 GHz has no room for in the first list.
+static immutable ubyte[4] beacon_extended_rates = [0x30, 0x48, 0x60, 0x6c];
+
 // Beacon head: mgmt header + fixed params + the IEs that precede the
 // (kernel-inserted) TIM.
 size_t build_beacon_head(ubyte[] dst, const(ubyte)[6] ap_mac, const(char)[] ssid, ubyte channel, bool privacy)
@@ -20,15 +31,14 @@ size_t build_beacon_head(ubyte[] dst, const(ubyte)[6] ap_mac, const(char)[] ssid
     // fixed beacon parameters
     dst[p .. p + 8] = 0; p += 8;                // timestamp (set by hw)
     dst[p++] = 0x64; dst[p++] = 0x00;           // beacon interval = 100 TU
-    ushort cap = 0x0001 | 0x0020;               // ESS | ShortPreamble
+    ushort cap = channel > 14 ? 0x0001 : 0x0001 | 0x0020; // ESS, and ShortPreamble where there is DSSS
     if (privacy) cap |= 0x0010;                 // Privacy
     dst[p++] = cap & 0xff; dst[p++] = (cap >> 8) & 0xff;
     // SSID IE
     dst[p++] = 0;
     dst[p++] = cast(ubyte)ssid.length;
     dst[p .. p + ssid.length] = cast(const(ubyte)[])ssid; p += ssid.length;
-    // Supported rates IE (1,2,5.5,11 basic + 6,9,12,18)
-    static immutable ubyte[8] rates = [0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24];
+    const rates = beacon_rates(channel);
     dst[p++] = 1; dst[p++] = rates.length;
     dst[p .. p + rates.length] = rates[]; p += rates.length;
     // DS parameter set IE (current channel)
@@ -37,15 +47,18 @@ size_t build_beacon_head(ubyte[] dst, const(ubyte)[6] ap_mac, const(char)[] ssid
 }
 
 // Beacon tail: IEs that follow the TIM. ERP + extended rates + (RSN).
-size_t build_beacon_tail(ubyte[] dst, bool secured)
+size_t build_beacon_tail(ubyte[] dst, bool secured, ubyte channel = 1)
 {
     size_t p;
-    // ERP IE
-    dst[p++] = 42; dst[p++] = 1; dst[p++] = 0x00;
-    // Extended supported rates IE (24,36,48,54)
-    static immutable ubyte[4] ext = [0x30, 0x48, 0x60, 0x6c];
-    dst[p++] = 50; dst[p++] = ext.length;
-    dst[p .. p + ext.length] = ext[]; p += ext.length;
+    if (channel <= 14)
+    {
+        // ERP IE
+        dst[p++] = 42; dst[p++] = 1; dst[p++] = 0x00;
+        // Extended supported rates IE
+        alias ext = beacon_extended_rates;
+        dst[p++] = 50; dst[p++] = ext.length;
+        dst[p .. p + ext.length] = ext[]; p += ext.length;
+    }
     // RSN IE
     if (secured)
     {
@@ -77,6 +90,9 @@ unittest
     size_t secure_tail = build_beacon_tail(frame[head .. $], true);
     assert(secure_tail == open_tail + wpa2_psk_ccmp_rsn_ie.length);
     assert(frame[head + open_tail .. head + secure_tail] == wpa2_psk_ccmp_rsn_ie[]);
+    head = build_beacon_head(frame[], mac, "AP", 36, true);
+    assert(frame[34] == 0x11 && frame[40 .. 43] == [1, 8, 0x8c] && frame[head - 3 .. head] == [3, 1, 36]);
+    assert(build_beacon_tail(frame[head .. $], true, 36) == wpa2_psk_ccmp_rsn_ie.length);
 
     ubyte[28] probe;
     assert(matches_ap_probe(probe[0 .. 26], "AP", false));

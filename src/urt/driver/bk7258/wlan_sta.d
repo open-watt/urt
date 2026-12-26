@@ -1,0 +1,321 @@
+/// The station, open or WPA2-PSK. A task owns each association from request to departure.
+module urt.driver.bk7258.wlan_sta;
+
+version (BK7258Wlan):
+
+import urt.driver.bk7258.wlan_link;
+import urt.driver.vendor_tasks : task_create, task_sleep;
+import urt.driver.wifi;
+import urt.driver.wpa : wpa2_psk_ccmp_rsn_ie;
+import urt.driver.wpa.fourway : wpa_handshake_reason_message;
+import urt.driver.wpa.supplicant : WpaStaSupplicant;
+import urt.mem.pagepool : page_free;
+
+nothrow @nogc:
+package:
+
+alias StaNotify = void function(WifiEvent event, string reason, uint code) nothrow @nogc;
+
+/// Accepted while offline, or while the previous association is still closing.
+bool sta_configure(ref const WifiStaConfig cfg)
+{
+    const password = cfg.password.length;
+    if ((phase != Phase.idle && phase != Phase.closing) || wanted || !cfg.ssid.length || cfg.ssid.length > 32 ||
+        (password && (password < 8 || password > 63)) || cfg.pmf_required ||
+        !channel_usable(0, cfg.band))
+        return false;
+    forget();
+    secured = password;
+    secret[0 .. secured] = cfg.password;
+    name_length = cfg.ssid.length;
+    name_buffer[0 .. name_length] = cfg.ssid;
+    only = cfg.bssid;
+    band = cfg.band;
+    return true;
+}
+
+bool sta_connect(StaNotify notify)
+{
+    if (!name_length || wanted)
+        return false;
+    publish = notify;
+    if (phase == Phase.closing)
+    {
+        wanted = true;
+        return true;
+    }
+    if (phase != Phase.idle || !task_create(&bk7258_sta_task, "wlan-sta", 8192, null, 1))
+        return false;
+    phase = Phase.starting;
+    return true;
+}
+
+/// Leaves the network without a further event.
+void sta_end()
+{
+    wanted = false;
+    forget();
+    leave();
+}
+
+/// The task still has work after the radio closes.
+bool sta_busy()
+    => phase != Phase.idle;
+
+/// Looking for a network or joining it, when another scan would interfere.
+bool sta_joining()
+    => phase == Phase.starting;
+
+/// The channel of the joined network, 0 while offline.
+ubyte sta_channel()
+    => phase == Phase.online ? channel : 0;
+
+/// Null while offline.
+const(ubyte)[] sta_bssid()
+    => phase == Phase.online ? bssid[] : null;
+
+byte sta_rssi()
+    => phase == Phase.online ? cast(byte)bk7258_wlan_rssi(peer) : 0;
+
+
+private:
+
+enum Phase : ubyte { idle, starting, online, closing }
+enum Join : ubyte { none, asked, accepted, refused, left }
+
+enum ulong join_ms = 20_000, leave_ms = 2_000;
+enum ushort leaving = 3;            // reason code
+enum uint derive_slice = 32;        // PBKDF2 iterations between yields
+
+__gshared Phase phase;
+__gshared Join link;
+__gshared bool wanted, login_done;
+__gshared ushort login_failure;
+__gshared uint status;
+__gshared StaNotify publish;
+__gshared char[32] name_buffer;
+__gshared char[64] secret = 0;
+__gshared size_t name_length, secured;   // password length, 0 for an open network
+__gshared ubyte[6] only, bssid;
+__gshared WifiBand band;
+__gshared ubyte channel, peer;
+__gshared ulong started;
+__gshared WpaStaSupplicant supplicant;
+
+const(char)[] name()
+    => name_buffer[0 .. name_length];
+
+void forget()
+{
+    wipe(secret);
+    secured = name_length = 0;
+}
+
+void leave()
+{
+    if (phase == Phase.idle || phase == Phase.closing)
+        return;
+    phase = Phase.closing;
+    link_changed(WifiVif.sta, false);
+}
+
+void lose(string reason, uint code = 0)
+{
+    if (phase == Phase.idle || phase == Phase.closing)
+        return;
+    leave();
+    publish(WifiEvent.sta_disconnected, reason, code);
+}
+
+/// Yields. False once the association should be abandoned.
+bool proceed()
+{
+    task_sleep(2);
+    if (phase == Phase.starting && now_ms() - started >= join_ms)
+        lose(link == Join.accepted ? "WPA2 login timed out" : "Joining the network timed out");
+    return phase != Phase.closing;
+}
+
+bool find_network()
+{
+    enum attempts = 3;
+    foreach (_; 0 .. attempts)
+    {
+        if (!scan(name, 0, band))
+        {
+            lose("Radio refused the scan");
+            return false;
+        }
+        if (phase != Phase.starting)
+            return false;
+        int best = int.min;
+        bool unsuitable;
+        each_network((ref const Network n) {
+            if (n.name != name || (only != (ubyte[6]).init && n.address[0 .. 6] != only[]))
+                return;
+            const auth = network_auth(n.capabilities, n.elements);
+            const usable = secured ? auth == WifiAuth.wpa2_psk || auth == WifiAuth.wpa_wpa2_psk || auth == WifiAuth.wpa2_wpa3_psk :
+                auth == WifiAuth.open;
+            unsuitable |= !usable;
+            if (usable && n.rssi > best)
+            {
+                best = n.rssi;
+                bssid = n.address[0 .. 6];
+                channel = n.channel;
+            }
+        });
+        if (best != int.min)
+            return true;
+        if (unsuitable)
+        {
+            lose(secured ? "Network does not offer WPA2-PSK" : "Network requires a login");
+            return false;
+        }
+    }
+    lose("Network not found");
+    return false;
+}
+
+bool prepare_login()
+{
+    WifiStaConfig cfg;
+    cfg.ssid = name;
+    cfg.password = secret[0 .. secured];
+    login_done = false;
+    login_failure = 0;
+    supplicant.hooks.send_eapol = (eapol) => send_login(WifiVif.sta, bssid, eapol);
+    supplicant.hooks.install_pairwise_key = (key, rsc) => add_key(WifiVif.sta, peer, 0, key);
+    supplicant.hooks.install_group_key = (index, key, rsc) => add_key(WifiVif.sta, all_peers, index, key);
+    supplicant.hooks.auth_done = (reason) {
+        login_done = reason == 0;
+        login_failure = reason;
+        return true;
+    };
+    if (!supplicant.configure_deferred(cfg))
+        return false;
+    while (!supplicant.pmk_step(derive_slice))
+        if (!proceed())
+            return false;
+    wipe(secret);
+    supplicant.begin_association(mac_address(WifiVif.sta), wpa2_psk_ccmp_rsn_ie[]);
+    return true;
+}
+
+/// Handles waiting login frames, including group key updates once connected. False if the login failed.
+bool service_login()
+{
+    while (auto page = interfaces[WifiVif.sta].logins.pop())
+    {
+        supplicant.receive_eapol((cast(const(ubyte)[])page.data)[14 .. $]);
+        page_free(page);
+    }
+    if (login_failure)
+        lose(cast(string)wpa_handshake_reason_message(login_failure));
+    return !login_failure;
+}
+
+void join()
+{
+    started = now_ms();
+    if (!open_interface(WifiVif.sta))
+        return lose("Radio refused the interface");
+    if (secured && !prepare_login())
+        return lose("WPA2 login could not start");
+    if (phase != Phase.starting || !find_network())
+        return;
+
+    const(ubyte)[] element = secured ? wpa2_psk_ccmp_rsn_ie[] : null;
+    link = Join.asked;
+    on_joined = &joined;
+    on_left = &left;
+    if (bk7258_wlan_join(interfaces[WifiVif.sta].vif, name.ptr, cast(ubyte)name.length, bssid.ptr, channel, element.ptr,
+        cast(ubyte)element.length) != 0)
+    {
+        link = Join.none;
+        return lose("Radio refused the request");
+    }
+    while (link == Join.asked)
+        if (!proceed())
+            return;
+    if (link != Join.accepted)
+        return lose("Network refused the station", status);
+
+    if (secured)
+    {
+        while (!login_done)
+        {
+            if (!service_login() || !proceed())
+                return;
+            // Networks answer a wrong password by dropping the station.
+            if (link != Join.accepted)
+                return lose("WPA2 login failed, check the password", status);
+        }
+    }
+    if (bk7258_wlan_authorize(peer) != 0)
+        return lose("Radio refused the login");
+    if (phase != Phase.starting)
+        return;
+    phase = Phase.online;
+    link_changed(WifiVif.sta, true);
+    publish(WifiEvent.sta_connected, null, 0);
+    while (phase == Phase.online)
+    {
+        if (link != Join.accepted)
+            lose("Network lost", status);
+        else if (!secured || service_login())
+            task_sleep(5);
+    }
+}
+
+void close()
+{
+    supplicant.hooks.auth_done = null;
+    supplicant.disconnected(0);
+    supplicant = WpaStaSupplicant.init;
+    if (link == Join.asked || link == Join.accepted)
+    {
+        bk7258_wlan_leave(interfaces[WifiVif.sta].vif, leaving);
+        for (const begun = now_ms(); link != Join.left && link != Join.refused && now_ms() - begun < leave_ms;)
+            task_sleep(5);
+    }
+    link = Join.none;
+    on_joined = null;
+    on_left = null;
+    close_interface(WifiVif.sta);
+}
+
+extern(C) void bk7258_sta_task(void*)
+{
+    for (;;)
+    {
+        join();
+        leave();
+        close();
+        if (!wanted)
+            break;
+        wanted = false;
+        phase = Phase.starting;
+    }
+    phase = Phase.idle;
+}
+
+void joined(uint outcome, const(ubyte)[6] address, ubyte index)
+{
+    if (link != Join.asked)
+        return;
+    status = outcome;
+    link = outcome ? Join.refused : Join.accepted;
+    if (outcome)
+        return;
+    peer = index;
+    bssid = address;
+    // The network sends its first login frame at once.
+    if (secured)
+        supplicant.associated(address);
+}
+
+void left(uint reason)
+{
+    status = reason;
+    link = Join.left;
+}

@@ -33,6 +33,8 @@ else version (AmebaD)
     public import urt.driver.ameba.timer;
 else version (RP2350)
     public import urt.driver.rp2350.timer;
+else version (CH32)
+    public import urt.driver.ch32.timer;
 else version (MT7621)
     public import urt.driver.mt7621.timer;
 else version (Qualcomm)

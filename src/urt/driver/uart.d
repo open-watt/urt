@@ -12,6 +12,8 @@ else version (AmebaD)
     public import urt.driver.ameba.uart;
 else version (RP2350)
     public import urt.driver.rp2350.uart;
+else version (CH32)
+    public import urt.driver.stm32.uart;
 else version (MT7621)
     public import urt.driver.mt7621.uart;
 else version (STM32)
@@ -121,6 +123,7 @@ struct UartConfig
     uint rx_latency_us = 350;   // how long a continuous stream batches before the RX event; a pause delivers at rx_gap
     ubyte rx_gap = 35;          // quiet line that delivers what preceded it, in tenths of a character
     Rs485Config rs485;
+    version (CH32) ushort rx_headroom; // bytes reserved before each RX payload, fixed at open
 }
 
 // Each backend declares a bit per setting it can run (uart_drive_modes, uart_data_bits by width, uart_parities,
@@ -377,6 +380,7 @@ Result uart_open(ref Uart uart, ubyte port, ref const UartConfig cfg, UartRxCall
 // Applies cfg to an open port at once: what the FIFOs and the line held at that moment may come out mangled either way,
 // and what is queued goes out under the new settings. A change in how the line is read ends the frame arriving then,
 // which the caller takes; no callback reports it. Pins are fixed while it is open.
+// On CH32 changing rx_headroom fails without disturbing the port. Close and reopen to change it.
 Result uart_reconfigure(ref Uart uart, ref const UartConfig cfg)
 {
     static if (num_uarts == 0)

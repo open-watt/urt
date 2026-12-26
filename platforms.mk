@@ -17,6 +17,7 @@
 #                projects set this to e.g. `third_party/urt/src`.
 #   URT_CONFIG_DIR - directory of the urt_config module that tunes uRT. Default
 #                uRT's own `config`; a consumer supplies its own to override it.
+#   CH32_MEMORY - the CH32V307 code/RAM split its option bytes select (c192_r128, ...).
 #   STM32_PART, STM32_HSE_HZ, STM32_DFU_BUTTON
 #              - STM32 board facts: memory map (platforms/stm32/stm32_<part>.ld), HSE crystal,
 #                and the button that enters the ROM bootloader.
@@ -178,6 +179,12 @@ else ifeq ($(PLATFORM),rp2350)
     PROCESSOR := cortex-m33
     STRICT_ALIGN := 0
     OS = baremetal
+else ifeq ($(PLATFORM),ch32v307)
+    # WCH CH32V307 -- QingKe V4F RV32IMAFC; the low end of flash runs from an SRAM mirror.
+    BUILDNAME := ch32v307
+    PROCESSOR := qingke-v4f
+    OS = baremetal
+    CH32_MEMORY ?= c192_r128
 else ifeq ($(PLATFORM),stm32h7)
     BUILDNAME := stm32h7
     PROCESSOR := cortex-m7
@@ -354,6 +361,12 @@ ifdef PROCESSOR
       MATTR = +m,+a,+f,+c
       MABI  = ilp32f
       OS ?= freertos
+  else ifeq ($(PROCESSOR),qingke-v4f)
+      ARCH  = riscv
+      MARCH = rv32imafc
+      MATTR = +m,+a,+f,+c,+relax,+save-restore
+      MABI  = ilp32f
+      OS ?= baremetal
   else ifeq ($(PROCESSOR),esp32c6)
       # RV32IMAC with no FPU (ESP32-C5 and C6); IDF links these soft-float.
       ARCH  = riscv
@@ -537,6 +550,11 @@ endif
 ifeq ($(PLATFORM),rp2350)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/rp2350)
 endif
+ifeq ($(PLATFORM),ch32v307)
+    URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/ch32)
+    # Peripheral IP the CH32 shares with the STM32 line.
+    URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/stm32/trng.d $(URT_SRCDIR)/urt/driver/stm32/uart.d
+endif
 ifneq ($(filter bk7231n bk7231t,$(PLATFORM)),)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/bk7231)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/wpa)
@@ -594,7 +612,7 @@ endif
 # "Tiny" targets: <~350KB RAM and <2MB flash, or no external memory at all.
 # Code gates nice-to-haves (verbose help, optional protocols) behind
 # `version (Tiny)` to minimise binary size. Override with TINY=1/0.
-ifneq ($(filter esp8266 bk7231n bk7231t esp32-c2 esp32-h2 esp32-s2,$(PLATFORM)),)
+ifneq ($(filter esp8266 bk7231n bk7231t esp32-c2 esp32-h2 esp32-s2 ch32v307,$(PLATFORM)),)
     TINY ?= 1
 endif
 ifeq ($(TINY),1)
@@ -636,6 +654,15 @@ ifeq ($(PLATFORM),ipq4018)
 endif
 ifeq ($(PLATFORM),ipq6010)
     DFLAGS := $(DFLAGS) -d-version=IPQ6010 -d-version=Qualcomm
+endif
+ifeq ($(PLATFORM),ch32v307)
+    DFLAGS := $(DFLAGS) -d-version=CH32 -d-version=CH32V307 -d-version=CRuntime_Picolibc
+    # SRAM tops out at 128 KB; urt.driver.ch32.heap sizes the TLSF control block to match.
+    TLSF_DEFINES := -DTLSF_FL_INDEX_MAX=17
+    CH32_LD_DIR := $(URT_ROOT)platforms/ch32
+    CH32_LD := $(CH32_LD_DIR)/ch32v307_$(CH32_MEMORY).ld
+    BAREMETAL_LD_DEPS := $(CH32_LD) $(CH32_LD_DIR)/ch32v307.ld
+    DFLAGS := $(DFLAGS) -L-L$(CH32_LD_DIR)
 endif
 ifdef STM32_VARIANT
     DFLAGS := $(DFLAGS) -d-version=STM32 -d-version=CRuntime_Picolibc
@@ -906,6 +933,9 @@ ifeq ($(COMPILER),ldc)
       else ifeq ($(PLATFORM),rp2350)
         BAREMETAL_DIR  := $(URT_SRCDIR)/urt/driver/rp2350
         BAREMETAL_SRCS := start.S
+      else ifeq ($(PLATFORM),ch32v307)
+        BAREMETAL_DIR  := $(URT_SRCDIR)/urt/driver/ch32
+        BAREMETAL_SRCS := start.S
       else ifdef STM32_VARIANT
         BAREMETAL_DIR  := $(URT_SRCDIR)/urt/driver/stm32
         BAREMETAL_SRCS := start.S
@@ -999,7 +1029,7 @@ ifeq ($(COMPILER),ldc)
         DFLAGS := $(DFLAGS) -release --enable-asserts $(OPTIMISE) -enable-inlining
     else ifdef BAREMETAL_DIR
         # Embedded debug/unittest: still optimize to fit in firmware partition
-        DFLAGS := $(DFLAGS) --enable-asserts -O2 -enable-inlining
+        DFLAGS := $(DFLAGS) --enable-asserts $(if $(filter ch32v307,$(PLATFORM)),$(OPTIMISE),-O2) -enable-inlining
     else ifneq ($(filter freertos baremetal,$(OS)),)
         DFLAGS := $(DFLAGS) --enable-asserts $(OPTIMISE) -enable-inlining -d-debug
     else
@@ -1049,6 +1079,10 @@ ifeq ($(NOEXCEPTIONS),1)
     NOEH_DISCARD := 0
     ifdef BAREMETAL_DIR
         NOEH_DISCARD := 1
+    endif
+    # The CH32 script discards them itself.
+    ifeq ($(PLATFORM),ch32v307)
+        NOEH_DISCARD := 0
     endif
     ifeq ($(OS),linux)
       ifneq ($(filter x86 x86_64,$(ARCH)),)

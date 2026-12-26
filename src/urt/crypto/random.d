@@ -55,6 +55,11 @@ Result crypto_random_bytes(ubyte[] dst)
         import urt.driver.stm32.trng : trng_read;
         return trng_read(dst) ? Result.success : InternalResult.failed;
     }
+    else version (CH32)
+    {
+        import urt.driver.stm32.trng : trng_read;
+        return trng_read(dst) ? Result.success : InternalResult.failed;
+    }
     else
         return InternalResult.unsupported;
 }

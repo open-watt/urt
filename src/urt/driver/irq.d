@@ -16,6 +16,8 @@ else version (AmebaD)
     public import urt.driver.ameba.irq;
 else version (RP2350)
     public import urt.driver.rp2350.irq;
+else version (CH32)
+    public import urt.driver.ch32.irq;
 else version (MT7621)
     public import urt.driver.mt7621.irq;
 else version (Qualcomm)

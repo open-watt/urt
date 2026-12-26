@@ -805,7 +805,9 @@ version (unittest) private void uart_ports_test(alias pool = urt.mem.pagepool.Po
     ports.receive(1, 'a');
     UartConfig fast = cfg;
     fast.baud_rate *= 2;
+    immutable calls = Model.rx_calls;
     ports.reconfigure(1, fast, UartRxTiming(80, 35));
+    assert(Model.rx_calls == calls, "a rate change does not signal a gap");
     assert(ports._port[1].rx_frame_open && ports._port[1].gap_ticks < slow_gap);
     ports.receive(1, 'b');
     assert(ports.gap(1) && !ports.gap(1), "a gap reports the frame it ends, once");
@@ -813,7 +815,17 @@ version (unittest) private void uart_ports_test(alias pool = urt.mem.pagepool.Po
     got = bursts(page, count);
     assert(count == 1 && got[0].length == 2 && got[0].end && cast(const(char)[])page_chain_span(page, 0, 2) == "ab");
     pool.page_free(page);
+    ports.receive(1, 'c');
+    page = ports.rx_take(1);
+    got = bursts(page, count);
+    assert(count == 1 && !got[0].end);
+    pool.page_free(page);
     ports.reconfigure(1, cfg, UartRxTiming(80, 35));
+    assert(Model.rx_calls == calls && ports.gap(1), "a frame already taken still ends at the next gap");
+    page = ports.rx_take(1);
+    got = bursts(page, count);
+    assert(count == 1 && got[0].end && !got[0].length);
+    pool.page_free(page);
 
     ports.error(1, UartError.parity);
     ports.error(1, UartError.framing);

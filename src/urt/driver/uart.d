@@ -373,9 +373,8 @@ Result uart_open(ref Uart uart, ubyte port, ref const UartConfig cfg, UartRxCall
     }
 }
 
-// Applies cfg to an open port at once: what the FIFOs and the line held at that moment may come out mangled either way,
-// and what is queued goes out under the new settings. A change in how the line is read ends the frame arriving then,
-// which the caller takes; no callback reports it. Pins are fixed while it is open.
+// Applies cfg at once. Bytes in the FIFOs or on the line may be corrupted. Queued TX uses the new settings.
+// An open RX frame continues until the next gap, timed at the new rate. Pins stay fixed while the port is open.
 Result uart_reconfigure(ref Uart uart, ref const UartConfig cfg)
 {
     static if (num_uarts == 0)
@@ -392,7 +391,8 @@ Result uart_reconfigure(ref Uart uart, ref const UartConfig cfg)
     }
 }
 
-// What was queued goes out first, boundedly; the pages the driver still held, sent or received or not, are released.
+// Drops queued TX and releases the driver's pages without waiting for the line. To finish sending, wait for
+// uart_tx_done before closing.
 void uart_close(ref Uart uart)
 {
     if (!is_open(uart))

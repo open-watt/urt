@@ -69,6 +69,7 @@ else version (Bouffalo) alias critical = Attrs!(section(".ramfunc"), no_tables);
 else version (STM32)    alias critical = Attrs!(section(".ramfunc"), no_tables);
 else version (BK7231)   alias critical = Attrs!(section(".ramfunc"), no_tables);
 else version (RP2350)   alias critical = Attrs!(section(".ramfunc"), no_tables);
+else version (CH32)     alias critical = Attrs!(section(".ramfunc"), no_tables);
 else                    enum critical;
 
 // @persist - data that survives a reset (and deep sleep / hibernate where the part has
@@ -77,6 +78,7 @@ version (ESP32_C2)      enum persist = section(".noinit");      // no RTC memory
 else version (Espressif) enum persist = section(".rtc_noinit");
 else version (Bouffalo) enum persist = section(".hbn_ram");
 else version (RP2350)   enum persist = section(".persist");
+else version (CH32)     enum persist = section(".persist");
 else version (STM32)    enum persist = section(".persist");
 else version (Beken)    enum persist = section(".persist");
 else version (MT7621)   enum persist = section(".persist");
@@ -87,6 +89,7 @@ else                    enum persist;
 version (Espressif)     enum bool has_persist = true;
 else version (Bouffalo) enum bool has_persist = true;
 else version (RP2350)   enum bool has_persist = true;
+else version (CH32)     enum bool has_persist = true;
 else version (STM32)    enum bool has_persist = true;
 else version (Beken)    enum bool has_persist = true;
 else version (MT7621)   enum bool has_persist = true;

@@ -1,13 +1,12 @@
-/// Bouffalo RISC-V crash handler (shared across BL618, BL808 D0 and BL808 M0).
+/// RISC-V crash handler, shared by every bare-metal RISC-V part.
 ///
 /// Called from _trap_exception in start.S. Prints exception info, register
 /// dump, and stack backtrace to UART0. Requires -frame-pointer=all for
 /// reliable backtrace.
 ///
 /// Register width follows size_t: 32-bit on E907 (BL618 / BL808 M0),
-/// 64-bit on C906 (BL808 D0). The uart0_* sink is selected by
-/// urt.driver.uart's version dispatch.
-module urt.driver.bl_common.exception;
+/// 64-bit on C906 (BL808 D0). Output goes through urt.driver.uart's uart0_puts.
+module urt.driver.riscv.exception;
 
 import urt.driver.baremetal.exception : walk_fp_chain;
 import urt.driver.uart;
@@ -84,50 +83,50 @@ extern(C) void _crash_handler(size_t* regs, size_t mcause, size_t mepc, size_t m
 
 private void report_exception(size_t* regs, size_t mcause, size_t mepc, size_t mtval) @nogc nothrow
 {
-    uart0_print("\n\n*** CRASH ***\nException: ");
+    print("\n\n*** CRASH ***\nException: ");
 
     size_t cause = mcause & (size_t.max >> 1);
     if (cause < 16)
-        uart0_print(exception_names[cause]);
+        print(exception_names[cause]);
     else
-        uart0_print("Unknown exception");
+        print("Unknown exception");
 
-    uart0_print(" (cause=");
-    uart0_hex(mcause);
-    uart0_print(")\n  mepc  = ");
-    uart0_hex(mepc);
-    uart0_print("\n  mtval = ");
-    uart0_hex(mtval);
+    print(" (cause=");
+    hex(mcause);
+    print(")\n  mepc  = ");
+    hex(mepc);
+    print("\n  mtval = ");
+    hex(mtval);
     version (BL808_D0) {} else
     {
         // The interrupted thread's sp in an IRQ handler, otherwise _irq_stack_top.
         size_t mscratch;
         asm @nogc nothrow { "csrr %0, mscratch" : "=r" (mscratch); }
-        uart0_print("\n  mscratch = ");
-        uart0_hex(mscratch);
+        print("\n  mscratch = ");
+        hex(mscratch);
     }
-    uart0_print("\n\nRegisters:\n");
+    print("\n\nRegisters:\n");
 
     foreach (i; 0 .. 31)
     {
-        uart0_print("  ");
-        uart0_print(rnames[i]);
-        uart0_print(" = ");
-        uart0_hex(regs[i]);
+        print("  ");
+        print(rnames[i]);
+        print(" = ");
+        hex(regs[i]);
         if ((i % 4) == 3 || i == 30)
             uart0_putc('\n');
     }
 
-    uart0_print("\nBacktrace:\n  [0] ");
-    uart0_hex(mepc);
-    uart0_print("  (faulting PC)\n");
+    print("\nBacktrace:\n  [0] ");
+    hex(mepc);
+    print("  (faulting PC)\n");
 
     void*[32] addrs = void;
     const n = walk_fp_chain(regs[7], addrs[]); // s0 = frame pointer
 
     foreach (depth, addr; addrs[0 .. n])
     {
-        uart0_print("  [");
+        print("  [");
         const d = depth + 1;
         if (d < 10)
             uart0_putc(cast(char)('0' + d));
@@ -136,10 +135,36 @@ private void report_exception(size_t* regs, size_t mcause, size_t mepc, size_t m
             uart0_putc(cast(char)('0' + d / 10));
             uart0_putc(cast(char)('0' + d % 10));
         }
-        uart0_print("] ");
-        uart0_hex(cast(size_t) addr);
+        print("] ");
+        hex(cast(size_t) addr);
         uart0_putc('\n');
     }
 
-    uart0_print("\n*** HALTED ***\n");
+    print("\n*** HALTED ***\n");
+}
+
+
+private:
+
+void print(const(char)* s)
+{
+    for (; *s; ++s)
+    {
+        if (*s == '\n')
+            uart0_puts("\r");
+        uart0_puts(s[0 .. 1]);
+    }
+}
+
+void hex(size_t val)
+{
+    char[2 + size_t.sizeof * 2] buf = void;
+    buf[0 .. 2] = "0x";
+    size_t n = 2;
+    int shift = size_t.sizeof * 8 - 4;
+    while (shift > 0 && ((val >> shift) & 0xF) == 0)
+        shift -= 4;
+    for (; shift >= 0; shift -= 4)
+        buf[n++] = "0123456789abcdef"[(val >> shift) & 0xF];
+    uart0_puts(buf[0 .. n]);
 }

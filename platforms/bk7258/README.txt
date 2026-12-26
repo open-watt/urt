@@ -56,6 +56,17 @@ On expiry the NMI handler reports the fault and requests a core reset.
 Retained memory survives this reset. If the handler stalls, the hardware
 resets the chip and clears retained memory. Both paths report watchdog.
 
+PWM
+---
+
+The BK7258 has six timers. Each line group below shares one timer and duty.
+A second independent output in the same group needs software PWM.
+
+    P18/P19/P6/P7    P22/P23    P24/P25    P32/P33    P34/P35    P36/P37
+
+P8 and P9 did not produce a waveform on the WB5E, so hardware PWM refuses
+them. The BK7239N can route any of its twelve timers to any GPIO.
+
 Console and UARTs
 -----------------
 

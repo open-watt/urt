@@ -11,6 +11,8 @@ else version (BL808_M0)
     public import urt.driver.bl808_m0.wifi;
 else version (BL618WifiAdapter)
     public import urt.driver.bl618.wifi;
+else version (IPQ4018)
+    public import urt.driver.ipq4018.wifi;
 else
     enum uint num_wifi = 0;
 
@@ -32,6 +34,10 @@ static if (!__traits(compiles, wifi_supports_apsta))
 }
 static if (!__traits(compiles, wifi_ap_follows_sta_channel))
     enum bool wifi_ap_follows_sta_channel = false;
+static if (!__traits(compiles, wifi_selects_width))
+    enum bool wifi_selects_width = false;
+static if (!__traits(compiles, wifi_selects_country))
+    enum bool wifi_selects_country = false;
 
 // May be called from task or interrupt context after deferred work becomes
 // ready, and synchronously during registration. The callback must be IRQ-safe,
@@ -148,6 +154,7 @@ struct WifiConfig
 {
     byte tx_power;       // dBm (0 = platform default)
     ubyte channel;       // fixed channel (0 = auto)
+    ubyte max_width;     // widest channel to use in MHz, where wifi_selects_width (0 = platform default)
     WifiBand band;
     ubyte[2] country;    // ISO 3166-1 alpha-2 (e.g. "US"), 0 = default
 }
@@ -169,6 +176,7 @@ struct WifiApConfig
     ubyte channel;        // 0 = auto
     ubyte max_clients = wifi_default_ap_clients;
     bool hidden;          // suppress SSID broadcast
+    bool client_isolation; // clients cannot reach each other, where the driver forwards for them
     WifiBandwidth bandwidth;
 }
 

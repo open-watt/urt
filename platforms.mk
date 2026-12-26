@@ -533,6 +533,7 @@ else ifeq ($(CONFIG)$(filter windows linux ubuntu freebsd,$(OS)),unittest$(OS))
     # Hosted tests exercise the identity and reset paths without hardware.
     URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ameba/identity.d
     URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ameba/reset.d
+    URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ipq4018/firmware.d
 endif
 ifeq ($(PLATFORM),rp2350)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/rp2350)
@@ -551,7 +552,7 @@ ifeq ($(PLATFORM),mt7621)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/mt7621)
 endif
 ifeq ($(PLATFORM),ipq4018)
-    URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/ipq4018 $(URT_SRCDIR)/urt/driver/qualcomm)
+    URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/ipq4018 $(URT_SRCDIR)/urt/driver/qualcomm $(URT_SRCDIR)/urt/driver/wpa)
 endif
 ifeq ($(PLATFORM),ipq6010)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/ipq6010 $(URT_SRCDIR)/urt/driver/qualcomm)

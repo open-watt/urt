@@ -2,6 +2,7 @@ module urt.driver.bk7258.reset;
 
 import core.volatile : volatileStore;
 import urt.driver.bk7258 : pmu_base, reg_read, reg_write;
+import urt.driver.bk7258.flash : reads_restore;
 import urt.driver.reset : ResetCause;
 
 nothrow @nogc:
@@ -11,6 +12,7 @@ noreturn chip_reset()
 {
     asm nothrow @nogc { "cpsid i" ::: "memory"; }
     set_reason(reason_software);
+    reads_restore();
     asm nothrow @nogc { "dsb sy" ::: "memory"; }
     volatileStore(cast(uint*)0xe000_ed0c, 0x05fa_0004u);    // AIRCR SYSRESETREQ
     asm nothrow @nogc { "dsb sy" ::: "memory"; }

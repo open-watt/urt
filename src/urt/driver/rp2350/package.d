@@ -103,6 +103,11 @@ extern(C) void sys_init()
 
     __register_frame_info(&__eh_frame_start, &__eh_frame_object);
     ticks_init();
+    version (StockFreeRTOS)
+    {
+        import urt.driver.irq : init_kernel_priorities, irq_max;
+        init_kernel_priorities(irq_max);
+    }
     mtime_init();
 
     uart0_hw_puts("RP2350: ready\r\n");

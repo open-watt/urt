@@ -1,7 +1,12 @@
-// STM32 hardware RNG. F4/F7 clock it from PLLQ at 48 MHz, H7 from HSI48; sys_init starts both.
+// STM32 hardware RNG, also the CH32's. F4/F7 clock it from PLLQ at 48 MHz, H7 from HSI48; sys_init starts both.
 module urt.driver.stm32.trng;
 
-import urt.driver.stm32 : clock_enable, rcc_ahb2enr, reg_read, reg_write;
+version (CH32)
+    import urt.driver.ch32 : clock_enable, rcc_ahb2enr = rcc_ahbpcenr;
+else
+    import urt.driver.stm32 : clock_enable, rcc_ahb2enr;
+
+import core.volatile;
 
 nothrow @nogc:
 
@@ -9,7 +14,7 @@ bool trng_read(ubyte[] dst)
 {
     if (!_enabled)
     {
-        clock_enable(rcc_ahb2enr, 6);
+        clock_enable(rcc_ahb2enr, rng_clock_bit);
         restart();
         _enabled = true;
     }
@@ -30,7 +35,14 @@ bool trng_read(ubyte[] dst)
 
 private:
 
-version (STM32H7)
+version (CH32)
+    enum uint rng_clock_bit = 9;
+else
+    enum uint rng_clock_bit = 6;
+
+version (CH32)
+    enum ulong rng_base = 0x4002_3C00;
+else version (STM32H7)
     enum ulong rng_base = 0x4802_1800;
 else
     enum ulong rng_base = 0x5006_0800;
@@ -50,6 +62,14 @@ enum uint ready_spins = 1_000_000;
 
 __gshared bool _enabled;
 __gshared uint _last;
+
+uint reg_read(ulong addr)
+    => volatileLoad(cast(uint*)cast(size_t)addr);
+
+void reg_write(ulong addr, uint value)
+{
+    volatileStore(cast(uint*)cast(size_t)addr, value);
+}
 
 // The first word after enable is never handed out; it primes the repetition check.
 void restart()

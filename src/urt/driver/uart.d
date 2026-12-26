@@ -12,6 +12,8 @@ else version (AmebaD)
     public import urt.driver.ameba.uart;
 else version (RP2350)
     public import urt.driver.rp2350.uart;
+else version (CH32)
+    public import urt.driver.stm32.uart;
 else version (MT7621)
     public import urt.driver.mt7621.uart;
 else version (STM32)
@@ -118,9 +120,10 @@ struct UartConfig
     ubyte rx_gpio = ubyte.max;  // GPIO pin for RX (max = platform default)
     ubyte rts_gpio = ubyte.max; // GPIO pin for RTS (max = platform default)
     ubyte cts_gpio = ubyte.max; // GPIO pin for CTS (max = platform default)
-    uint rx_latency_us = 350;   // how long a continuous stream batches before the RX event; a pause delivers at rx_gap
+    uint rx_latency_us = 1000;  // how long a continuous stream batches before the RX event; a pause delivers at rx_gap
     ubyte rx_gap = 35;          // quiet line that delivers what preceded it, in tenths of a character
     Rs485Config rs485;
+    version (CH32) ushort rx_headroom;
 }
 
 // Each backend declares a bit per setting it can run (uart_drive_modes, uart_data_bits by width, uart_parities,
@@ -525,9 +528,9 @@ void uart0_puts(const(char)[] s)
 unittest
 {
     UartConfig c;
-    assert(uart_frame_bits(c) == 10 && uart_rx_chars(c) == 4 && uart_rx_gap_bits(c) == 35, "8N1 at 115200: 4 characters in 350 us, a 35-bit gap");
+    assert(uart_frame_bits(c) == 10 && uart_rx_chars(c) == 11 && uart_rx_gap_bits(c) == 35, "8N1 at 115200: 11 characters in 1 ms, a 35-bit gap");
     c.baud_rate = 2_000_000;
-    assert(uart_rx_chars(c) == 70 && uart_chars_us(c, 16) == 80, "16 characters take 80 us at 2 Mbaud");
+    assert(uart_rx_chars(c) == 200 && uart_chars_us(c, 16) == 80, "16 characters take 80 us at 2 Mbaud");
     c.parity = Parity.even;
     c.stop_bits = StopBits.two;
     assert(uart_frame_bits(c) == 12 && uart_rx_gap_bits(c) == 42 && uart_gap_tenths(c, 32) == 27, "8E2 frames are 12 bits");

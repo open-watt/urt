@@ -1,12 +1,12 @@
 // GPIO driver. Software-GPIO primitives plus per-pin function muxing
-// for SoCs that support it (BL6xx, BL8xx, BK7231, RP2350, STM32). On
+// for SoCs that support it (BL6xx, BL8xx, BK7231, CH32, RP2350, STM32). On
 // targets that route via signal matrix (ESP32) or have no pin concept
 // (Windows/POSIX without sysfs), has_pin_function_muxing is false and
 // gpio_set_function is not declared.
 //
 // Pin numbering is a flat uint per SoC. STM32 packs port and pin as
 // (port * 16 + pin_in_port) so PA9 = 9, PB3 = 19, PE15 = 79. Other
-// SoCs use linear pin numbers from 0.
+// SoCs use linear pin numbers from 0; CH32 numbers as STM32 does.
 //
 // num_gpio is a compile-time upper bound (exact on SoCs with fixed
 // pin counts; on hosted targets like Linux SBC it is a static cap and
@@ -59,6 +59,8 @@ else version (RP2350)
     public import urt.driver.rp2350.gpio;
 else version (linux)
     public import urt.driver.posix.gpio;
+else version (CH32)
+    public import urt.driver.ch32.gpio;
 else
 {
     enum uint num_gpio = 0;

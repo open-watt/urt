@@ -1,14 +1,27 @@
-// F4 has the SR/DR register layout, F7 and H7 the ISR/RDR/TDR one; status bit positions agree.
+// F4 and the CH32 have the SR/DR register layout, F7 and H7 the ISR/RDR/TDR one; status bit positions agree.
 // Port n is the (n+1)th U(S)ART: 0 = USART1, 5 = USART6, 6 = UART7; on H7, port 8 is LPUART1.
 module urt.driver.stm32.uart;
 
 import urt.driver.gpio : Pull;
 import urt.driver.irq : irq_critical, irq_handler_set, irq_line_disable, irq_line_enable;
-import urt.driver.stm32 : clock_enable, pclk1_hz, pclk2_hz, rcc_apb1enr, rcc_apb2enr, reg_read, reg_write;
-import urt.driver.stm32.gpio : gpio_set_function;
+version (CH32)
+{
+    import urt.driver.ch32 : afio_remap2, clock_enable, pclk1_hz, pclk2_hz, rcc_apb1enr = rcc_apb1pcenr, rcc_apb2enr = rcc_apb2pcenr;
+    import core.volatile : volatileLoad, volatileStore;
+
+    import urt.driver.ch32.dma;
+    import urt.driver.ch32.timer : mtime_freq_hz, mtime_read, oneshot_ack, oneshot_init, oneshot_start;
+    import urt.driver.uart : uart_frame_bits;
+    import urt.driver.ch32.gpio : gpio_input_init, gpio_output_init, gpio_output_set, gpio_set_function, num_gpio;
+}
+else
+{
+    import urt.driver.stm32 : clock_enable, pclk1_hz, pclk2_hz, rcc_apb1enr, rcc_apb2enr, reg_read, reg_write;
+    import urt.driver.stm32.gpio : gpio_output_init, gpio_output_set, gpio_set_function, num_gpio;
+}
 import urt.driver.uart : DriveMode, FlowControl, Parity, StopBits, UartConfig, UartCounters, UartError, UartRxCallback,
     UartRxTiming, UartTxCallback, uart_chars_us, uart_rate_close, uart_rx_chars, uart_rx_gap_bits;
-import urt.driver.uart_core : UartPorts, puts_stall_spins;
+import urt.driver.uart_core : UartPorts, puts_stall_spins, rx_tag_size;
 import urt.mem.page : Page;
 
 nothrow @nogc:
@@ -16,6 +29,8 @@ nothrow @nogc:
 version (STM32F4)      enum uint num_uarts = 6;
 else version (STM32H7) enum uint num_uarts = 9;
 else                   enum uint num_uarts = 8;
+
+version (EbyteNB183) enum uint console_uart = 3;
 
 enum uint uart_drive_modes = 1 << DriveMode.interrupt;
 enum uint uart_data_bits = 1 << 8;
@@ -36,7 +51,10 @@ bool uart_hw_init(uint id, UartConfig cfg)
     immutable ubyte rx_af = route_af(id, Signal.rx, rx);
     immutable ubyte rts_af = flow ? route_af(id, Signal.rts, cfg.rts_gpio) : 0;
     immutable ubyte cts_af = flow ? route_af(id, Signal.cts, cfg.cts_gpio) : 0;
-    immutable ubyte de_af = cfg.rs485.enabled ? route_af(id, Signal.rts, cfg.rs485.de_gpio) : 0;
+    static if (legacy_usart)
+        immutable ubyte de_af = cfg.rs485.enabled && cfg.rs485.de_gpio >= num_gpio ? ubyte.max : 0;
+    else
+        immutable ubyte de_af = cfg.rs485.enabled ? route_af(id, Signal.rts, cfg.rs485.de_gpio) : 0;
     if (tx_af == ubyte.max || rx_af == ubyte.max || rts_af == ubyte.max || cts_af == ubyte.max || de_af == ubyte.max)
         return false;
 
@@ -59,15 +77,26 @@ bool uart_hw_init(uint id, UartConfig cfg)
     if (cfg.rs485.enabled)
     {
         static if (legacy_usart)
-            return false;
+        {
+            if (cfg.rs485.de_assert_us || cfg.rs485.de_deassert_us || cfg.rs485.turnaround_us)
+                return false;
+        }
         else if (cfg.rs485.turnaround_us || !de_unit_hz)
             return false;
     }
 
+    version (CH32)
+    {
+        if (rx_af != tx_af || (flow && (rts_af != tx_af || cts_af != tx_af)))
+            return false;
+        if (id >= first_remap2_port)
+            afio_remap2(16 + 2 * (id - first_remap2_port), tx_af);
+    }
+
     immutable base = uart_base[id];
     clock_enable(clock_reg[id], clock_bit[id]);
-    gpio_set_function(tx, tx_af);
-    gpio_set_function(rx, rx_af, Pull.up);
+    output_function(tx, tx_af);
+    input_function(rx, rx_af);
     reg_write(base + cr1, 0);
 
     uint c1 = cr1_ue | cr1_te | cr1_re;
@@ -84,8 +113,8 @@ bool uart_hw_init(uint id, UartConfig cfg)
     uint c3 = 0;
     if (flow)
     {
-        gpio_set_function(cfg.rts_gpio, rts_af);
-        gpio_set_function(cfg.cts_gpio, cts_af, Pull.up);
+        output_function(cfg.rts_gpio, rts_af);
+        input_function(cfg.cts_gpio, cts_af);
         c3 |= cr3_rtse | cr3_ctse;
     }
 
@@ -96,7 +125,13 @@ bool uart_hw_init(uint id, UartConfig cfg)
     }
     reg_write(base + brr, div);
 
-    static if (!legacy_usart)
+    static if (legacy_usart)
+    {
+        _de[id] = SoftDe(cfg.rs485.enabled, cfg.rs485.de_active_high, false, cfg.rs485.de_gpio);
+        if (cfg.rs485.enabled)
+            gpio_output_init(cfg.rs485.de_gpio, !cfg.rs485.de_active_high);
+    }
+    else
     {
         if (cfg.rs485.enabled)
         {
@@ -123,6 +158,11 @@ bool uart_hw_init(uint id, UartConfig cfg)
     return true;
 }
 
+version (UartBench) void uart_loopback(uint id)
+{
+    reg_write(uart_base[id] + cr3, reg_read(uart_base[id] + cr3) | 1 << 3);
+}
+
 bool uart_hw_open(uint id, ref const UartConfig cfg, UartRxCallback rx_cb, UartTxCallback tx_cb)
 {
     if (!_ports.acquire(id, cfg))
@@ -132,11 +172,30 @@ bool uart_hw_open(uint id, ref const UartConfig cfg, UartRxCallback rx_cb, UartT
         _ports.release(id);
         return false;
     }
-    static if (!has_fifo)
+    static if (has_dma)
+    {
+        if (!rx_ring_open(id, cfg.rx_headroom))
+        {
+            reg_write(uart_base[id] + cr1, 0);
+            _ports.release(id);
+            return false;
+        }
+    }
+    else static if (!has_fifo)
         _rx_count[id] = 0;
     _ports.start(id, rx_cb, tx_cb, rx_timing(id, cfg));
     irq_handler_set(uart_irq[id], &uart_isr);
     irq_line_enable(uart_irq[id]);
+    static if (has_dma)
+    {
+        immutable ubyte[2] channels = [rx_dma[id], tx_dma[id]];
+        foreach (channel; channels)
+        {
+            irq_handler_set(dma_irq(channel), &dma_isr);
+            irq_line_enable(dma_irq(channel));
+        }
+        oneshot_init(&gap_isr);
+    }
     arm(id);
     return true;
 }
@@ -145,13 +204,22 @@ bool uart_hw_reconfigure(uint id, ref const UartConfig cfg)
 {
     {
         auto guard = irq_critical();
+        static if (has_dma)
+        {
+            tx_abort(id);
+            rx_deliver(id);
+        }
         if (!uart_hw_init(id, cfg))
+        {
+            static if (has_dma)
+                tx_fill(id);
             return false;
-        static if (!has_fifo)
+        }
+        static if (!has_fifo && !has_dma)
             _rx_count[id] = 0;
+        _ports.reconfigure(id, cfg, rx_timing(id, cfg));
         arm(id);
     }
-    _ports.reconfigure(id, cfg, rx_timing(id, cfg));
     _ports.kick(id);
     return true;
 }
@@ -159,8 +227,22 @@ bool uart_hw_reconfigure(uint id, ref const UartConfig cfg)
 void uart_hw_close(uint id)
 {
     irq_line_disable(uart_irq[id]);
+    static if (has_dma)
+    {
+        immutable ubyte[2] channels = [rx_dma[id], tx_dma[id]];
+        foreach (channel; channels)
+        {
+            irq_line_disable(dma_irq(channel));
+            dma_stop(channel);
+        }
+        _tx_length[id] = 0;
+        page_free(_rx_ring[id].page);
+        _rx_ring[id] = RxRing.init;
+    }
     reg_write(uart_base[id] + cr1, 0);
     reg_write(uart_base[id] + cr3, 0);
+    static if (legacy_usart)
+        drive_enable(id, false);
     _ports.release(id);
 }
 
@@ -177,7 +259,16 @@ UartRxTiming uart_hw_rx_timing(uint id)
     => _ports.timing(id);
 
 size_t uart_hw_tx_pending(uint id)
-    => _ports.tx_pending(id);
+{
+    static if (has_dma)
+    {
+        auto guard = irq_critical();
+        immutable size_t sent = _tx_length[id] ? _tx_length[id] - dma_remaining(tx_dma[id]) : 0;
+        return _ports.tx_pending(id) - sent;
+    }
+    else
+        return _ports.tx_pending(id);
+}
 
 UartCounters uart_hw_counters(uint id)
     => _ports.counters(id);
@@ -208,7 +299,10 @@ void uart0_hw_puts(const(char)[] s)
                 tx_fill(console_uart);
             else
                 reg_write(base + tdr, s[i++]);
-            spins = 0;
+            static if (has_dma)
+                spins = _tx_length[console_uart] ? spins + 1 : 0;
+            else
+                spins = 0;
         }
         else
             ++spins;
@@ -225,14 +319,65 @@ void arm(uint id)
     immutable uint c1 = reg_read(base + cr1);
     static if (has_fifo)
         enum uint rx_ie3 = cr3_rxftie, rx_ie1 = 0;
+    else static if (has_dma)
+    {
+        enum uint rx_ie3 = cr3_dmar | cr3_dmat, rx_ie1 = cr1_rxneie;
+        RxRing* ring = &_rx_ring[id];
+        ring.seen = 0;
+        ring.quiet = false;
+        ring.slice_end = 0;
+        dma_start(rx_dma[id], cast(size_t)(uart_base[id] + rdr), ring.bytes, ring.size, dma_mem_step | dma_urgent | (ring.slice < ring.character * 256 ? dma_irq_half : 0) | dma_irq_done);
+    }
     else
         enum uint rx_ie3 = 0, rx_ie1 = cr1_rxneie;
     reg_write(base + cr3, reg_read(base + cr3) | cr3_eie | rx_ie3);
-    reg_write(base + cr1, c1 | rx_ie1 | (c1 & cr1_pce ? cr1_peie : 0) | gap_ie(id));
+    reg_write(base + cr1, c1 | rx_ie1 | (c1 & cr1_pce ? cr1_peie : 0) | (has_dma ? 0 : gap_ie(id)));
 }
 
-version (STM32F4) enum legacy_usart = true;
-else              enum legacy_usart = false;
+version (STM32F4)   enum legacy_usart = true;
+else version (CH32) enum legacy_usart = true;
+else                enum legacy_usart = false;
+
+// The CH32 routes a port by AFIO remap, not per pin: its inputs are plain pulled-up inputs, and the route's af is the remap.
+version (CH32)
+{
+    enum uint first_remap2_port = 3;    // UART4 onwards remap in PCFR2, two bits each from bit 16
+
+    void output_function(uint pin, uint)
+    {
+        gpio_set_function(pin, 0);
+    }
+
+    void input_function(uint pin, uint)
+    {
+        gpio_input_init(pin, Pull.up);
+    }
+
+    // 16-bit registers on a 32-bit stride.
+    uint reg_read(ulong addr)
+    {
+        import core.volatile : volatileLoad;
+        return volatileLoad(cast(ushort*)cast(size_t)addr);
+    }
+
+    void reg_write(ulong addr, uint value)
+    {
+        import core.volatile : volatileStore;
+        volatileStore(cast(ushort*)cast(size_t)addr, cast(ushort)value);
+    }
+}
+else
+{
+    void output_function(uint pin, uint af)
+    {
+        gpio_set_function(pin, af);
+    }
+
+    void input_function(uint pin, uint af)
+    {
+        gpio_set_function(pin, af, Pull.up);
+    }
+}
 
 // F4 has no receiver timeout and takes the one-character IDLE line as its gap; F7 and H7 time 3.5
 // characters, save LPUART1, which has no timeout either.
@@ -256,7 +401,15 @@ enum uint st_idle = 1 << 4;
 
 // The H7 U(S)ARTs and LPUART1 have 16-byte FIFOs: RX interrupts at a fill threshold, TX once half the
 // FIFO is free.
+// The CH32 has none, and moves both directions by DMA.
 // TODO: F4 and F7 have none and take an interrupt per byte; RX wants circular DMA with IDLE/RTO (TODO.md).
+version (NoUartDma)
+    enum bool has_dma = false;
+else version (CH32)
+    enum bool has_dma = true;
+else
+    enum bool has_dma = false;
+
 version (STM32H7)
 {
     enum bool has_fifo = true;
@@ -294,12 +447,15 @@ static if (has_fifo)
 enum uint cr1_re     = 1 << 2;
 enum uint cr1_te     = 1 << 3;
 enum uint cr1_rxneie = 1 << 5;
+enum uint cr1_tcie   = 1 << 6;
 enum uint cr1_txeie  = 1 << 7;
 enum uint cr1_peie   = 1 << 8;
 enum uint cr1_ps     = 1 << 9;
 enum uint cr1_pce    = 1 << 10;
 enum uint cr1_m      = 1 << 12;
 enum uint cr3_eie    = 1 << 0;
+enum uint cr3_dmar   = 1 << 6;
+enum uint cr3_dmat   = 1 << 7;
 enum uint cr3_rtse   = 1 << 8;
 enum uint cr3_ctse   = 1 << 9;
 
@@ -321,7 +477,19 @@ static immutable UartError[16] sr_errors = () {
 
 enum uint pa = 0, pb = 16, pc = 32, pd = 48, pe = 64, pf = 80, pg = 96, ph = 112, pi = 128, pj = 144, pk = 160;
 
-static if (has_lpuart)
+version (CH32)
+{
+    static immutable ulong[8] uart_base = [
+        0x4001_3800, 0x4000_4400, 0x4000_4800, 0x4000_4C00,
+        0x4000_5000, 0x4000_1800, 0x4000_1C00, 0x4000_2000,
+    ];
+    static immutable ubyte[8] clock_reg = [rcc_apb2enr, rcc_apb1enr, rcc_apb1enr, rcc_apb1enr, rcc_apb1enr, rcc_apb1enr, rcc_apb1enr, rcc_apb1enr];
+    static immutable ubyte[8] clock_bit = [14, 17, 18, 19, 20, 6, 7, 8];
+    static immutable ubyte[8] uart_irq = [53, 54, 55, 68, 69, 87, 88, 89];
+    static immutable ubyte[8] default_tx = [pa + 9, pa + 2, pb + 10, pc + 10, pc + 12, pc + 0, pc + 2, pc + 4];
+    static immutable ubyte[8] default_rx = [pa + 10, pa + 3, pb + 11, pc + 11, pd + 2, pc + 1, pc + 3, pc + 5];
+}
+else static if (has_lpuart)
 {
     static immutable ulong[9] uart_base = [
         0x4001_1000, 0x4000_4400, 0x4000_4800, 0x4000_4C00,
@@ -347,11 +515,62 @@ else
 }
 
 __gshared UartPorts!(num_uarts, 0, tx_idle, tx_fill) _ports;
-static if (!has_fifo)
+static if (has_dma)
+{
+    import urt.mem.pagepool : page_alloc, page_alloc_isr, page_free, page_payload_size;
+
+    static immutable ubyte[num_uarts] rx_dma = [dma1 + 4, dma1 + 5, dma1 + 2, dma2 + 2, dma2 + 1, dma2 + 6, dma2 + 8, dma2 + 10];
+    static immutable ubyte[num_uarts] tx_dma = [dma1 + 3, dma1 + 6, dma1 + 1, dma2 + 4, dma2 + 3, dma2 + 5, dma2 + 7, dma2 + 9];
+
+    // The port a channel serves, doubled, plus one for TX.
+    static immutable ubyte[num_dma_channels] dma_use = () {
+        ubyte[num_dma_channels] use;
+        foreach (id; 0 .. num_uarts)
+        {
+            use[rx_dma[id]] = cast(ubyte)(id * 2);
+            use[tx_dma[id]] = cast(ubyte)(id * 2 + 1);
+        }
+        return use;
+    }();
+
+    // The DMA circles the ring, interrupting at its middle and its end; those and the gap copy what arrived to the
+    // port's pages. The gap starts as the USART's one idle character, and one timer shared by the ports times the rest. The ring is twice the RX latency, which is so also the longest the interrupts may be held off.
+    // The page the DMA fills. It is handed on as it stands when the line goes idle, when its first byte has waited the
+    // latency out, or when it is half full, and the DMA goes on in a new one; the room left covers a late interrupt.
+    struct RxRing
+    {
+        Page* page;
+        ushort size;        // of the transfer
+        ushort seen;        // bytes of it accounted for
+        bool quiet;         // nothing has arrived since the line went idle
+        uint character;     // timer ticks
+        uint gap_rest;      // timer ticks from the idle character to the end of the frame
+        uint slice;         // timer ticks a byte may wait while more arrive
+        ulong gap_end;
+        ulong slice_end;    // zero while none is timed
+
+    nothrow @nogc:
+        inout(ubyte)* bytes() inout
+            => cast(inout(ubyte)*)page + page.offset;
+    }
+
+    __gshared RxRing[num_uarts] _rx_ring;
+    __gshared bool _rx_untimed;                 // a port wants the timer sooner than it is set for
+    __gshared ushort[num_uarts] _tx_length;     // of the transfer under way, zero when none is
+}
+else static if (!has_fifo)
     __gshared ushort[num_uarts] _rx_chars, _rx_count;
 
-uint fck(uint id) pure
-    => id == 0 || id == 5 ? pclk2_hz : pclk1_hz;
+version (CH32)
+{
+    uint fck(uint id) pure
+        => id == 0 ? pclk2_hz : pclk1_hz;
+}
+else
+{
+    uint fck(uint id) pure
+        => id == 0 || id == 5 ? pclk2_hz : pclk1_hz;
+}
 
 
 bool has_receiver_timeout(uint id) pure
@@ -385,6 +604,15 @@ UartRxTiming rx_timing(uint id, ref const UartConfig cfg)
     immutable ubyte gap = has_receiver_timeout(id) ? cfg.rx_gap : 10;
     static if (has_fifo)
         return UartRxTiming(uart_chars_us(cfg, rx_level_bytes[rx_level(chars)]), gap);
+    else static if (has_dma)
+    {
+        immutable uint rest = cfg.rx_gap > 10 ? cfg.rx_gap - 10 : 0;
+        _rx_ring[id].character = cast(uint)(ulong(uart_frame_bits(cfg)) * mtime_freq_hz / cfg.baud_rate);
+        _rx_ring[id].gap_rest = cast(uint)(ulong(rest) * uart_frame_bits(cfg) * mtime_freq_hz / (10 * ulong(cfg.baud_rate)));
+        _rx_ring[id].slice = chars * _rx_ring[id].character;
+        _rx_ring[id].size = cast(ushort)(page_payload_size(0) - rx_tag_size - _rx_ring[id].page.headroom);
+        return UartRxTiming(uart_chars_us(cfg, chars < _rx_ring[id].size / 2 ? chars : _rx_ring[id].size / 2), cfg.rx_gap);
+    }
     else
     {
         _rx_chars[id] = cast(ushort)(chars < ushort.max ? chars : ushort.max);
@@ -467,8 +695,24 @@ static assert(() {
     return true;
 }(), "every port's default pins carry its TX and RX");
 
+// The CH32's af is the port's AFIO remap; only the default pins and the remaps WCH's own code exercises
+// (the 8-UART server's USART6 on PE10/PE11) are listed until the reference manual's tables are to hand.
+version (CH32)
+{
+    static immutable UartRoute[18] uart_routes = [
+        UartRoute(pa + 9, 0, Signal.tx, 0), UartRoute(pa + 10, 0, Signal.rx, 0),
+        UartRoute(pa + 2, 1, Signal.tx, 0), UartRoute(pa + 3, 1, Signal.rx, 0),
+        UartRoute(pb + 10, 2, Signal.tx, 0), UartRoute(pb + 11, 2, Signal.rx, 0),
+        UartRoute(pc + 10, 3, Signal.tx, 0), UartRoute(pc + 11, 3, Signal.rx, 0),
+        UartRoute(pc + 12, 4, Signal.tx, 0), UartRoute(pd + 2, 4, Signal.rx, 0),
+        UartRoute(pc + 0, 5, Signal.tx, 0), UartRoute(pc + 1, 5, Signal.rx, 0),
+        UartRoute(pe + 10, 5, Signal.tx, 2), UartRoute(pe + 11, 5, Signal.rx, 2),
+        UartRoute(pc + 2, 6, Signal.tx, 0), UartRoute(pc + 3, 6, Signal.rx, 0),
+        UartRoute(pc + 4, 7, Signal.tx, 0), UartRoute(pc + 5, 7, Signal.rx, 0),
+    ];
+}
 // Generated by tools/stm32_uart_routes.py from ST's STM32_open_pin_data, the CubeMX pin database.
-version (STM32H7)
+else version (STM32H7)
 {
     static immutable UartRoute[83] uart_routes = [
         UartRoute(pa + 9, 0, Signal.tx, 7), UartRoute(pb + 6, 0, Signal.tx, 7), UartRoute(pb + 14, 0, Signal.tx, 4),
@@ -597,23 +841,281 @@ else
     enum uint tx_ie_reg = cr1, tx_ie = cr1_txeie;
 }
 
-// Caller holds interrupts off, or runs in the ISR.
+static if (has_dma)
+{
+    bool rx_ring_open(uint id, ushort headroom)
+    {
+        if (headroom + rx_tag_size >= page_payload_size(0))
+            return false;
+        _rx_ring[id].page = page_alloc(0, 1, headroom, page_payload_size(0) - headroom);
+        return _rx_ring[id].page !is null;
+    }
+
+    // Notices what arrived since the last look.
+    void rx_look(uint id, uint length)
+    {
+        RxRing* ring = &_rx_ring[id];
+        if (length == ring.seen)
+            return;
+        ring.seen = cast(ushort)length;
+        // IDLE stood until the first byte after it, and does not rise for that byte alone, so the timer looks for its end.
+        ring.quiet = (reg_read(uart_base[id] + cr1) & cr1_rxneie) != 0;
+        immutable ulong now = mtime_read();
+        ring.gap_end = now + ring.character + ring.gap_rest;
+        if (!ring.slice_end)
+        {
+            ring.slice_end = now + ring.slice;
+            _rx_untimed = true;
+        }
+        _rx_untimed |= ring.quiet;
+        rx_watch(id, cr1_idleie);
+    }
+
+    void rx_look(uint id)
+    {
+        rx_look(id, _rx_ring[id].size - dma_remaining(rx_dma[id]));
+    }
+
+    // Points the DMA at the ring's page and returns what was left of the last transfer. The USART keeps the byte that arrives
+    // meanwhile and asks for it after, so this must be done within a character. The USART stops asking first: a request the
+    // channel had taken when it stopped is served again when it goes on.
+    uint rx_retarget(uint id)
+    {
+        DmaChannel* dma = dma_registers(rx_dma[id]);
+        uint* control = cast(uint*)(uart_base[id] + cr3);
+        immutable uint memory = cast(uint)cast(size_t)_rx_ring[id].bytes, length = _rx_ring[id].size;
+        immutable uint on = volatileLoad(control), off = on & ~cr3_dmar;
+        immutable uint mode = volatileLoad(&dma.cfgr), stopped = mode & ~dma_enable;
+        volatileStore(control, off);
+        volatileLoad(control);
+        volatileLoad(&dma.cntr);                // a request already taken is served by then
+        volatileStore(&dma.cfgr, stopped);
+        immutable uint left = volatileLoad(&dma.cntr) & 0xFFFF;
+        volatileStore(&dma.cntr, length);
+        volatileStore(&dma.maddr, memory);
+        volatileStore(&dma.cfgr, mode);
+        volatileStore(control, on);
+        dma_take_flags(rx_dma[id]);
+        return left;
+    }
+
+    // Hands the page on and gives the DMA the next. With none to give, the DMA keeps the page while it has room.
+    bool rx_deliver(uint id)
+    {
+        RxRing* ring = &_rx_ring[id];
+        rx_look(id);
+        if (!ring.seen)
+            return false;
+        Page* next = page_alloc_isr(0, 1, ring.page.headroom, page_payload_size(0) - ring.page.headroom);
+        if (!next)
+        {
+            if (ring.seen < ring.size)
+                return false;
+            _ports.error(id, UartError.overrun);
+            rx_retarget(id);
+            ring.seen = 0;
+            return true;
+        }
+        Page* page = ring.page;
+        ring.page = next;
+        immutable uint length = ring.size - rx_retarget(id);
+        rx_look(id, length);
+        ring.seen = 0;
+        ring.slice_end = mtime_read() + ring.slice;
+        _rx_untimed = true;
+        page.length = cast(ushort)length;
+        _ports.receive_page(id, page);
+        return true;
+    }
+
+    // Waits for the line to go idle, or for the first byte after it did.
+    void rx_watch(uint id, uint enable)
+    {
+        immutable reg = uart_base[id] + cr1;
+        immutable uint c1 = reg_read(reg);
+        if (!(c1 & enable))
+            reg_write(reg, (c1 & ~(cr1_idleie | cr1_rxneie)) | enable);
+    }
+
+    // The USART saw one idle character, which delivers what arrived. Bytes that follow before the rest of the gap passes
+    // belong to the same frame.
+    void rx_idle(uint id, uint wait)
+    {
+        RxRing* ring = &_rx_ring[id];
+        ring.quiet = true;
+        ring.gap_end = mtime_read() + wait + ring.gap_rest;
+        _rx_untimed = true;
+    }
+
+    // Hands on what has waited long enough, ends the frames whose gap has passed, and times the next.
+    void gap_service()
+    {
+        _rx_untimed = false;
+        ulong next = ulong.max;
+        foreach (uint id; 0 .. num_uarts)
+        {
+            RxRing* ring = &_rx_ring[id];
+            if (!ring.quiet && !ring.slice_end)
+                continue;
+            immutable ulong now = mtime_read();
+            bool notify;
+            // A lone-byte timeout is provisional. If DMA advanced, the line was busy.
+            if (ring.quiet && now >= ring.gap_end)
+                rx_look(id);
+            if ((ring.quiet && now >= ring.gap_end) || (ring.slice_end && now >= ring.slice_end))
+            {
+                notify = rx_deliver(id);
+                if (!notify)
+                    ring.slice_end = ring.seen ? now + mtime_freq_hz / 1000 : 0;    // no page to be had: try again
+                if (ring.quiet && now >= ring.gap_end)
+                {
+                    if (ring.seen)
+                        ring.gap_end = ring.slice_end;
+                    else
+                    {
+                        ring.quiet = false;
+                        ring.slice_end = 0;
+                        notify |= _ports.gap(id);
+                    }
+                }
+                if (notify)
+                    _ports.notify(id);
+            }
+            if (ring.quiet && ring.gap_end < next)
+                next = ring.gap_end;
+            if (ring.slice_end && ring.slice_end < next)
+                next = ring.slice_end;
+        }
+        _rx_untimed = false;
+        if (next != ulong.max)
+            oneshot_start(next);
+    }
+
+    void gap_isr(uint)
+    {
+        oneshot_ack();
+        gap_service();
+    }
+
+    // Stops the transfer under way, leaving what it had not sent at the head of the queue.
+    void tx_abort(uint id)
+    {
+        immutable uint length = _tx_length[id];
+        if (!length)
+            return;
+        immutable uint channel = tx_dma[id];
+        immutable uint sent = length - dma_remaining(channel);
+        dma_stop(channel);
+        _tx_length[id] = 0;
+        if (sent)
+            _ports.tx_advance(id, sent);
+    }
+
+    void dma_isr(uint irq)
+    {
+        immutable uint use = dma_use[dma_channel(irq)];
+        immutable uint id = use >> 1;
+        if (use & 1)
+        {
+            dma_take_flags(tx_dma[id]);
+            tx_fill(id);
+        }
+        else
+        {
+            // A page handed on since the interrupt was raised took its flags.
+            if (!dma_take_flags(rx_dma[id]))
+                return;
+            immutable bool delivered = rx_deliver(id);
+            if (_rx_untimed)
+                gap_service();
+            if (delivered)
+                _ports.notify(id);
+        }
+    }
+}
+
+// Caller holds interrupts off, or runs in the ISR. With DMA it retires the transfer under way once it is done and starts the
+// next; the transmitter still holds two characters then, which covers the change-over.
 void tx_fill(uint id)
 {
-    immutable base = uart_base[id];
-    while (reg_read(base + sr) & st_txe)
+    static if (has_dma)
     {
+        immutable base = uart_base[id];
+        immutable uint channel = tx_dma[id];
+        if (_tx_length[id])
+        {
+            if (dma_remaining(channel))
+                return;
+            tx_abort(id);
+            if (_tx_length[id])
+                return;                 // the TX callback sent more, which started
+        }
         const(ubyte)[] bytes = _ports.tx_bytes(id);
+        immutable uint c1 = reg_read(base + cr1);
         if (!bytes.length)
-            break;
-        size_t n;
-        while (n < bytes.length && (reg_read(base + sr) & st_txe))
-            reg_write(base + tdr, bytes[n++]);
-        _ports.tx_advance(id, n);
+        {
+            if (_de[id].driving)
+                reg_write(base + cr1, c1 | cr1_tcie);
+            return;
+        }
+        reg_write(base + cr1, c1 & ~cr1_tcie);
+        drive_enable(id, true);
+        immutable bool empty = (reg_read(base + sr) & st_txe) != 0;
+        _tx_length[id] = cast(ushort)(bytes.length < ushort.max ? bytes.length : ushort.max);
+        dma_start(channel, cast(size_t)(base + tdr), bytes.ptr, _tx_length[id], dma_mem_step | dma_to_periph | dma_irq_done);
+        // TC may stand from the last transfer, and is cleared once a character is in: before, it would only rise again.
+        if (empty)
+        {
+            for (uint spins; dma_remaining(channel) == _tx_length[id] && spins < 100; ++spins)
+            {}
+            reg_write(base + sr, ~st_tc);
+        }
     }
-    uint ie = reg_read(base + tx_ie_reg);
-    ie = _ports.tx_queued(id) ? ie | tx_ie : ie & ~tx_ie;
-    reg_write(base + tx_ie_reg, ie);
+    else
+    {
+        immutable base = uart_base[id];
+        while (reg_read(base + sr) & st_txe)
+        {
+            const(ubyte)[] bytes = _ports.tx_bytes(id);
+            if (!bytes.length)
+                break;
+            static if (legacy_usart)
+                drive_enable(id, true);
+            size_t n;
+            while (n < bytes.length && (reg_read(base + sr) & st_txe))
+                reg_write(base + tdr, bytes[n++]);
+            _ports.tx_advance(id, n);
+        }
+        uint ie = reg_read(base + tx_ie_reg);
+        ie = _ports.tx_queued(id) ? ie | tx_ie : ie & ~tx_ie;
+        static if (legacy_usart)
+        {
+            if (_de[id].driving)
+                ie |= cr1_tcie;
+        }
+        reg_write(base + tx_ie_reg, ie);
+    }
+}
+
+// These parts have no driver-enable output: the line is driven from the first byte until TC reports the last one gone.
+static if (legacy_usart)
+{
+    struct SoftDe
+    {
+        bool enabled, active_high, driving;
+        ubyte gpio;
+    }
+
+    __gshared SoftDe[num_uarts] _de;
+
+    void drive_enable(uint id, bool drive)
+    {
+        SoftDe* de = &_de[id];
+        if (!de.enabled || de.driving == drive)
+            return;
+        de.driving = drive;
+        gpio_output_set(de.gpio, drive == de.active_high);
+    }
 }
 
 bool tx_idle(uint id)
@@ -630,7 +1132,23 @@ void uart_isr(uint irq)
     immutable uint gap = gap_flag(id);
     uint read;
     uint fault;
-    static if (legacy_usart)
+    static if (has_dma)
+    {
+        // SR then DR clears the flags, but reading DR here can take a byte from the DMA, so only an error does it, whose
+        // frame is lost already. IDLE clears when the DMA reads the next byte; until then its interrupt is off, and the
+        // next byte's own, which turns it back on, takes its place.
+        fault = status & (st_line | st_ore);
+        if (fault && !(status & st_rxne))
+            reg_read(base + rdr);
+        immutable bool first = (reg_read(base + cr1) & cr1_rxneie) != 0;
+        if (first)
+        {
+            for (uint spins; (reg_read(base + sr) & st_rxne) && spins < 100; ++spins)
+            {}
+        }
+        rx_look(id);
+    }
+    else static if (legacy_usart)
     {
         // SR then DR clears RXNE, the line errors, ORE and IDLE; SR is read again just before DR, so a
         // byte that completed since the first read is the one DR returns and is kept.
@@ -672,10 +1190,33 @@ void uart_isr(uint irq)
     }
     if (fault)
         _ports.error(id, sr_errors[fault]);
-    immutable bool ended = (status & gap) && _ports.gap(id);
+    static if (has_dma)
+    {
+        enum bool ended = false;
+        bool delivered;
+        if (!first)
+        {
+            if (status & gap)
+            {
+                rx_watch(id, cr1_rxneie);
+                rx_idle(id, 0);
+                delivered = rx_deliver(id);     // which looks again, for a byte that beat its interrupt being turned on
+            }
+        }
+        else if (reg_read(base + cr1) & cr1_rxneie)
+            rx_idle(id, _rx_ring[id].character);    // the DMA has yet to count the byte
+        if (fault)
+            delivered |= rx_deliver(id);
+        if (_rx_untimed)
+            gap_service();
+    }
+    else
+        immutable bool ended = (status & gap) && _ports.gap(id);
 
     bool deliver;
-    static if (has_fifo)
+    static if (has_dma)
+        deliver = delivered;
+    else static if (has_fifo)
         deliver = read != 0 || ended;
     else
     {
@@ -684,12 +1225,24 @@ void uart_isr(uint irq)
     }
     if (deliver || fault)
     {
-        static if (!has_fifo)
+        static if (!has_fifo && !has_dma)
             _rx_count[id] = 0;
         _ports.notify(id);
     }
-    if (reg_read(base + tx_ie_reg) & tx_ie)
-        tx_fill(id);
+    static if (!has_dma)
+    {
+        if (reg_read(base + tx_ie_reg) & tx_ie)
+            tx_fill(id);
+    }
+    static if (legacy_usart)
+    {
+        immutable uint c1 = reg_read(base + cr1);
+        if ((c1 & cr1_tcie) && !_ports.tx_queued(id) && (reg_read(base + sr) & st_tc))
+        {
+            drive_enable(id, false);
+            reg_write(base + cr1, c1 & ~cr1_tcie);
+        }
+    }
 }
 
 

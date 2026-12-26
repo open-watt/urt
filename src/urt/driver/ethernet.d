@@ -1,5 +1,6 @@
 module urt.driver.ethernet;
 
+import urt.mem.page : Page;
 import urt.result : Result, InternalResult;
 
 version (Espressif)
@@ -8,6 +9,8 @@ else version (MT7621)
     public import urt.driver.mt7621.ethernet;
 else version (Qualcomm)
     public import urt.driver.qualcomm.ethernet;
+else version (CH32)
+    public import urt.driver.ch32.ethernet;
 else
 {
     enum uint num_ethernet = 0;
@@ -21,6 +24,10 @@ nothrow @nogc:
 
 
 enum size_t eth_max_frame = 1522;   // 1500 payload + 14 header + 4 VLAN + 4 FCS
+
+// Drivers that send from pages pass whole pages both ways, whose data is the frame; the others lend bytes.
+enum bool has_eth_pages = __traits(compiles, eth_hw_tx(0, 0, cast(Page*)null, false));
+alias EthFrame = EthFrameType!has_eth_pages;
 
 // MAC to PHY data interface. platform_default takes the reference wiring of the part.
 enum EthPhyInterface : ubyte
@@ -75,6 +82,7 @@ struct EthernetConfig
     bool promiscuous = true;
     bool flow_control;
     bool timestamp;     // hardware receive timestamps; needs has_eth_timestamp
+    ushort rx_headroom; // reserved before each received frame; needs has_eth_pages
     bool tx_checksum;   // allow eth_tx to ask for checksum insertion; needs has_eth_tx_checksum
 }
 
@@ -98,8 +106,9 @@ struct EthRxInfo
 }
 
 // Delivered by eth_service() for each frame received on the port. Frame starts at the
-// destination address, carries no FCS, and is valid only until the callback returns.
-alias EthRxCallback = void function(void* context, const(ubyte)[] frame, ref const EthRxInfo info) nothrow @nogc;
+// destination address and carries no FCS. The callee owns a page; bytes are valid only until the
+// callback returns.
+alias EthRxCallback = void function(void* context, EthFrame frame, ref const EthRxInfo info) nothrow @nogc;
 
 // Delivered by eth_service() on each link transition of the port.
 alias EthLinkCallback = void function(void* context, EthLinkEvent event) nothrow @nogc;
@@ -195,14 +204,19 @@ Result eth_close(ref EthPort p)
     return Result.success;
 }
 
-// The frame is copied before return; checksum insertion requires a zeroed TCP or UDP checksum field.
-Result eth_tx(ref EthPort p, const(ubyte)[] frame, bool insert_checksum = false)
+// Bytes are copied before return. A page costs the caller one reference on success, dropped once the frame is sent;
+// on failure it comes back unchanged. Checksum insertion requires a zeroed TCP or UDP checksum field.
+Result eth_tx(ref EthPort p, EthFrame frame, bool insert_checksum = false)
 {
     static if (num_ethernet == 0)
         assert(false, "no ethernet MAC on this platform");
     else
     {
-        if (frame.length < 14 || frame.length > eth_max_frame)
+        static if (has_eth_pages)
+            immutable length = frame.data.length;
+        else
+            immutable length = frame.length;
+        if (length < 14 || length > eth_max_frame)
             return InternalResult.invalid_parameter;
         return eth_hw_tx(p.mac, p.port, frame, insert_checksum) ? Result.success : InternalResult.failed;
     }
@@ -304,6 +318,14 @@ static if (has_eth_timestamp)
 
 
 private:
+
+template EthFrameType(bool pages)
+{
+    static if (pages)
+        alias EthFrameType = Page*;
+    else
+        alias EthFrameType = const(ubyte)[];
+}
 
 static if (num_ethernet > 0)
     __gshared uint[num_ethernet] _open_ports;

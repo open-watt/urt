@@ -448,7 +448,7 @@ nothrow @nogc:
     ptrdiff_t fromString(const(char)[] s)
     {
         IPAddr a;
-        size_t taken = a.fromString(s);
+        ptrdiff_t taken = a.fromString(s);
         if (taken < 0 || s.length <= taken + 1 || s[taken++] != '/')
             return -1;
         size_t t;
@@ -550,7 +550,7 @@ nothrow @nogc:
     ptrdiff_t fromString(const(char)[] s)
     {
         IPv6Addr a;
-        size_t taken = a.fromString(s);
+        ptrdiff_t taken = a.fromString(s);
         if (taken < 0 || s.length <= taken + 1 || s[taken++] != '/')
             return -1;
         size_t t;
@@ -967,7 +967,7 @@ nothrow @nogc:
         ubyte[6] eth_a = void;
         ushort port = 0;
         uint scope_id = 0;
-        size_t taken = 0;
+        ptrdiff_t taken = 0;
 
         // take address
         if (s.length >= 4 && (s[1] == '.' || s[2] == '.' || s[3] == '.'))
@@ -1108,6 +1108,8 @@ unittest
     IPNetworkAddress subnet;
     assert(subnet.fromString("192.168.0.0/24") == 14 && subnet == IPNetworkAddress(IPAddr(192, 168, 0, 0), 24));
     assert(subnet.fromString("0.0.0.0/0") == 9 && subnet == IPNetworkAddress(IPAddr(0, 0, 0, 0), 0));
+    foreach (text; [ "x", "192.168.0", "192.168.0.0", "192.168.0.0/", "192.168.0.0/33" ])
+        assert(subnet.fromString(text) == -1);
     assert(subnet.fromString("1.2.3.4") == -1);
     assert(subnet.fromString("1.2.3.4/33") == -1);
     assert(subnet.fromString("1.2.3.4/a") == -1);
@@ -1158,6 +1160,8 @@ unittest
     IPv6NetworkAddress subnet6;
     assert(subnet6.fromString("2001:db8::1/24") == 14 && subnet6 == IPv6NetworkAddress(IPv6Addr(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1), 24));
     assert(subnet6.fromString("::/0") == 4 && subnet6 == IPv6NetworkAddress(IPv6Addr(), 0));
+    foreach (text; [ "x", "2001:db8", "2001:db8::1", "2001:db8::1/" ])
+        assert(subnet6.fromString(text) == -1);
     assert(subnet6.fromString("1::2") == -1);
     assert(subnet6.fromString("1::2/129") == -1);
     assert(subnet6.fromString("1::2/a") == -1);
@@ -1183,6 +1187,7 @@ unittest
     assert(address.fromString("02:13:37:AA:BB:64") == 17 && address.family == AddressFamily.ether && address._a.ether.port == 0);
     assert(address.fromString("[02:13:37:aa:bb]:1234") == -1);
     assert(address.fromString("[02:13:37:aa:bb:641]:1234") == -1);
+    assert(address.fromString("192.168.0") == -1 && address.family == AddressFamily.ether);
     assert(address.fromString("[aa:bb:cc:dd:ee:ff:11:22]:80") == 28 && address.family == AddressFamily.ipv6);
 
     assert(address.fromString("[02:13:37:aa:bb:64]:1234") == 24);

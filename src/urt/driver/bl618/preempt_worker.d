@@ -1,5 +1,7 @@
 module urt.driver.bl618.preempt_worker;
 
+version (BareMetal):
+
 import core.volatile;
 
 import urt.async : PreemptibleWorker, PreemptibleWorkerPort;

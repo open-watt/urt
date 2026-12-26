@@ -20,6 +20,10 @@
 #define INCLUDE_uxTaskPriorityGet 1
 #define INCLUDE_xTaskGetCurrentTaskHandle 1
 #define INCLUDE_vTaskDelay 1
+#ifdef __riscv
+#define configMTIME_BASE_ADDRESS 0
+#define configMTIMECMP_BASE_ADDRESS 0
+#else
 #define SVC_Handler SVCall_Handler
 #define vPortSVCHandler SVCall_Handler
 #define xPortPendSVHandler PendSV_Handler
@@ -33,7 +37,9 @@
 #define configENABLE_FPU 0
 #endif
 
-// One ARM EABI thread pointer per task. The TCB owns the storage.
+#endif
+
+// Each task control block owns its thread-local storage.
 typedef struct { unsigned char data[URT_TLS_BYTES + 15]; } UrtTLS;
 extern void *urt_thread_pointer;
 void urt_init_tls(UrtTLS *);
@@ -41,5 +47,9 @@ void urt_init_tls(UrtTLS *);
 #define configTLS_BLOCK_TYPE UrtTLS
 #define configINIT_TLS_BLOCK(block, top) urt_init_tls(&(block))
 #define URT_TLS_PTR(block) ((void *)(((uintptr_t)(block) + 15u) & ~(uintptr_t)15u))
+#ifdef __riscv
+#define configSET_TLS_BLOCK(block) __asm volatile ("mv tp, %0" :: "r"(URT_TLS_PTR(&(block))) : "memory")
+#else
 #define configSET_TLS_BLOCK(block) (urt_thread_pointer = URT_TLS_PTR(&(block)))
+#endif
 #define configDEINIT_TLS_BLOCK(block) ((void)0)

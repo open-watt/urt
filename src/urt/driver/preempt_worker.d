@@ -1,6 +1,7 @@
 module urt.driver.preempt_worker;
 
-version (Beken)
+version (StockFreeRTOS) {}
+else version (Beken)
     version = SlicedWorker;
 else version (CortexMPreemptibleWorker)
     version = SlicedWorker;

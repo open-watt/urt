@@ -341,3 +341,6 @@ SECTIONS
         *(.gnu.linkonce.*)
     }
 }
+
+__freertos_irq_stack_top = _irq_stack_top;
+ASSERT(!DEFINED(__urt_task_tls_capacity) || (_tbss_end - _tdata_start <= __urt_task_tls_capacity && MAX(ALIGNOF(.tdata), ALIGNOF(.tbss)) <= 16), "FreeRTOS task TLS overflow")

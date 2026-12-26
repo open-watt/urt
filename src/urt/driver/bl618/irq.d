@@ -182,7 +182,14 @@ extern(C) void _irq_dispatch(uint cause) @nogc nothrow
 
     uint id = cause & 0x3FF;
     if (id == timer_irq)
-        timer_compare_fired();
+    {
+        version (StockFreeRTOS)
+        {
+            import urt.driver.bl618.timer : kernel_compare_fired;
+            kernel_compare_fired();
+        }
+        else timer_compare_fired();
+    }
     else
         irq_dispatch(id);
 }
@@ -229,6 +236,7 @@ __gshared ubyte _clic_ctl_lsb = 0x10;
 
 extern(C) extern __gshared uint[irq_max] __clic_vectors;
 extern(C) extern void _clic_dispatch();
+version (StockFreeRTOS) extern(C) extern void freertos_risc_v_interrupt_handler();
 
 
 // Delivery, masking and routing are urt.driver.irq's contract tests; these prove the CLIC trap path is wired.
@@ -254,7 +262,9 @@ unittest
         asm @nogc nothrow { "csrr %0, mscratch" : "=r" (mscratch); }
         assert(mscratch == cast(uint)cast(size_t)&_irq_stack_top, "mscratch is not urt's IRQ stack");
 
-        uint expected = cast(uint)cast(size_t)&_clic_dispatch;
+        version (StockFreeRTOS)
+            uint expected = cast(uint)cast(size_t)&freertos_risc_v_interrupt_handler;
+        else uint expected = cast(uint)cast(size_t)&_clic_dispatch;
         foreach (uint i; 0 .. irq_max)
             assert(__clic_vectors[i] == expected, "__clic_vectors entry doesn't point at _clic_dispatch");
     }

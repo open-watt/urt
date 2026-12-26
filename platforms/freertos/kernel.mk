@@ -22,8 +22,14 @@ $(RTOS_STAMP):
 	python3 $(URT_ROOT)tools/fetch_freertos.py "$(FREERTOS_KERNEL)"
 
 # Make must know the downloaded sources exist before resolving the pattern rules.
-$(addprefix $(FREERTOS_KERNEL)/,tasks.c queue.c list.c event_groups.c) $(RTOS_PORT)/port.c $(RTOS_PORT)/portasm.c: | $(RTOS_STAMP) ;
+$(addprefix $(FREERTOS_KERNEL)/,tasks.c queue.c list.c event_groups.c) $(RTOS_PORT)/port.c $(RTOS_PORT)/portasm.c $(RTOS_PORT)/portASM.S: | $(RTOS_STAMP) ;
 $(RTOS_OBJS): | $(RTOS_STAMP)
+endif
+
+ifeq ($(RTOS_PORT_NAME),RISC-V)
+$(OBJDIR)/freertos/portasm.o: $(RTOS_PORT)/portASM.S $(RTOS_CONFIG)/freertos_risc_v_chip_specific_extensions.h $(RTOS_CONFIG)/FreeRTOSConfig.h $(RTOS_CONFIG)/kernel.mk
+	@mkdir -p $(@D)
+	$(BAREMETAL_GCC) $(RTOS_FLAGS) -MMD -MP -c $< -o $@
 endif
 
 define kernel_source

@@ -6,7 +6,11 @@
     .global __clic_vectors
 __clic_vectors:
     .rept 80
+#ifdef URT_FREERTOS
+    .word freertos_risc_v_interrupt_handler
+#else
     .word _clic_dispatch
+#endif
     .endr
 
 /* Entered from thread level, where mscratch holds _irq_stack_top. An IRQ nested in a handler that sets MIE

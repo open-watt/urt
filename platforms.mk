@@ -145,6 +145,8 @@ else ifeq ($(PLATFORM),esp32-p4x)
 else ifeq ($(PLATFORM),bl808)
     # BL808 M0, the T-Head E907 RV32IMAFC that owns the chip; D0 is an optional expansion core
     BUILDNAME := bl808
+    RTOS_PORT_NAME := RISC-V
+    RTOS_CPU_HZ := 320000000
     PROCESSOR := e907
     OS = baremetal
 else ifeq ($(PLATFORM),bl808_d0)
@@ -155,6 +157,8 @@ else ifeq ($(PLATFORM),bl808_d0)
 else ifeq ($(PLATFORM),bl618)
     # Sipeed M0P -- Bouffalo BL618, single-core T-Head E907 RV32IMAFC, 320MHz
     BUILDNAME := bl618
+    RTOS_PORT_NAME := RISC-V
+    RTOS_CPU_HZ := 320000000
     PROCESSOR := e907
     OS = baremetal
 else ifneq ($(filter bk7231n bk7231t,$(PLATFORM)),)
@@ -519,6 +523,8 @@ endif
 ifneq ($(filter riscv riscv64,$(ARCH)),)
   ifeq ($(OS),baremetal)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/riscv)
+  else ifeq ($(RTOS_PORT_NAME),RISC-V)
+    URT_SOURCES += $(addprefix $(URT_SRCDIR)/urt/driver/riscv/,clint.d csr.d)
   else ifneq ($(OS),freertos)
     URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/riscv/fibre.d
   endif

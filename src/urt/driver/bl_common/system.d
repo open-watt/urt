@@ -67,7 +67,7 @@ extern(C) void sys_init()
     // mstatus.MIE on now that every controller is in a known state and
     // every default handler is wired (or null-and-silent). After this
     // point any irq_line_enable will actually deliver.
-    irq_global_enable();
+    version (StockFreeRTOS) {} else irq_global_enable();
 
     uart0_hw_puts(chip_name ~ ": ready\n");
 }

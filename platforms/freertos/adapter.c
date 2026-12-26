@@ -5,13 +5,18 @@
 #include "task.h"
 
 extern unsigned char _tls_base[], _tdata_load[], _tdata_start[], _tdata_end[];
+#ifdef __riscv
+#define TLS_BASE _tdata_start
+#else
+#define TLS_BASE _tls_base
 void *urt_thread_pointer = _tls_base;
+#endif
 
 void urt_init_tls(UrtTLS *block)
 {
     memset(block, 0, sizeof(*block));
     if (&_tdata_end[0] != &_tdata_start[0])
-        memcpy((unsigned char *)URT_TLS_PTR(block) + ((uintptr_t)_tdata_start - (uintptr_t)_tls_base),
+        memcpy((unsigned char *)URT_TLS_PTR(block) + ((uintptr_t)_tdata_start - (uintptr_t)TLS_BASE),
                _tdata_load, (uintptr_t)_tdata_end - (uintptr_t)_tdata_start);
 }
 
@@ -35,10 +40,38 @@ BaseType_t urt_task_create(TaskFunction_t entry, const char *name, uint32_t byte
     return xTaskCreate(entry, name ? name : "urt", words, context, priority, handle);
 }
 
+#ifdef __riscv
+// The CLIC dispatcher runs with interrupts masked. Change contexts only
+// after all callbacks have returned, once per trap.
+static BaseType_t switch_pending;
+extern void _irq_dispatch(unsigned);
+void urt_yield_from_isr(void) { switch_pending = pdTRUE; }
+void urt_kernel_tick(void)
+{
+    if (xTaskIncrementTick())
+        switch_pending = pdTRUE;
+}
+void freertos_risc_v_application_interrupt_handler(uint32_t cause)
+{
+    _irq_dispatch(cause & 0x7fffffff);
+    if (switch_pending)
+    {
+        switch_pending = pdFALSE;
+        vTaskSwitchContext();
+    }
+}
+// start.S filters the CLIC cause to machine ECALL before entry.
+void freertos_risc_v_application_exception_handler(void)
+{
+    vTaskSwitchContext();
+}
+#else
 void urt_yield_from_isr(void)
 {
     portYIELD_FROM_ISR(pdTRUE);
 }
+
+#endif
 
 static void halt(void)
 {

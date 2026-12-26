@@ -6,6 +6,7 @@ version (BK7258Wlan):
 
 import urt.driver.bk7231.pbuf : beken_ethernet_input_handler;
 import urt.driver.bk7258.identity : chip_unique_id;
+import urt.driver.bk7258.wlan_ap : ap_serves;
 import urt.driver.vendor_tasks : task_sleep;
 import urt.driver.wifi;
 import urt.mem : memcpy;
@@ -330,9 +331,20 @@ bool deliver_rx(ref size_t budget)
         // Detach before the callback, which can close the link.
         auto page = received.pop();
         scope(exit) page_free(page);
-        auto frame = cast(const(ubyte)[])page.data;
+        auto data = cast(const(ubyte)[])page.data;
+        const vif = data[0] ? WifiVif.ap : WifiVif.sta;
+        auto frame = data[1 .. $];
+        if (vif == WifiVif.ap)
+        {
+            // The MAC leaves frames between two clients to the host.
+            const direct = ap_serves(frame[0 .. 6]);
+            if (direct || frame[0] & 1)
+                send(vif, frame);
+            if (direct)
+                continue;
+        }
         if (receiver)
-            receiver(Wifi(0), frame[0] ? WifiVif.ap : WifiVif.sta, frame[1 .. $]);
+            receiver(Wifi(0), vif, frame);
     }
     return received.first !is null;
 }

@@ -68,6 +68,14 @@ bool ap_busy()
 ubyte ap_channel()
     => state == State.running ? channel : 0;
 
+bool ap_serves(const(ubyte)[6] mac)
+{
+    foreach (ref c; clients)
+        if (c.admitted && c.mac == mac)
+            return true;
+    return false;
+}
+
 size_t ap_clients(WifiStaInfo[] list)
 {
     size_t used;

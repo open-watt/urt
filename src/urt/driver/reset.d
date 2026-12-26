@@ -136,7 +136,7 @@ void reset_record_mark(ResetMark m)
 
 version (Embedded)
 {
-    version (RP2350)        import backend = urt.driver.rp2350.reset;
+    version (RP2)           import backend = urt.driver.rp2350.reset;
     else version (STM32)    import backend = urt.driver.stm32.reset;
     else version (Beken)    import backend = urt.driver.bk7231.reset;
     else version (MT7621)   import backend = urt.driver.mt7621.reset;

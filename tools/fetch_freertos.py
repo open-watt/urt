@@ -21,7 +21,7 @@ def install(dest):
         if sha256(archive.read_bytes()).hexdigest() != DIGEST:
             raise ValueError("FreeRTOS kernel checksum mismatch")
         with tarfile.open(archive) as source:
-            paths = ("include/", "portable/GCC/RISC-V/", "portable/GCC/ARM_CM7/r0p1/", "portable/GCC/ARM_CM33_NTZ/non_secure/")
+            paths = ("include/", "portable/GCC/ARM_CM0/", "portable/GCC/RISC-V/", "portable/GCC/ARM_CM7/r0p1/", "portable/GCC/ARM_CM33_NTZ/non_secure/")
             files = {"LICENSE.md", "tasks.c", "queue.c", "list.c", "event_groups.c"}
             for member in source:
                 name = member.name.partition("/")[2]

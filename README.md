@@ -10,13 +10,14 @@
 
 ## Standalone FreeRTOS
 
-Add `OS=freertos` to the normal STM32H7 or RP2350 make command. The first
+Add `OS=freertos` to the normal STM32H7, RP2040 or RP2350 make command. The first
 build uses Python 3 with tarfile data filters to download and verify
 FreeRTOS-Kernel V11.2.0. For offline builds set `FREERTOS_KERNEL` to an
 extracted copy of that version. Bare-metal builds skip the download.
 
 Compile native tasks against the same FreeRTOSConfig.h and port flags as the
-kernel. The single-core scheduler runs at 1 kHz. The application starts at
+kernel. The single-core scheduler runs at 1 kHz. On RP2040, keep core 1 parked.
+The interrupt masking used by the RP2040 atomic helpers is local to core 0. The application starts at
 priority 3 with a 16 KiB stack. Native xTaskCreate counts stack words and
 the uRT interface counts bytes. Each task also reserves 4352 bytes plus
 alignment space for thread-local data in its task control block. Kernel

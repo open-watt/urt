@@ -2,7 +2,7 @@ RTOS_TLS_BYTES := 4352
 DFLAGS := $(DFLAGS) -L--defsym=__urt_task_tls_capacity=$(RTOS_TLS_BYTES)
 rtos_default_goal := $(.DEFAULT_GOAL)
 ifndef FREERTOS_KERNEL
-    FREERTOS_KERNEL := $(URT_ROOT)obj/FreeRTOS-Kernel-11.2.0
+    FREERTOS_KERNEL := $(URT_ROOT)obj/FreeRTOS-Kernel-11.2.0-ports2
     RTOS_STAMP := $(FREERTOS_KERNEL)/.verified
 endif
 RTOS_CONFIG := $(URT_ROOT)platforms/freertos

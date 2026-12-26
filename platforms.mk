@@ -174,6 +174,8 @@ else ifeq ($(PLATFORM),rtl8720)
     OS = baremetal
 else ifeq ($(PLATFORM),rp2040)
     BUILDNAME := rp2040
+    RTOS_PORT_NAME := ARM_CM0
+    RTOS_CPU_HZ := 125000000
     PROCESSOR := cortex-m0plus
     STRICT_ALIGN := 1
     OS = baremetal

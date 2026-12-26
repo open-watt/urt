@@ -49,6 +49,38 @@ ifeq ($(PLATFORM)$(AMEBA_WLAN),rtl87201)
       $(addprefix -L--wrap=,$(AMEBA_WLAN_UNUSED)) -L--defsym=DiagPrintf=_rtl_printf
 endif
 
+# Beken's Wi-Fi 6 MAC and PHY libraries, and the sources they come with for the host side of them, from
+# tools/fetch_beken_idk.sh or a full SDK checkout.
+ifneq ($(filter bk7239n:1 bk7258:1,$(PLATFORM):$(BK7258_WLAN)),)
+  BK_IDK_ROOT ?= $(URT_ROOT).bk-idk/$(PLATFORM)
+  BK_IDK_WIFI := components/bk_wifi
+  BK_IDK_WPA  := components/wpa_supplicant-2.10
+  BK_IDK_LWIP := components/lwip_intf_v2_1/lwip-2.1.2
+  BK7258_WLAN_LIBS := $(addprefix $(BK_IDK_ROOT)/components/bk_libs/$(PLATFORM)/libs/,libwifi.a libbk_phy.a \
+      $(if $(filter bk7239n,$(PLATFORM)),libbk_coex.a libproduct.a))
+  BK7258_WLAN_SRCS := \
+      $(addprefix $(BK_IDK_WIFI)/src/,bk_wifi_adapter.c rw_ieee80211.c rw_msg_rx.c rw_msg_tx.c rw_task.c rwm_proto.c \
+          rwnx_params.c rwnx_rx.c rwnx_td.c rwnx_tx.c rwnx_txq.c rwnx_utils.c skbuff.c) \
+      $(addprefix components/bk_phy/src/,bk_phy_adapter.c bk_phy_api.c bk_rf_adapter.c) \
+      components/bk_common/bk_feature.c middleware/boards/$(PLATFORM)/vnd_cal/vnd_cal.c $(addprefix middleware/soc/$(PLATFORM)/hal/,aon_pmu_hal.c sys_hal.c) \
+      middleware/driver/pmu/aon_pmu_driver.c \
+      $(addprefix middleware/driver/sys_ctrl/,sys_clock_driver.c sys_driver.c sys_driver_common.c sys_int_driver.c \
+          sys_ps_driver.c sys_wifi_driver.c)
+  BK7258_WLAN_INCS := components/bk_libs/$(PLATFORM)/config include include/os \
+      $(addprefix $(BK_IDK_WIFI)/include,/ /bk_private /generated) \
+      $(addprefix components/,bk_phy/include bk_common/include bk_rtos/include bk_system/include bk_pm/include \
+          bk_event/include bk_netif/include bk_log/include bk_init/include bk_ps/include bk_coex/include \
+          bk_bluetooth/include bk_bluetooth/include/private bk_cli bk_cli/include bk_cli/uart_debug temp_detect \
+          temp_detect/include lwip_intf_v2_1/dhcpd) \
+      $(addprefix middleware/soc/,$(PLATFORM) $(PLATFORM)/soc $(PLATFORM)/hal common/soc/include common/hal/include) \
+      $(addprefix middleware/,arch/cm33/include boards/$(PLATFORM)/vnd_cal/include) \
+      $(addprefix middleware/driver/,include include/bk_private include/bk_private/legacy $(PLATFORM) common gpio pmu \
+          reset_reason saradc saradc/v1_2 spinlock sys_ctrl) \
+      $(addprefix $(BK_IDK_LWIP)/,port src/include src/include/lwip) \
+      $(addprefix $(BK_IDK_WPA)/,src/common bk_patch src/utils src src/drivers hostapd wpa_supplicant)
+  DFLAGS := $(DFLAGS) -d-version=BK7258Wlan $(if $(filter bk7239n,$(PLATFORM)),-J=$(BK_IDK_ROOT)/middleware/soc/bk7239n) $(addprefix -L,$(BK7258_WLAN_LIBS)) -L--wrap=me_strategy_mem_init
+endif
+
 # BAREMETAL_SPECS routes a bare cross-gcc to picolibc's hosted headers.
 ifdef TLSF_DIR
   ifneq ($(PLATFORM),bl808_d0)
@@ -113,6 +145,19 @@ $(OBJDIR)/ameba_wlan/%.o: $(dir $(AMEBA_WLAN_SRC))%.c
 	$(BAREMETAL_GCC) $(AMEBA_WLAN_CFLAGS) -c -o $@ $<
 endif
 
+ifdef BK7258_WLAN_SRCS
+  BK7258_WLAN_OBJS = $(addprefix $(OBJDIR)/bk7258_wlan/,vendor_stdio.o wlan_shim.o) $(BK7258_WLAN_SRCS:%.c=$(OBJDIR)/bk7258_wlan/%.o)
+  BK7258_WLAN_CFLAGS := $(BAREMETAL_CFLAGS) $(BAREMETAL_SPECS) -ffreestanding -Os -ffunction-sections -fdata-sections
+  # The vendor's code does not compile cleanly under -Wall, and neither do its headers.
+  BK7258_WLAN_VENDOR := -w -include $(URT_SRCDIR)/urt/driver/bk7258/vendor_config.h -I$(URT_SRCDIR)/urt/driver/bk7258/generated $(addprefix -I$(BK_IDK_ROOT)/,$(BK7258_WLAN_INCS))
+$(OBJDIR)/bk7258_wlan/%.o: $(URT_SRCDIR)/urt/driver/bk7258/%.c
+	@mkdir -p $(dir $@)
+	$(BAREMETAL_GCC) $(BK7258_WLAN_CFLAGS) $(if $(filter wlan_%,$(@F)),$(BK7258_WLAN_VENDOR)) -c -o $@ $<
+$(OBJDIR)/bk7258_wlan/%.o: $(BK_IDK_ROOT)/%.c $(URT_SRCDIR)/urt/driver/bk7258/vendor_config.h
+	@mkdir -p $(dir $@)
+	$(BAREMETAL_GCC) $(BK7258_WLAN_CFLAGS) $(BK7258_WLAN_VENDOR) -c -o $@ $<
+endif
+
 ifdef MBEDTLS_LIB
 $(OBJDIR)/mbedtls/%.o: $(dir $(MBEDTLS_SHIM_SRC))%.c
 	@mkdir -p $(OBJDIR)/mbedtls
@@ -120,4 +165,4 @@ $(OBJDIR)/mbedtls/%.o: $(dir $(MBEDTLS_SHIM_SRC))%.c
 endif
 
 # Single aggregate for consumers to link; the per-blob lists above are private.
-VENDOR_OBJS = $(TLSF_OBJS) $(BL_WIFI_OBJS) $(BL_STD_OBJS) $(MBEDTLS_OBJS) $(AMEBA_WLAN_OBJS)
+VENDOR_OBJS = $(TLSF_OBJS) $(BL_WIFI_OBJS) $(BL_STD_OBJS) $(MBEDTLS_OBJS) $(AMEBA_WLAN_OBJS) $(BK7258_WLAN_OBJS)

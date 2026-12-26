@@ -49,6 +49,13 @@ WB5E the range must start at or above 0x400000. The BW05S has no factory
 write protection, so URT enforces a lower bound of 0x1dc000. Reserve the
 board's factory settings separately. URT leaves write protection unchanged.
 
+Watchdog
+--------
+
+On expiry the NMI handler reports the fault and requests a core reset.
+Retained memory survives this reset. If the handler stalls, the hardware
+resets the chip and clears retained memory. Both paths report watchdog.
+
 Console and UARTs
 -----------------
 

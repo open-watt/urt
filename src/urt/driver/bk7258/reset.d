@@ -8,6 +8,8 @@ import urt.driver.reset : ResetCause;
 
 nothrow @nogc:
 
+enum bool reports_watchdog_cause = true;
+
 // A core reset request restarts the boot ROM and keeps SRAM above the bootloader's 72 KB; a watchdog reset clears it all.
 noreturn chip_reset()
 {
@@ -47,6 +49,7 @@ package(urt.driver.bk7258):
     reg_write(nmi, cast(uint)&await_reset);
     reg_write(dccmvac, nmi & ~31u);
     asm nothrow @nogc { "dsb sy; isb" ::: "memory"; }
+    latch_watchdog();
     watchdog_enable();
     watchdog_write(64);
     await_reset();
@@ -74,19 +77,23 @@ package(urt.driver.bk7258):
     reg_write(control, 0xa5_0000 | ticks);
 }
 
-// PMU register 0 survives a core reset alone. Its latched copy also survives the watchdogs and the reset pin, which
-// leave nothing to tell them apart.
+// PMU register 0 survives a core reset alone. Its latched copy also survives the watchdog and the reset pin.
 void latch_reset_cause()
 {
-    if ((reg_read(pmu_control) & reason_mask) == reason_software)
+    if ((reg_read(pmu_latched) & reason_mask) == reason_watchdog)
+        _cause = ResetCause.watchdog;
+    else if ((reg_read(pmu_control) & reason_mask) == reason_software)
         _cause = ResetCause.software;
     else if ((reg_read(pmu_latched) & reason_mask) == reason_running)
         _cause = ResetCause.unknown;
     else
         _cause = ResetCause.power;
-    set_reason(reason_running);
-    reg_write(pmu_latch, 0x424b_55aa);
-    reg_write(pmu_latch, 0xbdb4_aa55);
+    latch_reason(reason_running);
+}
+
+@critical void latch_watchdog()
+{
+    latch_reason(reason_watchdog);
 }
 
 private:
@@ -98,11 +105,18 @@ private:
 }
 
 enum uint pmu_control = pmu_base, pmu_latch = pmu_base + 0x25 * 4, pmu_latched = pmu_base + 0x7b * 4;
-enum uint reason_mask = 0x7f << 24, reason_software = 0x01 << 24, reason_running = 0x52 << 24;
+enum uint reason_mask = 0x7f << 24, reason_software = 0x01 << 24, reason_running = 0x52 << 24, reason_watchdog = 0x53 << 24;
 
 __gshared ResetCause _cause;
 
-void set_reason(uint reason)
+@critical void latch_reason(uint reason)
+{
+    set_reason(reason);
+    reg_write(pmu_latch, 0x424b_55aa);
+    reg_write(pmu_latch, 0xbdb4_aa55);
+}
+
+@critical void set_reason(uint reason)
 {
     reg_write(pmu_control, (reg_read(pmu_control) & ~reason_mask) | reason);
 }

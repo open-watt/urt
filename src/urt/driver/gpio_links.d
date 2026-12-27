@@ -8,6 +8,8 @@ else version (BL808_M0)
     version = GpioLinks;
 else version (BK7258)
     version = GpioLinks;
+else version (BekenNative)
+    version = GpioLinks;
 
 version (GpioLinks):
 

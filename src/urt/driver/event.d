@@ -52,6 +52,8 @@ else version (BL808_M0)
     public import urt.driver.gpio_links;
 else version (BK7258)
     public import urt.driver.gpio_links;
+else version (BekenNative)
+    public import urt.driver.gpio_links;
 else
 {
     enum uint num_links = 0;

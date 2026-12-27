@@ -1,6 +1,6 @@
 #include <assert.h>
 #include <stdlib.h>
-#include "../src/urt/driver/bk7231/rw_shim.c"
+#include "../src/urt/driver/bk7231/wlan_shim.c"
 
 // Host build: SDK include flags, -m32 -malign-double -DLWIP_NO_STDINT_H=1 -Wl,--gc-sections.
 

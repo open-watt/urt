@@ -19,6 +19,8 @@ nothrow @nogc:
 // For vendor code that deletes what its tasks wait on, or keeps the handles of tasks that have ended.
 version (BK7258)
     enum bool tracks_tasks = true;
+else version (BekenNative)
+    enum bool tracks_tasks = true;
 else version (unittest)
     enum bool tracks_tasks = true;
 else

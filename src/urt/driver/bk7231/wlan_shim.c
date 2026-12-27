@@ -12,8 +12,14 @@
 #include "txu_cntrl.h"
 #include "mac_frame.h"
 #include "mac_common.h"
+#if defined(BEKEN_NATIVE)
+#include <string.h>
+#define os_memcpy memcpy
+#define os_memset memset
+#else
 #include "mem_pub.h"
 #include "str_pub.h"
+#endif
 #include "sa_station.h"
 #include "rw_ieee80211.h"
 #include "sta_mgmt.h"
@@ -24,13 +30,22 @@
 #include "hal_machw.h"
 #include "phy.h"
 #include "txl_cntrl.h"
+#include "txl_buffer.h"
 #include "rxl_cntrl.h"
 #include "mm.h"
+#include "rc.h"
 #include <stddef.h>
 
 _Static_assert(sizeof(struct key_info_tag) == 104, "librwnx key ABI");
+#if defined(BEKEN_NATIVE)
+_Static_assert(offsetof(struct rc_sta_stats, retry) == 164 && offsetof(struct sta_info_tag, pol_tbl.upd_field) == 256, "librwnx rate control ABI");
+#endif
 _Static_assert(sizeof(struct sta_info_tag) == 440 && offsetof(struct sta_info_tag, sta_sec_info) == 40, "librwnx STA key ABI");
+#if defined(BEKEN_NATIVE)
+_Static_assert(sizeof(struct vif_info_tag) == 1056 && offsetof(struct vif_info_tag, key_info) == 400, "librwnx VIF key ABI");
+#else
 _Static_assert(sizeof(struct vif_info_tag) == 840 && offsetof(struct vif_info_tag, key_info) == 392, "librwnx VIF key ABI");
+#endif
 
 enum
 {
@@ -58,6 +73,7 @@ extern void ke_msg_send(void const *param_ptr);
 extern struct co_list rw_msg_rx_head;
 extern void rwnx_handle_recv_msg(struct ke_msg *msg);
 extern void urt_wifi_message(struct ke_msg *msg);
+extern void urt_wifi_login_sent(bool delivered);
 extern void rwm_flush_rx_list(void);
 extern void __real_sta_mgmt_add_key(const struct mm_key_add_req *req, uint8_t hw_key_idx);
 extern void __real_vif_mgmt_add_key(const struct mm_key_add_req *req, uint8_t hw_key_idx);
@@ -105,8 +121,28 @@ void __wrap_vif_mgmt_add_key(const struct mm_key_add_req *req, uint8_t hw_key_id
     GLOBAL_INT_RESTORE();
 }
 
+#if defined(BEKEN_NATIVE)
+extern void __real_vif_mgmt_unregister(uint8_t vif_idx);
+
+// Unregistering clears the interface's beacon callback. A beacon still being sent would never count
+// as confirmed, and the library stops for good at the next beacon of another access point.
+void __wrap_vif_mgmt_unregister(uint8_t vif_idx)
+{
+    GLOBAL_INT_DECLARATION();
+    GLOBAL_INT_DISABLE();
+    if (vif_info_tab[vif_idx].type == VIF_AP)
+    {
+        txl_cntrl_halt_ac(AC_BCN);
+        txl_cntrl_flush_ac(AC_BCN, DESC_DONE_SW_TX_BIT);
+    }
+    __real_vif_mgmt_unregister(vif_idx);
+    GLOBAL_INT_RESTORE();
+}
+#endif
+
 static bool tx_tracking;
 static bool tx_admitted;
+static bool tx_confirming;
 static int8_t rx_rssi;
 
 int urt_rw_receive(void)
@@ -118,19 +154,199 @@ int urt_rw_receive(void)
     if (!msg)
         return 0;
 
+#if defined(BEKEN_NATIVE)
+    // The SDK's host dispatcher forwards these events to its own supplicant
+    // task. uRT owns association and copies scan data before freeing the message.
+    if (msg->id == SCANU_RESULT_IND && msg->param_len >= offsetof(SCAN_IND_T, payload))
+    {
+        extern void urt_scan_frame(const uint8_t *, uint16_t, uint16_t, int8_t);
+        const SCAN_IND_T *ind = (const SCAN_IND_T *)msg->param;
+        if (ind->length <= msg->param_len - offsetof(SCAN_IND_T, payload))
+            urt_scan_frame((const uint8_t *)ind->payload, ind->length, ind->center_freq, ind->rssi);
+    }
+#else
     rwnx_handle_recv_msg(msg);
+#endif
     urt_wifi_message(msg);
     ke_msg_free(msg);
     return 1;
 }
 
+static void login_sent(void *param)
+{
+    const struct txdesc *txdesc = param;
+    urt_wifi_login_sent((txdesc->lmac.hw_desc->thd.statinfo & FRAME_SUCCESSFUL_TX_BIT) != 0);
+}
+
+#if defined(BEKEN_NATIVE)
+_Static_assert(offsetof(struct txdesc, umac.buf_control) == 68, "librwnx transmit descriptor ABI");
+#if CFG_SOC_NAME == SOC_BK7238
+_Static_assert(sizeof(struct txl_buffer_control) == 80, "librwnx buffer control ABI");
+#else
+_Static_assert(sizeof(struct txl_buffer_control) == 64, "librwnx buffer control ABI");
+#endif
+
+/* The library sends ARP, DHCP, login and repeated frames at the lowest rate. It copies the station's key, acknowledgement
+ * policy and rates to a single record for that, so queueing a frame would change one to another station that is still waiting. */
+static void keep_lowest_rate(struct txdesc *txdesc)
+{
+    static struct txl_buffer_control controls[NX_REMOTE_STA_MAX + NX_VIRT_DEV_MAX];
+    const uint8_t station = txdesc->host.staid;
+    if (!(txdesc->host.flags & (TXU_CNTRL_LOWEST_RATE | TXU_CNTRL_RETRY)) || station >= sizeof(controls) / sizeof(controls[0]))
+        return;
+    controls[station] = *txdesc->umac.buf_control;
+    txdesc->umac.buf_control = &controls[station];
+}
+
+#if CFG_SOC_NAME == SOC_BK7238
+_Static_assert(offsetof(struct txdesc, host.pn) == 34 && offsetof(struct key_info_tag, tx_pn) == 72, "librwnx packet number ABI");
+_Static_assert(NX_TXDESC_CNT2 <= TX_MIN_DOWNLOAD_CNT, "a full queue would encrypt frames after they were queued");
+
+/* When a station does not acknowledge a frame the library queues it again with the packet number it had. The station takes
+ * it for a replay if a later frame has arrived since. The library encrypts the repeat with the station's present key before
+ * the push returns, so the new number comes from that key. */
+static void renew_packet_number(struct txdesc *txdesc)
+{
+    if (!(txdesc->host.flags & TXU_CNTRL_RETRY) || txdesc->host.staid >= NX_REMOTE_STA_MAX)
+        return;
+    struct key_info_tag **current = sta_info_tab[txdesc->host.staid].sta_sec_info.cur_key;
+    struct key_info_tag *key = current ? *current : NULL;
+    if (!key)
+        return;
+    const uint64_t number = ++key->tx_pn;
+    os_memcpy(txdesc->host.pn, &number, 6);
+}
+#endif
+
+/* The library resets the MAC when it finds it stuck, and would drop the frames that were waiting. */
+static struct co_list held_frames;
+static bool holding_frames;
+
+/* Nobody acknowledges an access point's broadcast. One that goes to a single station, or to an access point, is acknowledged. */
+static bool is_delivered(const struct txdesc *txdesc)
+{
+    const bool is_broadcast = txdesc->host.staid >= NX_REMOTE_STA_MAX;
+    return txdesc->lmac.hw_desc->thd.statinfo & (is_broadcast ? DESC_DONE_TX_BIT : FRAME_SUCCESSFUL_TX_BIT);
+}
+
+void __real_rwm_tx_confirm(void *param);
+void __wrap_rwm_tx_confirm(void *param)
+{
+    struct txdesc *txdesc = param;
+    MSDU_NODE_T *node = txdesc ? txdesc->host.msdu_node : NULL;
+    enum { max_repeats = 4 }; // resets can follow each other closely
+    if (holding_frames && node && !(txdesc->host.flags & TXU_CNTRL_MGMT) && (uintptr_t)node->args < max_repeats &&
+        !is_delivered(txdesc))
+    {
+        node->args = (void *)((uintptr_t)node->args + 1); // unused by the library for frames that uRT sends
+        co_list_push_back(&held_frames, &txdesc->list_hdr);
+        return;
+    }
+    __real_rwm_tx_confirm(param);
+}
+
+void __real_rwnxl_reset_handle(int reason);
+void __wrap_rwnxl_reset_handle(int reason)
+{
+    co_list_init(&held_frames);
+    holding_frames = true;
+    __real_rwnxl_reset_handle(reason);
+    holding_frames = false;
+
+    struct txdesc *txdesc;
+    while ((txdesc = (struct txdesc *)co_list_pop_front(&held_frames)) != NULL)
+    {
+        txdesc->lmac.hw_desc->cfm.status = 0;
+        txl_cntrl_inc_pck_cnt();
+        txu_cntrl_push(txdesc, txdesc->host.access_category);
+    }
+}
+#endif
+
 bool __wrap_txl_cntrl_push(struct txdesc *txdesc, uint8_t access_category)
 {
+#if defined(BEKEN_NATIVE)
+    keep_lowest_rate(txdesc);
+#if CFG_SOC_NAME == SOC_BK7238
+    renew_packet_number(txdesc);
+#endif
+    txdesc->host.access_category = access_category;
+#endif
+    if (tx_confirming)
+    {
+        txdesc->host.callback = (mgmt_tx_cb_t)login_sent;
+        txdesc->host.param = txdesc;
+    }
     // The pinned SDK returns false even when the descriptor reaches the TX queue.
     if (tx_tracking)
         tx_admitted = true;
     return __real_txl_cntrl_push(txdesc, access_category);
 }
+
+#if defined(BEKEN_NATIVE)
+uint8_t __real_me_check_rc(uint8_t sta_idx, bool *tx_ampdu);
+
+#if CFG_SOC_NAME == SOC_BK7238
+/* The library asks for eight tries at the first rate. Three leaves twelve for the second. */
+void __real_me_update_buffer_control(struct sta_info_tag *station, struct umacdesc *desc);
+void __wrap_me_update_buffer_control(struct sta_info_tag *station, struct umacdesc *desc)
+{
+    __real_me_update_buffer_control(station, desc);
+    const struct sta_pol_tbl_cntl *policy = &station->pol_tbl;
+    struct tx_policy_tbl *table = &policy->buf_ctrl[policy->buf_ctrl_idx]->policy_tbl;
+    table->ratecntrlinfo[0] = (table->ratecntrlinfo[0] & ~N_RETRY_RCX_MASK) | 2u << N_RETRY_RCX_OFT;
+}
+#endif
+
+/* Rate control would credit its first rate with frames that were sent at the lowest one, and never leave a rate that
+ * fails. The MAC also sends a frame more times at each rate than its rate control counts, which would blame good rates
+ * for the failures of a bad one. */
+void __wrap_me_tx_cfm_singleton(struct txdesc *txdesc)
+{
+    enum { sent = 3, counted = 2 };
+    if (txdesc->host.flags & (TXU_CNTRL_LOWEST_RATE | TXU_CNTRL_RETRY))
+        return;
+    const uint32_t status = txdesc->lmac.hw_desc->cfm.status;
+    const bool failed = (status & RETRY_LIMIT_REACHED_BIT) != 0;
+    const uint32_t sent_in_vain = ((status & NUM_MPDU_RETRIES_MSK) >> NUM_MPDU_RETRIES_OFT) + failed;
+    uint32_t failures = sent_in_vain / sent * counted + (sent_in_vain % sent != 0);
+#if CFG_SOC_NAME == SOC_BK7238
+    const uint32_t most = 2 * counted - !failed;
+    if (failures > most)
+        failures = most;
+#endif
+    rc_update_counters(txdesc->host.staid, failures + !failed, failures, false, false);
+}
+
+static void retry_rates(const struct rc_sta_stats *stats, uint16_t rates[RATE_CONTROL_STEPS])
+{
+    for (uint32_t i = 0; i < RATE_CONTROL_STEPS; ++i)
+        rates[i] = stats->rate_stats[stats->retry[i].idx].rate_config;
+}
+
+/* Rate control sorts its samples, then looks for a change in the positions it picked instead of their rates. The MAC
+ * would keep sending at the old ones. */
+uint8_t __wrap_me_check_rc(uint8_t sta_idx, bool *tx_ampdu)
+{
+    if (sta_idx >= NX_REMOTE_STA_MAX || !sta_info_tab[sta_idx].pol_tbl.sta_stats)
+        return __real_me_check_rc(sta_idx, tx_ampdu);
+    struct sta_pol_tbl_cntl *policy = &sta_info_tab[sta_idx].pol_tbl;
+    uint16_t before[RATE_CONTROL_STEPS], after[RATE_CONTROL_STEPS];
+    retry_rates(policy->sta_stats, before);
+    const uint8_t step = __real_me_check_rc(sta_idx, tx_ampdu);
+#if CFG_SOC_NAME == SOC_BK7238
+    // The MAC only uses the first two rates. Both can be untried guesses that fail, and then nothing better is ever tried.
+    struct rc_sta_stats *stats = policy->sta_stats;
+    const bool is_proven = stats->rate_stats[stats->retry[2].idx].probability > UINT16_MAX / 2;
+    stats->retry[1] = stats->retry[is_proven ? 2 : 3];
+#endif
+    retry_rates(policy->sta_stats, after);
+    for (uint32_t i = 0; i < RATE_CONTROL_STEPS; ++i)
+        if (before[i] != after[i])
+            policy->upd_field |= CO_BIT(STA_MGMT_POL_UPD_RATE);
+    return step;
+}
+#endif
 
 uint32_t __wrap_rwm_upload_data(RW_RXIFO_PTR rx_info)
 {
@@ -173,7 +389,9 @@ void urt_rw_mac_quiesce(void)
     }
     discard_messages(&sm_env.bss_config);
     scanu_init();
+#if !defined(BEKEN_NATIVE)
     sr_release_scan_results(sr_get_scan_results());
+#endif
     rwm_flush_rx_list();
     ke_flush();
     discard_messages(&rw_msg_rx_head);
@@ -199,6 +417,25 @@ int urt_rw_add_if(const uint8_t mac[6])
 
 int urt_rw_scan(uint8_t vif_idx, const uint8_t *ssid, uint8_t ssid_len)
 {
+#if defined(BEKEN_NATIVE)
+    // Submit directly. rw_msg_send_scanu_req also wakes the vendor WPA task.
+    struct scanu_start_req *req = ke_msg_alloc(SCANU_START_REQ, TASK_SCANU, TASK_API, sizeof(*req));
+    if (!req)
+        return -1;
+    os_memset(req, 0, sizeof(*req));
+    req->vif_idx = vif_idx;
+    req->need_cancel_scan = ssid_len != 0;
+    rw_ieee80211_init_scan_chan(req);
+    os_memset(&req->bssid, 0xff, sizeof(req->bssid));
+    req->ssid_cnt = 1;
+    if (ssid_len > sizeof(req->ssid[0].array))
+        ssid_len = sizeof(req->ssid[0].array);
+    req->ssid[0].length = ssid_len;
+    if (ssid_len)
+        os_memcpy(req->ssid[0].array, ssid, ssid_len);
+    ke_msg_send(req);
+    return 0;
+#else
     SCAN_PARAM_T p;
     os_memset(&p, 0, sizeof(p));
     p.vif_idx = vif_idx;
@@ -210,6 +447,7 @@ int urt_rw_scan(uint8_t vif_idx, const uint8_t *ssid, uint8_t ssid_len)
         os_memcpy(p.ssids[0].array, ssid, ssid_len);
     os_memset(&p.bssid, 0xff, sizeof(p.bssid));
     return rw_msg_send_scanu_req(&p);
+#endif
 }
 
 int urt_rw_transfer(uint8_t vif_idx, uint8_t *buf, uint32_t len)
@@ -219,6 +457,14 @@ int urt_rw_transfer(uint8_t vif_idx, uint8_t *buf, uint32_t len)
     rwm_transfer(vif_idx, buf, len, 0, NULL);
     tx_tracking = false;
     return tx_admitted ? 0 : -1;
+}
+
+int urt_rw_send_login(uint8_t vif_idx, uint8_t *buf, uint32_t len)
+{
+    tx_confirming = true;
+    const int result = urt_rw_transfer(vif_idx, buf, len);
+    tx_confirming = false;
+    return result;
 }
 
 int8_t urt_rw_get_rssi(void)
@@ -370,7 +616,11 @@ void urt_rw_connect_cfm(const struct ke_msg *m, uint8_t *status)
 
 void urt_rw_connect_ind(const struct ke_msg *m, uint16_t *status, uint8_t *vif_idx, uint8_t *ap_idx, uint8_t bssid[6])
 {
+#if defined(BEKEN_NATIVE)
+    const struct sm_connect_ind *c = (const struct sm_connect_ind *)m->param;
+#else
     const struct sm_connect_indication *c = (const struct sm_connect_indication *)m->param;
+#endif
     *status = c->status_code;
     *vif_idx = c->vif_idx;
     *ap_idx = c->ap_idx;

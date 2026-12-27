@@ -7,6 +7,16 @@ extern(C) nothrow @nogc:
 
 __gshared void* pxCurrentTCB;
 __gshared uint ulCriticalNesting;
+__gshared bool deliver_on_schedule;
+__gshared uint logins_queued;
+
+void urt_wifi_login_sent(bool delivered);
+
+void confirm_logins(bool delivered)
+{
+    for (; logins_queued; --logins_queued)
+        urt_wifi_login_sent(delivered);
+}
 
 void bk_misc_check_start_type()
 {
@@ -22,6 +32,10 @@ int bk_misc_get_start_type()
 int bk_wlan_set_channel(int)
 {
     return 0;
+}
+
+void bk_wlan_register_monitor_cb(void*)
+{
 }
 
 int bk_wlan_stop_monitor()
@@ -58,7 +72,30 @@ uint cfg_param_init()
     return 0;
 }
 
-void drv_model_init() {}
+version (BekenNative)
+{
+    uint drv_model_init() => 0;
+    uint manual_cal_load_adc_cali_flash() => 0;
+    uint manual_cal_load_temp_tag_flash() => 0;
+    int power_save_dtim_disable() => 0;
+    int urt_rf_register(uint, uint) => 0;
+    bool urt_rw_ap_serves(const(ubyte)*) => false;
+    void bk_wlan_user_reset_rf_wakeup() {}
+    void bk_wlan_user_set_rf_wakeup() {}
+    void cal_init() {}
+    void mpb_init() {}
+    void power_save_keep_timer_real_handler() {}
+    void power_save_keep_timer_set() {}
+    void power_save_keep_timer_stop() {}
+    void power_save_rf_dtim_manual_do_wakeup() {}
+    void power_save_wait_timer_real_handler() {}
+    void power_save_wait_timer_start() {}
+    void ps_clear_mac_reset_prevent() {}
+    void ps_set_mac_reset_prevent() {}
+    void radio_icu_init() {}
+}
+else
+    void drv_model_init() {}
 void sctrl_init() {}
 void wdt_init() {}
 void gpio_init() {}
@@ -76,6 +113,9 @@ uint func_init_basic()
 
 void ke_evt_core_scheduler()
 {
+    if (deliver_on_schedule)
+        confirm_logins(true);
+    deliver_on_schedule = false;
 }
 
 void ke_evt_none_core_scheduler()
@@ -125,6 +165,7 @@ byte urt_rw_get_rssi()
 
 void urt_rw_mac_quiesce()
 {
+    confirm_logins(true);
 }
 
 void urt_rw_monitor_start(ubyte)
@@ -142,6 +183,22 @@ int urt_rw_scan(ubyte, void*, ubyte)
 }
 
 int urt_rw_transfer(ubyte, void*, uint)
+{
+    return 0;
+}
+
+int urt_rw_send_login(ubyte, void*, uint)
+{
+    ++logins_queued;
+    return 0;
+}
+
+int urt_rw_key_add_ccmp(ubyte, ubyte, ubyte, void*, ubyte, void*)
+{
+    return 0;
+}
+
+int urt_rw_control_port(ubyte, int)
 {
     return 0;
 }

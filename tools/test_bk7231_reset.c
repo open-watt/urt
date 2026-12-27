@@ -1,6 +1,6 @@
 #include <assert.h>
 #include <stdlib.h>
-#include "../src/urt/driver/bk7231/rw_shim.c"
+#include "../src/urt/driver/bk7231/wlan_shim.c"
 
 struct sm_env_tag sm_env;
 struct co_list rw_msg_rx_head;

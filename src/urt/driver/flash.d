@@ -49,6 +49,8 @@ package(urt):
 
 version (Espressif)
     private import port = urt.driver.esp32.flash;
+else version (BK7238)
+    private import port = urt.driver.bk7231.native_flash;
 else version (Beken)
     private import port = urt.driver.bk7231.flash;
 else version (BL808_M0)
@@ -59,6 +61,8 @@ else version (RP2350)
     private import port = urt.driver.rp2350.flash;
 else version (STM32)
     private import port = urt.driver.stm32.flash;
+else version (BK7258)
+    private import port = urt.driver.bk7258.flash;
 else version (AmebaD)
     private import port = urt.driver.ameba.flash;
 else version (Embedded)

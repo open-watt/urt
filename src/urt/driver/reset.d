@@ -38,9 +38,12 @@ enum ResetCause : ubyte
     data_fault,
 }
 
+version (BK7231N) version = BekenRetention;
+else version (BK7238) version = BekenRetention;
+
 enum bool has_reset_record = has_persist;
 enum bool tracks_allocation_failure = has_reset_record;
-version (BK7231N) enum ubyte reset_record_scratch_max = 3;
+version (BekenRetention) enum ubyte reset_record_scratch_max = 3;
 else              enum ubyte reset_record_scratch_max = ubyte.max;
 
 void reset_note_allocation(bool failed)
@@ -101,7 +104,7 @@ ResetMark reset_record_take()
         {
             _taken = true;
             reset_record_begin();
-            version (BK7231N)
+            version (BekenRetention)
             {
                 const word = beken_retention_read();
                 const mark = cast(ResetMark)(word & 7);
@@ -128,7 +131,7 @@ ResetMark reset_record_take()
 // Safe from a fault handler: only volatile memory or register access.
 void reset_record_mark(ResetMark m)
 {
-    version (BK7231N)
+    version (BekenRetention)
         beken_retention_write(m, beken_retention_scratch(beken_retention_read()));
     else static if (has_reset_record)
         record().set(m);
@@ -145,6 +148,7 @@ version (Embedded)
     else version (BL808)    import backend = urt.driver.bl808.reset;
     else version (BL618)    import backend = urt.driver.bl618.reset;
     else version (Espressif) import backend = urt.driver.esp32.reset;
+    else version (BK7258)   import backend = urt.driver.bk7258.reset;
     else version (AmebaD)   import backend = urt.driver.ameba.reset;
 }
 
@@ -196,7 +200,7 @@ else
 // Two values up to reset_record_scratch_max. Zeroed when the retained record is lost or invalidated.
 ubyte[2] reset_record_scratch()
 {
-    version (BK7231N)
+    version (BekenRetention)
     {
         const scratch = beken_retention_scratch(beken_retention_read());
         return [cast(ubyte)(scratch & 3), cast(ubyte)(scratch >> 2)];
@@ -209,7 +213,7 @@ ubyte[2] reset_record_scratch()
 
 void reset_record_scratch(ubyte[2] value)
 {
-    version (BK7231N)
+    version (BekenRetention)
     {
         assert(value[0] <= reset_record_scratch_max && value[1] <= reset_record_scratch_max);
         beken_retention_write(cast(ResetMark)(beken_retention_read() & 7), cast(uint)(value[0] | (value[1] << 2)));
@@ -233,7 +237,7 @@ static if (tracks_allocation_failure)
     __gshared bool crash_recorded;
 }
 
-version (BK7231N)
+version (BekenRetention)
 {
     import core.volatile : volatileLoad, volatileStore;
     import urt.build : build_id;

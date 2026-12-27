@@ -53,6 +53,18 @@ Reset_Handler:
     str     r1, [r0, #4]
     dsb
     isb
+    /* Image1 leaves the instruction cache off, so code would run straight from SPI flash. */
+    ldr     r0, =0xe000ef50     /* ICIALLU */
+    movs    r1, #0
+    str     r1, [r0]
+    dsb
+    isb
+    ldr     r0, =0xe000ed14     /* CCR */
+    ldr     r1, [r0]
+    orr     r1, r1, #0x20000    /* IC */
+    str     r1, [r0]
+    dsb
+    isb
     cpsie   i
     ldr     r4, =__init_array_start
     ldr     r5, =__init_array_end

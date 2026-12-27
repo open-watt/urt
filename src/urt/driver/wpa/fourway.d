@@ -83,7 +83,7 @@ struct FourwayContext
 
 nothrow @nogc:
 
-    void configure(const(ubyte)[wpa_pmk_len] pmk_, const(ubyte)[6] own_mac_, const(ubyte)[6] bssid_, const(ubyte)[] sta_rsn_ie_)
+    void configure(ref const(ubyte)[wpa_pmk_len] pmk_, const(ubyte)[6] own_mac_, const(ubyte)[6] bssid_, const(ubyte)[] sta_rsn_ie_)
     {
         pmk = pmk_;
         own_mac = own_mac_;
@@ -428,7 +428,7 @@ struct FourwayAuthContext
 
 nothrow @nogc:
 
-    void configure(const(ubyte)[wpa_pmk_len] pmk_, const(ubyte)[6] ap_mac_, const(ubyte)[6] sta_mac_, const(ubyte)[] ap_rsn_ie_, const(ubyte)[] gtk_, ubyte gtk_key_id_, const(ubyte)[eapol_key_rsc_len] gtk_rsc_)
+    void configure(ref const(ubyte)[wpa_pmk_len] pmk_, const(ubyte)[6] ap_mac_, const(ubyte)[6] sta_mac_, const(ubyte)[] ap_rsn_ie_, const(ubyte)[] gtk_, ubyte gtk_key_id_, ref const(ubyte)[eapol_key_rsc_len] gtk_rsc_)
     {
         pmk = pmk_;
         ap_mac = ap_mac_;

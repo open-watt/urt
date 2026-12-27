@@ -4,7 +4,8 @@ module urt.driver.bk7258.wlan_sta;
 version (BK7258Wlan):
 
 import urt.driver.bk7258.wlan_link;
-import urt.driver.vendor_tasks : task_create, task_sleep;
+version (StockFreeRTOS) import urt.driver.freertos.vendor_tasks : task_create, task_sleep;
+else import urt.driver.vendor_tasks : task_create, task_sleep;
 import urt.driver.wifi;
 import urt.driver.wpa : wpa2_psk_ccmp_rsn_ie;
 import urt.driver.wpa.fourway : wpa_handshake_reason_message;

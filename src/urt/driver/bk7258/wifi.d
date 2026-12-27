@@ -6,8 +6,10 @@ version (BK7258Wlan):
 import urt.driver.bk7258.wlan_ap;
 import urt.driver.bk7258.wlan_link;
 import urt.driver.bk7258.wlan_sta;
-import urt.driver.vendor_tasks : service_tasks, task_create, task_sleep;
+version (StockFreeRTOS) import urt.driver.freertos.vendor_tasks : task_create, task_sleep;
+else import urt.driver.vendor_tasks : service_tasks, task_create, task_sleep;
 import urt.driver.wifi;
+version (StockFreeRTOS) import urt.driver.irq : irq_critical;
 import urt.log : log_error;
 import urt.time : get_time, MonoTime, msecs;
 
@@ -55,7 +57,7 @@ void wifi_hw_close(ubyte port)
 {
     if (port || !opened)
         return;
-    event_handler = null;
+    wifi_hw_set_event_callback(port, null);
     wifi_hw_stop(port);
     opened = false;
     events_used = 0;
@@ -80,6 +82,7 @@ void wifi_hw_set_ready_callback(WifiReadyCallback cb)
 
 void wifi_hw_set_event_callback(ubyte port, WifiEventCallback cb)
 {
+    version (StockFreeRTOS) auto guard = irq_critical();
     if (!port && opened && event_handler != cb)
     {
         events_used = 0;
@@ -103,13 +106,19 @@ bool wifi_hw_service(ubyte port, size_t budget)
         return false;
     servicing = true;
     scope(exit) servicing = false;
-    service_tasks();
-    while (events_used && budget)
+    version (StockFreeRTOS) {} else service_tasks();
+    while (budget)
     {
-        // Copy the payload, which must outlive a callback that closes the radio.
-        const item = events[first];
-        first = (first + 1) % events.length;
-        --events_used;
+        // Detach before the callback, which can close the radio.
+        Event item;
+        {
+            version (StockFreeRTOS) auto guard = irq_critical();
+            if (!events_used)
+                break;
+            item = events[first];
+            first = (first + 1) % events.length;
+            --events_used;
+        }
         --budget;
         auto info = WifiStaDisconnectInfo(item.code, item.reason);
         event_handler(Wifi(0), item.event, item.event == WifiEvent.sta_disconnected ? cast(const(void)*)&info :
@@ -126,9 +135,12 @@ bool wifi_hw_service(ubyte port, size_t budget)
     return events_used || scan_pending() || (opened && deliver_rx(budget));
 }
 
-// The vendor's tasks also need polling while they wait on timers or interrupts.
 MonoTime wifi_hw_service_deadline(ubyte port)
-    => !port && opened && (startup == Startup.pending || startup == Startup.done) ? get_time() + 2.msecs : MonoTime.init;
+{
+    // Native tasks block in the kernel. Only the cooperative driver needs polling.
+    version (StockFreeRTOS) return MonoTime.init;
+    else return !port && opened && (startup == Startup.pending || startup == Startup.done) ? get_time() + 2.msecs : MonoTime.init;
+}
 
 bool wifi_hw_tx(ubyte port, WifiVif vif, const(ubyte)[] frame)
     => !port && opened && send(vif, frame);
@@ -146,6 +158,7 @@ uint wifi_hw_take_rx_drops(ubyte port)
 
 uint wifi_hw_take_event_drops(ubyte port)
 {
+    version (StockFreeRTOS) auto guard = irq_critical();
     const drops = event_drops;
     event_drops = 0;
     return drops;
@@ -221,6 +234,7 @@ bool wifi_hw_scan_start(ubyte port, ref const WifiScanConfig cfg)
 /// The radio finishes the scan, and nobody hears of it.
 void wifi_hw_scan_stop(ubyte port)
 {
+    version (StockFreeRTOS) auto guard = irq_critical();
     if (!port && opened)
         request = scan_busy() ? Request.cancelled : Request.idle;
 }
@@ -329,8 +343,12 @@ __gshared uint first, events_used, event_drops;
 /// Begins to start the radio, or returns false once that has failed.
 bool start_radio()
 {
-    if (startup == Startup.idle && task_create(&bk7258_start_task, "wlan-start", 8192, null, 1))
+    if (startup == Startup.idle)
+    {
         startup = Startup.pending;
+        if (!task_create(&bk7258_start_task, "wlan-start", 8192, null, 1))
+            startup = Startup.idle;
+    }
     return startup == Startup.pending || startup == Startup.done;
 }
 
@@ -342,6 +360,7 @@ extern(C) void bk7258_start_task(void*)
         diagnostic = "Radio did not start";
         log_error("wlan", diagnostic);
     }
+    version (StockFreeRTOS) signal();
     if (want_sta)
         enqueue(Event(startup == Startup.done ? WifiEvent.sta_started : WifiEvent.sta_start_failed));
 }
@@ -360,13 +379,17 @@ bool scan_pending()
 
 void finish_scan(bool success)
 {
-    if (request == Request.cancelled)
-        request = Request.idle;
-    else
     {
+        // Serialize completion with cancellation by the application task.
+        version (StockFreeRTOS) auto guard = irq_critical();
+        if (request == Request.cancelled)
+        {
+            request = Request.idle;
+            return;
+        }
         request = success ? Request.complete : Request.failed;
-        signal();
     }
+    signal();
 }
 
 WifiEvent take_scan_event()
@@ -414,6 +437,7 @@ void enqueue_peer(WifiEvent event, const(ubyte)[] peer)
 
 void enqueue(Event event)
 {
+    version (StockFreeRTOS) auto guard = irq_critical();
     if (!event_handler)
         return;
     if (events_used == events.length)

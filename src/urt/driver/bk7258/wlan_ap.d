@@ -7,7 +7,8 @@ version (BK7258Wlan):
 import urt.crypto.pbkdf2 : Pbkdf2Sha1;
 import urt.driver.bk7258.wlan_link;
 import urt.driver.bk7258.wlan_sta : sta_channel;
-import urt.driver.vendor_tasks : task_create, task_sleep;
+version (StockFreeRTOS) import urt.driver.freertos.vendor_tasks : task_create, task_sleep;
+else import urt.driver.vendor_tasks : task_create, task_sleep;
 import urt.driver.wifi;
 import urt.driver.wpa : wpa2_psk_ccmp_rsn_ie;
 import urt.driver.wpa.authenticator : WpaApAuthenticator;

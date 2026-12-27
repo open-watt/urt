@@ -67,7 +67,11 @@ SECTIONS
     _zero_start = ADDR(.tdata) + SIZEOF(.tdata);
     .tbss (NOLOAD) : { *(.tbss .tbss.*) } > SRAM
     _tls_base = ((SIZEOF(.tdata) ? ADDR(.tdata) : ADDR(.tbss)) - 8) & ~(MAX(ALIGNOF(.tdata), ALIGNOF(.tbss)) - 1);
-    .bss MAX(_zero_start, ADDR(.tbss) + SIZEOF(.tbss)) (NOLOAD) :
+    _tdata_load = LOADADDR(.tdata);
+    _tdata_start = ADDR(.tdata);
+    _tdata_end = _zero_start;
+    ASSERT(!DEFINED(__urt_task_tls_capacity) || (ADDR(.tbss) + SIZEOF(.tbss) - _tls_base <= __urt_task_tls_capacity && MAX(ALIGNOF(.tdata), ALIGNOF(.tbss)) <= 16), "FreeRTOS task TLS overflow")
+    .bss ALIGN(MAX(_zero_start, ADDR(.tbss) + SIZEOF(.tbss)), DEFINED(__urt_task_tls_capacity) ? 16 : 1) (NOLOAD) :
     {
         . = ALIGN(8);
         *(.bss .bss.* COMMON)

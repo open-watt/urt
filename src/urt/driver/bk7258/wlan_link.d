@@ -7,8 +7,10 @@ version (BK7258Wlan):
 import urt.driver.bk7231.pbuf : beken_ethernet_input_handler;
 import urt.driver.bk7258.identity : chip_unique_id;
 import urt.driver.bk7258.wlan_ap : ap_serves;
-import urt.driver.vendor_tasks : task_sleep;
+version (StockFreeRTOS) import urt.driver.freertos.vendor_tasks : task_sleep;
+else import urt.driver.vendor_tasks : task_sleep;
 import urt.driver.wifi;
+version (StockFreeRTOS) import urt.driver.irq : irq_critical;
 import urt.mem : memcpy;
 import urt.mem.pagepool : Page, page_alloc, page_free;
 import urt.time : get_time, msecs;
@@ -237,6 +239,7 @@ nothrow @nogc:
 
     bool push(Page* page)
     {
+        version (StockFreeRTOS) auto guard = irq_critical();
         if (used == limit)
             return false;
         append(page);
@@ -245,6 +248,7 @@ nothrow @nogc:
 
     void append(Page* page)
     {
+        version (StockFreeRTOS) auto guard = irq_critical();
         page.next = null;
         if (last)
             last.next = page;
@@ -256,6 +260,7 @@ nothrow @nogc:
 
     Page* pop()
     {
+        version (StockFreeRTOS) auto guard = irq_critical();
         auto page = first;
         if (page)
         {
@@ -279,6 +284,7 @@ nothrow @nogc:
 struct Interface
 {
     ubyte vif = no_vif;
+    version (StockFreeRTOS) uint generation;
     bool up;        // frames pass to and from the network stack
     Frames logins;  // EAPOL, for the interface's own task
 }
@@ -288,8 +294,12 @@ __gshared Frames management;        // 802.11 frames for the access point's task
 void link_changed(WifiVif vif, bool up)
 {
     // Frames from before a link change belong to another network.
+    version (StockFreeRTOS) auto guard = irq_critical();
     if (interfaces[vif].up != up)
+    {
+        version (StockFreeRTOS) ++interfaces[vif].generation;
         discard_rx(vif);
+    }
     interfaces[vif].up = up;
 }
 
@@ -334,8 +344,12 @@ void close_interface(WifiVif vif)
 
 void set_rx(WifiRxCallback rx, WifiReadyCallback ready)
 {
+    version (StockFreeRTOS) auto guard = irq_critical();
     if (receiver != rx)
     {
+        version (StockFreeRTOS)
+            foreach (ref i; interfaces)
+                ++i.generation;
         discard_rx(WifiVif.sta);
         discard_rx(WifiVif.ap);
     }
@@ -346,11 +360,13 @@ void set_rx(WifiRxCallback rx, WifiReadyCallback ready)
 
 bool deliver_rx(ref size_t budget)
 {
-    while (received.first && budget)
+    while (budget)
     {
-        --budget;
         // Detach before the callback, which can close the link.
         auto page = received.pop();
+        if (!page)
+            break;
+        --budget;
         scope(exit) page_free(page);
         auto data = cast(const(ubyte)[])page.data;
         const vif = data[0] ? WifiVif.ap : WifiVif.sta;
@@ -382,6 +398,7 @@ bool send(WifiVif vif, const(ubyte)[] frame)
 
 uint take_drops()
 {
+    version (StockFreeRTOS) auto guard = irq_critical();
     const n = drops;
     drops = 0;
     return n;
@@ -442,6 +459,7 @@ void receive(uint vif, Page* pages)
         return free_pages(pages);
     auto i = &interfaces[side];
 
+    version (StockFreeRTOS) const generation = i.generation;
     size_t length;
     for (auto page = pages; page; page = page.next)
         length += page.length;
@@ -465,6 +483,16 @@ void receive(uint vif, Page* pages)
         }
     }
     free_pages(pages);
+    version (StockFreeRTOS) auto guard = irq_critical();
+    version (StockFreeRTOS)
+    {
+        // Copying may be preempted by a disconnect or receiver replacement.
+        if (copy && (i.vif != vif || generation != i.generation))
+        {
+            page_free(copy);
+            return;
+        }
+    }
     if (!copy)
         ++drops;
     else if (!login)
@@ -479,6 +507,7 @@ void receive(uint vif, Page* pages)
 
 void discard_rx(WifiVif vif)
 {
+    version (StockFreeRTOS) auto guard = irq_critical();
     foreach (_; 0 .. received.used)
     {
         auto page = received.pop();

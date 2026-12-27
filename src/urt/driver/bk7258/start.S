@@ -20,7 +20,11 @@ __vector_table:
     .rept 6
     .word   fault_entry
     .endr
+#ifdef URT_FREERTOS
+    .word   0, 0, 0, SVCall_Handler, fault_entry, 0, PendSV_Handler, SysTick_Handler
+#else
     .word   0, 0, 0, fault_entry, fault_entry, 0, PendSV_Handler, bk7258_systick
+#endif
     .rept 64
     .word   _nvic_dispatch
     .endr
@@ -91,7 +95,11 @@ Reset_Handler:
     movs    r0, #0
     movs    r1, #0
     movs    r7, #0
+#ifdef URT_FREERTOS
+    bl      urt_start_scheduler
+#else
     bl      main
+#endif
 8:
     wfi
     isb
@@ -112,5 +120,10 @@ fault_entry:
     .global __aeabi_read_tp
     .thumb_func
 __aeabi_read_tp:
+#ifdef URT_FREERTOS
+    ldr     r0, =urt_thread_pointer
+    ldr     r0, [r0]
+#else
     ldr     r0, =_tls_base
+#endif
     bx      lr

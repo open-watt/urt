@@ -6,8 +6,18 @@
 #define configENABLE_MPU 0
 #define configUSE_PREEMPTION 1
 #define configUSE_IDLE_HOOK 0
+#ifdef URT_TICK_HOOK
+#define configUSE_TICK_HOOK 1
+#else
 #define configUSE_TICK_HOOK 0
+#endif
+#ifdef URT_VENDOR_TASKS
+#define INCLUDE_xSemaphoreGetMutexHolder 1
+#define configMAX_PRIORITIES 17
+#define configNUM_THREAD_LOCAL_STORAGE_POINTERS 1
+#else
 #define configMAX_PRIORITIES 8
+#endif
 #define configMINIMAL_STACK_SIZE 256
 #define configSTACK_DEPTH_TYPE uint32_t
 #define configTOTAL_HEAP_SIZE 0

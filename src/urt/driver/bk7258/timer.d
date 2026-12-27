@@ -20,6 +20,29 @@ ulong mtime_read()
     return _ticks = extend(_ticks, cycles());
 }
 
+version (StockFreeRTOS)
+{
+    // The kernel owns SysTick. Sample DWT every tick and deliver due compares.
+    void timer_compare_arm(ulong deadline)
+    {
+        auto guard = irq_critical();
+        _deadline = deadline;
+    }
+
+    extern(C) void vApplicationTickHook()
+    {
+        import urt.driver.timer : timer_compare_fired;
+        {
+            auto guard = irq_critical();
+            if (mtime_read() < _deadline)
+                return;
+            _deadline = ulong.max;
+        }
+        timer_compare_fired();
+    }
+}
+else
+{
 // SysTick counts the same clock over 24 bits, so a deadline past 69 ms is reached in steps.
 void timer_compare_arm(ulong deadline)
 {
@@ -53,6 +76,8 @@ extern(C) void bk7258_systick()
     timer_compare_fired();
 }
 
+}
+
 package(urt.driver.bk7258):
 
 uint cycles()
@@ -60,7 +85,15 @@ uint cycles()
 
 void timer_init()
 {
-    volatileStore(cast(ubyte*)systick_priority, ubyte.max);
+    version (StockFreeRTOS)
+    {
+        import urt.driver.irq : irq_set_priority, irq_max;
+        // Peripheral callbacks can call FromISR. Keep all at or below the syscall ceiling.
+        foreach (irq; 0 .. irq_max)
+            irq_set_priority(irq, 0xc0);
+    }
+    else
+        volatileStore(cast(ubyte*)systick_priority, ubyte.max);
     volatileStore(cast(uint*)demcr, volatileLoad(cast(uint*)demcr) | 1u << 24);
     volatileStore(cast(uint*)dwt_ctrl, volatileLoad(cast(uint*)dwt_ctrl) | 1u);
 }

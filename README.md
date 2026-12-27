@@ -10,10 +10,19 @@
 
 ## Standalone FreeRTOS
 
-Add `OS=freertos` to the normal STM32H7 or RP2350 make command. The first
+Add `OS=freertos` to the normal STM32H7, RP2350, BK7258 or BK7239N make command. The first
 build uses Python 3 with tarfile data filters to download and verify
 FreeRTOS-Kernel V11.2.0. For offline builds set `FREERTOS_KERNEL` to an
 extracted copy of that version. Bare-metal builds skip the download.
+
+On BK7258 and BK7239N keep the usual Wi-Fi SDK inputs. FreeRTOS runs the
+vendor workers as tasks. A thread handle expires on return or deletion.
+External deletion fails without consuming the handle while the worker holds
+a vendor mutex. On return or self-deletion the worker releases any remaining
+vendor mutexes before retiring. Unlock explicitly after restoring shared state.
+Before destroying queues, semaphores or mutexes, stop interrupt producers,
+unblock callers and release locks. Native teardown fails with the handle
+intact while an object is busy. Bare-metal teardown cancels its waiters.
 
 Compile native tasks against the same FreeRTOSConfig.h and port flags as the
 kernel. The single-core scheduler runs at 1 kHz. The application starts at

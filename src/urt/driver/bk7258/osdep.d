@@ -14,7 +14,8 @@ import urt.driver.bk7258.wifi : signal;
 import urt.driver.bk7258.wlan_link : mac_address;
 import urt.driver.irq : irq_global_disable, irq_global_set, irq_handler_set, irq_line_disable, irq_line_enable, irq_critical;
 import urt.driver.timer : TimerRequest, oneshot_set, timer_cancel;
-import urt.driver.vendor_tasks;
+version (StockFreeRTOS) import urt.driver.freertos.vendor_tasks;
+else import urt.driver.vendor_tasks;
 import urt.driver.wifi : WifiVif;
 import urt.log : writeDebug, writeWarning;
 import urt.mem : memcmp, memcpy, memmove, memset;
@@ -35,10 +36,16 @@ int rtos_create_thread(size_t* handle, ubyte priority, const(char)* name, Thread
     if (in_interrupt())
         return failed;
     // The vendor numbers priorities downwards from 0, the most urgent.
-    auto task = task_create(entry, name, stack_bytes, context, 9 - (priority > 9 ? 9 : priority));
-    if (handle)
-        *handle = task_token(task);
-    return task ? ok : failed;
+    const level = 9 - (priority > 9 ? 9 : priority);
+    version (StockFreeRTOS)
+        return task_create(entry, name, stack_bytes, context, level + 1, cast(Task**)handle) ? ok : failed;
+    else
+    {
+        auto task = task_create(entry, name, stack_bytes, context, level);
+        if (handle)
+            *handle = task_token(task);
+        return task ? ok : failed;
+    }
 }
 
 int rtos_create_sram_thread(size_t* handle, ubyte priority, const(char)* name, ThreadEntry entry, uint stack_bytes, void* context)
@@ -46,19 +53,29 @@ int rtos_create_sram_thread(size_t* handle, ubyte priority, const(char)* name, T
 
 int rtos_delete_thread(size_t* handle)
 {
-    if (in_interrupt())
-        return failed;
-    auto task = handle ? task_by_token(*handle) : null;
-    if (handle)
-        *handle = 0;
-    if (!task && (handle || !in_task()))
-        return failed;
-    task_stop(task);
-    return ok;
+    version (StockFreeRTOS)
+        return task_stop(cast(Task**)handle) ? ok : failed;
+    else
+    {
+        if (in_interrupt())
+            return failed;
+        auto task = handle ? task_by_token(*handle) : null;
+        if (handle)
+            *handle = 0;
+        if (!task && (handle || !in_task()))
+            return failed;
+        task_stop(task);
+        return ok;
+    }
 }
 
 bool rtos_is_current_thread(size_t* handle)
-    => handle && in_task() && *handle == task_token(current_task());
+{
+    version (StockFreeRTOS)
+        return handle && *handle && *handle == cast(size_t)current_task();
+    else
+        return handle && in_task() && *handle == task_token(current_task());
+}
 
 int rtos_delay_milliseconds(uint ms)
 {
@@ -82,17 +99,22 @@ int rtos_init_queue(Queue** queue, const(char)*, uint message_bytes, uint capaci
 
 int rtos_deinit_queue(Queue** queue)
 {
-    if (in_interrupt())
-        return failed;
-    typeof(*queue) retired;
+    version (StockFreeRTOS)
+        return retire(queue) ? ok : failed;
+    else
     {
-        auto guard = irq_critical();
-        retired = *queue;
-        *queue = null;
+        if (in_interrupt())
+            return failed;
+        typeof(*queue) retired;
+        {
+            auto guard = irq_critical();
+            retired = *queue;
+            *queue = null;
+        }
+        if (retired)
+            queue_delete(retired);
+        return ok;
     }
-    if (retired)
-        queue_delete(retired);
-    return ok;
 }
 
 int rtos_push_to_queue(Queue** queue, void* message, uint timeout)
@@ -102,21 +124,54 @@ int rtos_push_to_queue_front(Queue** queue, void* message, uint timeout)
     => queue_push(queue, message, timeout, true);
 
 int rtos_pop_from_queue(Queue** queue, void* message, uint timeout)
-    => *queue && queue_read(*queue, message, wait_ms(timeout), !may_wait()) ? ok : failed;
+{
+    version (StockFreeRTOS)
+    {
+        Operation use;
+        auto object = use.pin(queue);
+        return object && queue_read(object, message, wait_ms(timeout), !may_wait()) ? ok : failed;
+    }
+    else
+    {
+        return *queue && queue_read(*queue, message, wait_ms(timeout), !may_wait()) ? ok : failed;
+    }
+}
 
-bool rtos_is_queue_empty(Queue** queue) => !*queue || queue_is_empty(*queue);
+bool rtos_is_queue_empty(Queue** queue)
+{
+    version (StockFreeRTOS)
+    {
+        Operation use;
+        auto object = use.pin(queue);
+        return !object || queue_is_empty(object);
+    }
+    else return !*queue || queue_is_empty(*queue);
+}
 
 bool rtos_is_queue_full(Queue** queue)
 {
-    auto guard = irq_critical();
-    return !*queue || (*queue).ring.available() < (*queue).width;
+    version (StockFreeRTOS)
+    {
+        Operation use;
+        auto object = use.pin(queue);
+        return !object || queue_is_full(object);
+    }
+    else
+    {
+        auto guard = irq_critical();
+        return !*queue || (*queue).ring.available() < (*queue).width;
+    }
 }
 
 int rtos_init_semaphore(Semaphore** sem, int maximum)
 {
-    auto created = alloc!Semaphore();
-    if (created)
-        created.maximum = maximum;
+    version (StockFreeRTOS) auto created = semaphore_create(maximum);
+    else
+    {
+        auto created = alloc!Semaphore();
+        if (created)
+            created.maximum = maximum;
+    }
     auto guard = irq_critical();
     *sem = created;
     return created ? ok : failed;
@@ -124,33 +179,59 @@ int rtos_init_semaphore(Semaphore** sem, int maximum)
 
 int rtos_deinit_semaphore(Semaphore** sem)
 {
-    if (in_interrupt())
-        return failed;
-    typeof(*sem) retired;
+    version (StockFreeRTOS)
+        return retire(sem) ? ok : failed;
+    else
     {
-        auto guard = irq_critical();
-        retired = *sem;
-        *sem = null;
+        if (in_interrupt())
+            return failed;
+        typeof(*sem) retired;
+        {
+            auto guard = irq_critical();
+            retired = *sem;
+            *sem = null;
+        }
+        if (retired)
+            semaphore_delete(retired);
+        return ok;
     }
-    if (retired)
-        semaphore_delete(retired);
-    return ok;
 }
 
 int rtos_get_semaphore(Semaphore** sem, uint timeout)
-    => *sem && semaphore_wait(*sem, may_wait() ? wait_ms(timeout) : 0) ? ok : failed;
+{
+    version (StockFreeRTOS)
+    {
+        Operation use;
+        auto object = use.pin(sem);
+        return object && semaphore_wait(object, may_wait() ? wait_ms(timeout) : 0) ? ok : failed;
+    }
+    else
+    {
+        return *sem && semaphore_wait(*sem, may_wait() ? wait_ms(timeout) : 0) ? ok : failed;
+    }
+}
 
 int rtos_set_semaphore(Semaphore** sem)
 {
-    if (!*sem || !semaphore_signal(*sem))
-        return failed;
-    wake_from_interrupt();
-    return ok;
+    version (StockFreeRTOS)
+    {
+        Operation use;
+        auto object = use.pin(sem);
+        return object && semaphore_signal(object) ? ok : failed;
+    }
+    else
+    {
+        if (!*sem || !semaphore_signal(*sem))
+            return failed;
+        wake_from_interrupt();
+        return ok;
+    }
 }
 
 int rtos_init_mutex(Mutex** mutex)
 {
-    auto created = alloc!Mutex();
+    version (StockFreeRTOS) auto created = mutex_create();
+    else auto created = alloc!Mutex();
     auto guard = irq_critical();
     *mutex = created;
     return *mutex ? ok : failed;
@@ -158,32 +239,55 @@ int rtos_init_mutex(Mutex** mutex)
 
 int rtos_deinit_mutex(Mutex** mutex)
 {
-    if (in_interrupt())
-        return failed;
-    typeof(*mutex) retired;
+    version (StockFreeRTOS)
+        return retire(mutex) ? ok : failed;
+    else
     {
-        auto guard = irq_critical();
-        retired = *mutex;
-        *mutex = null;
+        if (in_interrupt())
+            return failed;
+        typeof(*mutex) retired;
+        {
+            auto guard = irq_critical();
+            retired = *mutex;
+            *mutex = null;
+        }
+        if (retired)
+            mutex_delete(retired);
+        return ok;
     }
-    if (retired)
-        mutex_delete(retired);
-    return ok;
 }
 
 int rtos_lock_mutex(Mutex** mutex)
 {
-    if (!*mutex || !mutex_lock(*mutex))
-        return failed;
-    return ok;
+    version (StockFreeRTOS)
+    {
+        Operation use;
+        auto object = use.pin(mutex);
+        return object && mutex_lock(object) ? ok : failed;
+    }
+    else
+    {
+        if (!*mutex || !mutex_lock(*mutex))
+            return failed;
+        return ok;
+    }
 }
 
 int rtos_unlock_mutex(Mutex** mutex)
 {
-    if (!*mutex)
-        return failed;
-    mutex_unlock(*mutex);
-    return ok;
+    version (StockFreeRTOS)
+    {
+        Operation use;
+        auto object = use.pin(mutex);
+        return object && mutex_unlock(object) ? ok : failed;
+    }
+    else
+    {
+        if (!*mutex)
+            return failed;
+        mutex_unlock(*mutex);
+        return ok;
+    }
 }
 
 
@@ -568,27 +672,40 @@ enum int ok = 0, failed = -1;
 
 int queue_push(Queue** queue, void* message, uint timeout, bool front)
 {
-    if (!*queue || !queue_write(*queue, message, wait_ms(timeout), !may_wait(), front))
-        return failed;
-    wake_from_interrupt();
-    return ok;
+    version (StockFreeRTOS)
+    {
+        Operation use;
+        auto object = use.pin(queue);
+        return object && queue_write(object, message, wait_ms(timeout), !may_wait(), front) ? ok : failed;
+    }
+    else
+    {
+        if (!*queue || !queue_write(*queue, message, wait_ms(timeout), !may_wait(), front))
+            return failed;
+        wake_from_interrupt();
+        return ok;
+    }
 }
 
-// The vendor's interrupt handlers use the same calls as its tasks, often while a task is running.
-bool may_wait() => in_task() && !in_interrupt();
-
-bool in_interrupt()
+version (StockFreeRTOS) {}
+else
 {
-    uint exception;
-    asm nothrow @nogc { "mrs %0, ipsr" : "=r" (exception); }
-    return exception != 0;
-}
+    // The vendor's interrupt handlers use the same calls as its tasks, often while a task is running.
+    bool may_wait() => in_task() && !in_interrupt();
 
-// The next beacon is lost unless the MAC's task has it ready in time, so the main loop must not finish its sleep first.
-void wake_from_interrupt()
-{
-    if (in_interrupt())
-        signal();
+    bool in_interrupt()
+    {
+        uint exception;
+        asm nothrow @nogc { "mrs %0, ipsr" : "=r" (exception); }
+        return exception != 0;
+    }
+
+    // The next beacon is lost unless the MAC's task has it ready in time, so the main loop must not finish its sleep first.
+    void wake_from_interrupt()
+    {
+        if (in_interrupt())
+            signal();
+    }
 }
 
 // Above the libraries' own threads, so expiries are delivered before the work they gate.
@@ -615,7 +732,12 @@ __gshared bool phy_ready, phy_restarted;
 __gshared Task* timer_task;
 __gshared VendorTimer* due_head;
 
-int wait_ms(uint timeout) => timeout > int.max ? -1 : cast(int)timeout;
+int wait_ms(uint timeout)
+{
+    // Native ticks are unsigned milliseconds, with UINT_MAX reserved for forever.
+    version (StockFreeRTOS) return cast(int)timeout;
+    else return timeout > int.max ? -1 : cast(int)timeout;
+}
 
 auto usecs_of(uint us)
 {
@@ -640,7 +762,19 @@ void power_on(uint domain)
 VendorTimer* create_timer(uint period, bool repeats, void* callback, void* left, void* right)
 {
     if (!timer_task)
-        timer_task = task_create(&bk7258_timer_task, "wifi_timer", 3072, null, timer_priority);
+    {
+        version (StockFreeRTOS)
+        {
+            import urt.internal.sys.freertos : vTaskSuspendAll, xTaskResumeAll;
+            if (!may_wait())
+                return null;
+            vTaskSuspendAll();
+            scope(exit) xTaskResumeAll();
+            if (!timer_task)
+                task_create(&bk7258_timer_task, "wifi_timer", 3072, null, timer_priority, &timer_task);
+        }
+        else timer_task = task_create(&bk7258_timer_task, "wifi_timer", 3072, null, timer_priority);
+    }
     auto timer = timer_task ? alloc!VendorTimer() : null;
     if (timer)
     {
@@ -711,7 +845,8 @@ void expired(void* context)
         timer.next_due = due_head;
         due_head = timer;
     }
-    signal();
+    version (StockFreeRTOS) notify_timer(timer_task);
+    else signal();
 }
 
 VendorTimer* take_due()
@@ -731,16 +866,28 @@ extern(C) void bk7258_timer_task(void*)
 {
     while (true)
     {
-        wait_for(-1, () => due_head !is null);
-        while (auto timer = take_due())
+        version (StockFreeRTOS) wait_timer();
+        else wait_for(-1, () => due_head !is null);
+        while (true)
         {
-            if (!timer.active)
-                continue;
-            if (timer.repeats)
-                arm(timer);
-            else
-                timer.active = false;
-            timer.callback(timer.left, timer.right);
+            typeof(VendorTimer.callback) callback;
+            void* left, right;
+            {
+                version (StockFreeRTOS) auto guard = irq_critical();
+                auto timer = take_due();
+                if (!timer)
+                    break;
+                if (!timer.active)
+                    continue;
+                if (timer.repeats)
+                    arm(timer);
+                else
+                    timer.active = false;
+                callback = timer.callback;
+                left = timer.left;
+                right = timer.right;
+            }
+            callback(left, right);
         }
     }
 }

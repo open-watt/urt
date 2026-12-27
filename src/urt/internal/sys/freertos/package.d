@@ -58,7 +58,23 @@ enum UBaseType_t tskDEFAULT_INDEX_TO_NOTIFY = 0;
 
 extern(C)
 {
-    version (StockFreeRTOS) void urt_yield_from_isr();
+    version (StockFreeRTOS)
+    {
+        void urt_yield_from_isr();
+        void vTaskDelay(TickType_t ticks);
+        void vTaskSuspendAll();
+        BaseType_t xTaskResumeAll();
+        void vTaskSetThreadLocalStoragePointer(TaskHandle_t task, int index, void* value);
+        void* pvTaskGetThreadLocalStoragePointer(TaskHandle_t task, int index);
+        QueueHandle_t xQueueGenericCreate(uint count, uint width, ubyte kind);
+        BaseType_t xQueueGenericSendFromISR(QueueHandle_t queue, const(void)* data, BaseType_t* woken, BaseType_t position);
+        BaseType_t xQueueReceive(QueueHandle_t queue, void* data, TickType_t ticks);
+        BaseType_t xQueueReceiveFromISR(QueueHandle_t queue, void* data, BaseType_t* woken);
+        BaseType_t xQueueGiveFromISR(QueueHandle_t queue, BaseType_t* woken);
+        TaskHandle_t xQueueGetMutexHolder(QueueHandle_t queue);
+        BaseType_t xQueueIsQueueFullFromISR(QueueHandle_t queue);
+        BaseType_t xQueueIsQueueEmptyFromISR(QueueHandle_t queue);
+    }
 
     // queue / semaphore (queue.c)
     QueueHandle_t xQueueCreateMutex(ubyte ucQueueType);

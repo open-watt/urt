@@ -617,6 +617,11 @@ endif
 DFLAGS := $(DFLAGS) -preview=bitfields -preview=rvaluerefparam -preview=in #-preview=nosharedaccess <- TODO
 
 # OS-level versions
+ifneq ($(filter bk7258 bk7239n,$(PLATFORM)),)
+    RTOS_PORT_NAME := ARM_CM33_NTZ/non_secure
+    RTOS_CPU_HZ := 240000000UL
+    RTOS_DEFINES := -DURT_TICK_HOOK
+endif
 ifeq ($(OS),freertos)
   ifeq ($(strip $(RTOS_PORT_NAME)$(filter esp%,$(PLATFORM))),)
     $(error No FreeRTOS port for $(PLATFORM))

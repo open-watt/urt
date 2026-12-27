@@ -49,6 +49,8 @@ package(urt):
 
 version (Espressif)
     private import port = urt.driver.esp32.flash;
+else version (BK7238)
+    private import port = urt.driver.bk7231.native_flash;
 else version (Beken)
     private import port = urt.driver.bk7231.flash;
 else version (BL808_M0)

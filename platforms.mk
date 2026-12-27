@@ -592,6 +592,7 @@ else ifeq ($(CONFIG)$(filter windows linux ubuntu freebsd,$(OS)),unittest$(OS))
     URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ameba/reset.d
     URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ameba/wifi.d
     URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ameba/wlan_ap.d
+    URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ameba/wlan_power.d
     URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ameba/wlan_control.d
     URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ameba/wlan_model.d
     URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ameba/wlan_sta.d

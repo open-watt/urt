@@ -1,5 +1,5 @@
 name: Setup AmebaD SDK files
-description: Restore or fetch the pinned Realtek WLAN archives and ROM symbol map into .ameba-sdk.
+description: Restore or fetch the pinned Realtek WLAN archives, ROM symbol map and Bluetooth firmware into .ameba-sdk.
 
 runs:
   using: composite

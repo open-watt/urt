@@ -29,20 +29,24 @@ int bk_wlan_stop_monitor()
     return 0;
 }
 
-void bk_trap_dabt()
+version (BekenNative) {}
+else
 {
-}
+    void bk_trap_dabt()
+    {
+    }
 
-void bk_trap_pabt()
-{
-}
+    void bk_trap_pabt()
+    {
+    }
 
-void bk_trap_resv()
-{
-}
+    void bk_trap_resv()
+    {
+    }
 
-void bk_trap_udef()
-{
+    void bk_trap_udef()
+    {
+    }
 }
 
 void calibration_main()
@@ -56,7 +60,6 @@ uint cfg_param_init()
 
 void drv_model_init() {}
 void sctrl_init() {}
-void icu_init() {}
 void wdt_init() {}
 void gpio_init() {}
 void flash_init() {}
@@ -69,22 +72,6 @@ version (BK7231N)
 uint func_init_basic()
 {
     return 0;
-}
-
-void intc_fiq()
-{
-}
-
-void intc_irq()
-{
-}
-
-void intc_service_register(ubyte, ubyte, void function() nothrow @nogc)
-{
-}
-
-void intc_service_change_handler(ubyte, void function() nothrow @nogc)
-{
 }
 
 void ke_evt_core_scheduler()

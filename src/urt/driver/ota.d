@@ -16,12 +16,15 @@ struct OtaImage
     bool pending;
 }
 
+version (BK7231N) version = BekenRBL;
+version (BK7238) version = BekenRBL;
+
 version (Espressif)
 {
     enum bool has_ota = true;
     public import urt.driver.esp32.ota : ota_supported, ota_partition_size, ota_begin, ota_write, ota_end, ota_abort;
 }
-else version (BK7231N)
+else version (BekenRBL)
 {
     enum bool has_ota = true;
     public import urt.driver.bk7231.ota : ota_supported, ota_partition_size, ota_begin, ota_write, ota_end, ota_abort;

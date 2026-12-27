@@ -49,6 +49,7 @@
 # =======================================================================
 
 URT_SRCDIR ?= src
+BK7231_PLATFORMS := bk7231n bk7231t bk7238
 
 # URT checkout root (./ in-tree, <consumer>/third_party/urt/ downstream).
 # Used to locate vendor.mk and the vendored blob trees.
@@ -157,9 +158,8 @@ else ifeq ($(PLATFORM),bl618)
     BUILDNAME := bl618
     PROCESSOR := e907
     OS = baremetal
-else ifneq ($(filter bk7231n bk7231t,$(PLATFORM)),)
-    # Beken BK7231 family -- ARM968E-S (ARMv5TE), 120MHz, 256KB SRAM, 2MB SPI flash
-    # BK7231N adds BLE 5.0; BK7231T is Wi-Fi only. Same MCU peripherals.
+else ifneq ($(filter $(BK7231_PLATFORMS),$(PLATFORM)),)
+    # Beken ARM968E-S family (ARMv5TE)
     BUILDNAME := $(PLATFORM)
     PROCESSOR := arm968e-s
     # ARMv5TE silently rounds unaligned halfword stores down.
@@ -170,6 +170,19 @@ else ifneq ($(filter bk7231n bk7231t,$(PLATFORM)),)
 else ifeq ($(PLATFORM),rtl8720)
     BUILDNAME := rtl8720
     PROCESSOR := cortex-m33
+    STRICT_ALIGN := 0
+    OS = baremetal
+else ifeq ($(PLATFORM),bk7258)
+    # Beken BK7258 -- three Cortex-M33 cores (CPU0 runs uRT), 240MHz, 640KB SRAM, 8MB XIP flash, Wi-Fi 6, BLE 5.4
+    BUILDNAME := bk7258
+    PROCESSOR := cortex-m33
+    STRICT_ALIGN := 0
+    OS = baremetal
+else ifeq ($(PLATFORM),bk7239n)
+    # Beken BK7239N -- STAR-MC1 (a Cortex-M33 without an FPU), 240MHz, 512KB SRAM, XIP flash, dual-band Wi-Fi 6, BLE 6.0, 802.15.4
+    BUILDNAME := bk7239n
+    PROCESSOR := cortex-m33
+    MABI := soft
     STRICT_ALIGN := 0
     OS = baremetal
 else ifeq ($(PLATFORM),rp2350)
@@ -534,10 +547,13 @@ else ifeq ($(CONFIG)$(filter windows linux ubuntu freebsd,$(OS)),unittest$(OS))
     URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ameba/identity.d
     URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ameba/reset.d
 endif
+ifneq ($(filter bk7239n bk7258,$(PLATFORM)),)
+    URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/bk7258)
+endif
 ifeq ($(PLATFORM),rp2350)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/rp2350)
 endif
-ifneq ($(filter bk7231n bk7231t,$(PLATFORM)),)
+ifneq ($(filter $(BK7231_PLATFORMS),$(PLATFORM)),)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/bk7231)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/wpa)
 endif
@@ -594,7 +610,7 @@ endif
 # "Tiny" targets: <~350KB RAM and <2MB flash, or no external memory at all.
 # Code gates nice-to-haves (verbose help, optional protocols) behind
 # `version (Tiny)` to minimise binary size. Override with TINY=1/0.
-ifneq ($(filter esp8266 bk7231n bk7231t esp32-c2 esp32-h2 esp32-s2,$(PLATFORM)),)
+ifneq ($(filter esp8266 $(BK7231_PLATFORMS) esp32-c2 esp32-h2 esp32-s2,$(PLATFORM)),)
     TINY ?= 1
 endif
 ifeq ($(TINY),1)
@@ -618,12 +634,18 @@ endif
 ifeq ($(PLATFORM),bl618)
     DFLAGS := $(DFLAGS) -d-version=BL618 -d-version=Bouffalo -d-version=CRuntime_Picolibc
 endif
-ifneq ($(filter rtl8720 rp2350,$(PLATFORM)),)
+ifneq ($(filter bk7239n bk7258 rtl8720 rp2350,$(PLATFORM)),)
     DFLAGS := $(DFLAGS) -d-version=SingleSRAM -d-version=CRuntime_Picolibc
     TLSF_DEFINES := -DTLSF_FL_INDEX_MAX=20
 endif
 ifeq ($(PLATFORM),rtl8720)
     DFLAGS := $(DFLAGS) -d-version=Realtek -d-version=AmebaD
+endif
+ifeq ($(PLATFORM),bk7258)
+    DFLAGS := $(DFLAGS) -d-version=BK7258
+endif
+ifeq ($(PLATFORM),bk7239n)
+    DFLAGS := $(DFLAGS) -d-version=BK7258 -d-version=BK7239N
 endif
 ifeq ($(PLATFORM),rp2350)
     DFLAGS := $(DFLAGS) -d-version=RP2350
@@ -661,19 +683,25 @@ ifdef STM32_VARIANT
         DFLAGS := $(DFLAGS) -L--defsym=__stm32_dfu_button=$(STM32_DFU_BUTTON)
     endif
 endif
-ifneq ($(filter bk7231n bk7231t,$(PLATFORM)),)
-    DFLAGS := $(DFLAGS) -d-version=Beken -d-version=CRuntime_Picolibc
+ifneq ($(filter $(BK7231_PLATFORMS),$(PLATFORM)),)
+    BK7231_LD_DIR := $(URT_ROOT)platforms/bk7231
+    BAREMETAL_LD_DEPS := $(BK7231_LD_DIR)/bk7231_common.ld
+    DFLAGS := $(DFLAGS) -L-L$(BK7231_LD_DIR) -d-version=Beken -d-version=CRuntime_Picolibc
     ifeq ($(PLATFORM),bk7231n)
         DFLAGS := $(DFLAGS) -d-version=BK7231N -L--wrap=ke_mgmt_packet_tx
+    else ifeq ($(PLATFORM),bk7238)
+        DFLAGS := $(DFLAGS) -d-version=BK7238 -d-version=BekenNative
     else
         DFLAGS := $(DFLAGS) -d-version=BK7231T
     endif
-    DFLAGS := $(DFLAGS) -L--wrap=app_set_sema -L--wrap=bk_printf
-    DFLAGS := $(DFLAGS) -L--wrap=bmsg_ioctl_sender -L--wrap=bmsg_is_empty
-    DFLAGS := $(DFLAGS) -L--wrap=bmsg_null_sender -L--wrap=bmsg_rx_sender
-    DFLAGS := $(DFLAGS) -L--wrap=printf -L--wrap=rwm_upload_data
-    DFLAGS := $(DFLAGS) -L--wrap=txl_cntrl_push
-    DFLAGS := $(DFLAGS) -L--wrap=sta_mgmt_add_key -L--wrap=vif_mgmt_add_key
+    ifneq ($(PLATFORM),bk7238)
+        DFLAGS := $(DFLAGS) -L--wrap=app_set_sema -L--wrap=bk_printf
+        DFLAGS := $(DFLAGS) -L--wrap=bmsg_ioctl_sender -L--wrap=bmsg_is_empty
+        DFLAGS := $(DFLAGS) -L--wrap=bmsg_null_sender -L--wrap=bmsg_rx_sender
+        DFLAGS := $(DFLAGS) -L--wrap=printf -L--wrap=rwm_upload_data
+        DFLAGS := $(DFLAGS) -L--wrap=txl_cntrl_push
+        DFLAGS := $(DFLAGS) -L--wrap=sta_mgmt_add_key -L--wrap=vif_mgmt_add_key
+    endif
 endif
 
 # Chip-specific versions
@@ -784,12 +812,12 @@ ifeq ($(COMPILER),ldc)
         endif
     else ifeq ($(ARCH),thumb)
         ifeq ($(MARCH),cortex-m33)
-            DFLAGS := $(DFLAGS) -mtriple=thumbv8m.main-none-eabihf -gcc=arm-none-eabi-gcc
+            DFLAGS := $(DFLAGS) -mtriple=thumbv8m.main-none-$(if $(filter soft,$(MABI)),eabi,eabihf) -gcc=arm-none-eabi-gcc
         else
             DFLAGS := $(DFLAGS) -mtriple=thumbv7em-none-eabihf -gcc=arm-none-eabi-gcc
         endif
-        # LDC needs an explicit hard-float ABI to match libc.
-        DFLAGS := $(DFLAGS) -float-abi=hard
+        # LDC needs an explicit float ABI to match libc.
+        DFLAGS := $(DFLAGS) -float-abi=$(or $(MABI),hard)
         ifdef MARCH
             DFLAGS := $(DFLAGS) -mcpu=$(MARCH)
         endif
@@ -798,7 +826,7 @@ ifeq ($(COMPILER),ldc)
           ifeq ($(MARCH),arm968e-s)
             # ARMv5TE has no atomic instructions -- single-thread model
             # makes LLVM lower atomics to plain loads/stores
-            DFLAGS := $(DFLAGS) -mtriple=$(if $(filter bk7231n,$(PLATFORM)),thumb,arm)v5te-none-eabi -float-abi=soft --thread-model=single
+            DFLAGS := $(DFLAGS) -mtriple=$(if $(filter bk7231n bk7238,$(PLATFORM)),thumb,arm)v5te-none-eabi -float-abi=soft --thread-model=single
           else ifeq ($(MABI),soft)
             DFLAGS := $(DFLAGS) -mtriple=armv7a-none-eabi -float-abi=soft -relocation-model=static
           else
@@ -897,11 +925,14 @@ ifeq ($(COMPILER),ldc)
       else ifeq ($(PLATFORM),bl618)
         BAREMETAL_DIR  := $(URT_SRCDIR)/urt/driver/bl618
         BAREMETAL_SRCS := start.S
-      else ifneq ($(filter bk7231n bk7231t,$(PLATFORM)),)
+      else ifneq ($(filter $(BK7231_PLATFORMS),$(PLATFORM)),)
         BAREMETAL_DIR  := $(URT_SRCDIR)/urt/driver/bk7231
-        BAREMETAL_SRCS := start.S boot_handlers.S portasm.s
+        BAREMETAL_SRCS := start.S boot_handlers.S $(if $(filter-out bk7238,$(PLATFORM)),portasm.s)
       else ifeq ($(PLATFORM),rtl8720)
         BAREMETAL_DIR  := $(URT_SRCDIR)/urt/driver/ameba
+        BAREMETAL_SRCS := start.S
+      else ifneq ($(filter bk7239n bk7258,$(PLATFORM)),)
+        BAREMETAL_DIR  := $(URT_SRCDIR)/urt/driver/bk7258
         BAREMETAL_SRCS := start.S
       else ifeq ($(PLATFORM),rp2350)
         BAREMETAL_DIR  := $(URT_SRCDIR)/urt/driver/rp2350
@@ -923,11 +954,18 @@ ifeq ($(COMPILER),ldc)
           BAREMETAL_GCC    := arm-none-eabi-gcc
           BAREMETAL_NM     := arm-none-eabi-nm
           BAREMETAL_CFLAGS := -mcpu=$(MARCH) -marm -mfloat-abi=$(MABI) $(if $(filter 1,$(STRICT_ALIGN)),-mno-unaligned-access)
+          ifeq ($(PLATFORM),bk7238)
+            BAREMETAL_CFLAGS += -DBK7238
+          endif
         else ifeq ($(ARCH),thumb)
           BAREMETAL_GCC    := arm-none-eabi-gcc
           BAREMETAL_NM     := arm-none-eabi-nm
-          MFPU ?= fpv5-sp-d16
-          BAREMETAL_CFLAGS := -mcpu=$(MARCH) -mthumb -mfloat-abi=hard -mfpu=$(MFPU)
+          ifeq ($(MABI),soft)
+            BAREMETAL_CFLAGS := -mcpu=$(MARCH)+nofp -mthumb -mfloat-abi=soft
+          else
+            MFPU ?= fpv5-sp-d16
+            BAREMETAL_CFLAGS := -mcpu=$(MARCH) -mthumb -mfloat-abi=hard -mfpu=$(MFPU)
+          endif
         else ifeq ($(ARCH),arm64)
           BAREMETAL_GCC    ?= aarch64-none-elf-gcc
           BAREMETAL_CFLAGS := $(if $(MARCH),-mcpu=$(MARCH))

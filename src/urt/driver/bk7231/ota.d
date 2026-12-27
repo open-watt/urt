@@ -1,6 +1,8 @@
 module urt.driver.bk7231.ota;
 
-version (BK7231N):
+version (BK7231N) version = BekenRBL;
+version (BK7238) version = BekenRBL;
+version (BekenRBL):
 
 import urt.crc : Algorithm, calculate_crc;
 import urt.driver.flash : FlashPartition, FlashUse, find_flash_partition, flash_erase, flash_program;
@@ -24,8 +26,11 @@ int ota_begin(size_t image_size, ref uint handle)
     if (transfer.total || image_size <= header_size || image_size > download_capacity || !ota_supported())
         return -1;
     // An old header must disappear before any new payload can reach flash.
-    if (!flash_erase(ota_partition, 0, sector_size))
-        return -1;
+    version (BK7231N)
+    {
+        if (!flash_erase(ota_partition, 0, sector_size))
+            return -1;
+    }
     transfer = Transfer.init;
     transfer.total = image_size;
     handle = 1;
@@ -44,8 +49,17 @@ int ota_write(uint handle, const(ubyte)[] data)
         memcpy(transfer.header.ptr + transfer.received, data.ptr, count);
         transfer.received += count;
         data = data[count .. $];
-        if (transfer.received == header_size && !valid_header())
-            return -1;
+        if (transfer.received == header_size)
+        {
+            bool ready = valid_header();
+            version (BK7238)
+                ready = ready && flash_erase(ota_partition, 0, sector_size);
+            if (!ready)
+            {
+                transfer.total = 0;
+                return -1;
+            }
+        }
     }
 
     while (data.length)
@@ -86,12 +100,23 @@ void ota_abort(uint handle)
 
 private:
 
-enum ota_start = 0x12A000;
-enum ota_size = 0xA6000;
 enum sector_size = 4096;
 enum header_size = 96;
-enum download_capacity = ota_size - 0x8000;
-enum application_capacity = 0x108700 - 96;
+version (BK7238)
+{
+    import urt.driver.bk7231.native_flash : download, storage;
+    enum ota_start = download;
+    enum ota_size = storage - download;
+    enum download_capacity = ota_size;
+    enum application_capacity = 0x110000 - header_size;
+}
+else
+{
+    enum ota_start = 0x12A000;
+    enum ota_size = 0xA6000;
+    enum download_capacity = ota_size - 0x8000;
+    enum application_capacity = 0x108700 - header_size;
+}
 
 struct Transfer
 {
@@ -115,8 +140,50 @@ bool valid_header()
 {
     // This checks the RBL container. The bootloader decrypts and inflates its payload.
     const(ubyte)* h = transfer.header.ptr;
+    // Both loaders use "app". The packer marks the XH image in the RBL serial field.
+    immutable xh = h[52 .. 60] == cast(const(ubyte)[])"xh-wb3s\0";
+    version (BK7238)
+    {
+        if (!xh)
+            return false;
+    }
+    else if (xh)
+        return false;
     return header_u32(0) == 0x004C4252 && h[4] == 2 && h[5] == 1 &&
            header_u32(12) == 0x00707061 && header_u32(84) != 0 && header_u32(84) <= application_capacity &&
            header_u32(88) == transfer.total - header_size && !(header_u32(88) & 15) &&
            calculate_crc!(Algorithm.crc32_iso_hdlc)(transfer.header[0 .. 92]) == header_u32(92);
+}
+
+version (BK7238) unittest
+{
+    static assert(download_capacity == 632 * 1024);
+    uint handle;
+    assert(ota_begin(download_capacity + 1, handle) < 0 && !handle);
+    assert(ota_begin(header_size, handle) < 0 && !handle);
+
+    // Exercise header validation without publishing or erasing any flash.
+    scope (exit) transfer = Transfer.init;
+    transfer.total = header_size + 16;
+    transfer.header[0 .. 6] = cast(const(ubyte)[])"RBL\0\x02\x01";
+    transfer.header[12 .. 15] = cast(const(ubyte)[])"app";
+    transfer.header[52 .. 59] = cast(const(ubyte)[])"xh-wb3s";
+    transfer.header[88] = 16;
+    static void set_size(uint size)
+    {
+        foreach (i; 0 .. 4)
+            transfer.header[84 + i] = cast(ubyte)(size >> (8 * i));
+        immutable crc = calculate_crc!(Algorithm.crc32_iso_hdlc)(transfer.header[0 .. 92]);
+        foreach (i; 0 .. 4)
+            transfer.header[92 + i] = cast(ubyte)(crc >> (8 * i));
+    }
+    set_size(application_capacity);
+    assert(valid_header());
+    transfer.header[92] ^= 1;
+    assert(!valid_header());
+    set_size(application_capacity + 1);
+    assert(!valid_header());
+    transfer.header[52 .. 76] = 0;
+    set_size(application_capacity);
+    assert(!valid_header());
 }

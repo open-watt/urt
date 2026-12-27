@@ -1552,6 +1552,8 @@ unittest
     duration_text(600_000_000_000, "10m", "t2");
     duration_text(60_300_000_000, "1min0.3s");
     duration_text(3_723_456_000_000, "1h2min3.456s");
+    duration_text(13_654_123_000_000, "3h47min34.123s");
+    duration_text(-442_799_999_999_000, "-5d2h59min59.999999s");
     duration_text(3_723_456_000_000, "1h2m", "t2");
     duration_text(3_723_456_000_000, "1h2m3.456s", "t9");
     duration_text(3_603_000_000_000, "1h3s", "t2");
@@ -1586,20 +1588,31 @@ unittest
         assert(parsed_duration.fromString(buffer[0 .. length]) == length);
         assert(parsed_duration.ticks == nsecs_to_ticks(ns));
     }
+    static void check_round_trip(Duration value)
+    {
+        // Format whole nanoseconds. For long intervals the fixed-point conversion back to ticks can round up.
+        immutable ticks = value.ticks;
+        immutable ns = ticks / ticks_per_second * 1_000_000_000 + ticks % ticks_per_second * 1_000_000_000 / ticks_per_second;
+        const(char)[] formatted = tconcat(value)[];
+        Duration parsed;
+        assert(parsed.fromString(formatted) == formatted.length && parsed.ticks == nsecs_to_ticks(ns));
+    }
     foreach (text; ["10.1s", "-10.1s", "0.01ms", "350.125ms", "1min10.01s", "0.000000001s", "1.5h"])
     {
         assert(parsed_duration.fromString(text) == text.length);
-        long parsed_ticks = parsed_duration.ticks;
-        const(char)[] formatted = tconcat(parsed_duration)[];
-        assert(parsed_duration.fromString(formatted) == formatted.length && parsed_duration.ticks == parsed_ticks);
+        check_round_trip(parsed_duration);
     }
-    assert(parsed_duration.fromString("10.1s") == 5 && parsed_duration.as!"msecs" == 10_100);
-    assert(parsed_duration.fromString("0.01ms") == 6 && parsed_duration.as!"usecs" == 10);
+    enum long ticks_10_1s = 101L * ticks_per_second / 10;
+    enum long ticks_10us = ticks_per_second / 100_000;
+    assert(parsed_duration.fromString("10.1s") == 5 && parsed_duration.ticks == ticks_10_1s);
+    assert(parsed_duration.as!"msecs" == ticks_10_1s * 1000 / ticks_per_second);
+    assert(parsed_duration.fromString("0.01ms") == 6 && parsed_duration.ticks == ticks_10us);
+    assert(parsed_duration.as!"usecs" == ticks_10us * 1_000_000 / ticks_per_second);
     assert(parsed_duration.fromString("1.000000001s") == 12 && parsed_duration.ticks == nsecs_to_ticks(1_000_000_001));
     foreach (text; ["1W", "1D", "1H", "1MiN", "1S", "1Ms", "1uS", "1NS"])
         assert(parsed_duration.fromString(text) == text.length);
     assert(parsed_duration.fromString("1MIN") == 4 && parsed_duration.as!"minutes" == 1);
-    assert(parsed_duration.fromString("1MS") == 3 && parsed_duration.as!"msecs" == 1);
+    assert(parsed_duration.fromString("1MS") == 3 && parsed_duration.ticks == ticks_per_second / 1000);
     assert(parsed_duration.fromString("9223372036854775807ns") == 21);
     assert(parsed_duration.ticks == nsecs_to_ticks(long.max));
     assert(parsed_duration.fromString("-9223372036854775808ns") == 22);
@@ -1639,9 +1652,9 @@ unittest
         assert(delay > Duration.zero && delay <= 10.msecs);
     }
 
-    assert(tconcat(msecs(3_600_000*3 + 60_000*47 + 1000*34 + 123))[] == "3h47min34.123s");
+    check_round_trip(msecs(3_600_000*3 + 60_000*47 + 1000*34 + 123));
     assert(tconcat(msecs(3_600_000*-123))[] == "-5d3h");
-    assert(tconcat(usecs(3_600_000_000*-123 + 1))[] == "-5d2h59min59.999999s");
+    check_round_trip(usecs(3_600_000_000*-123 + 1));
     assert(MonoTime().toString(null, null, null) == 10);
     assert(tconcat(get_time())[0..2] == "T+");
 
@@ -1682,10 +1695,7 @@ unittest
 
     // toString/fromString round-trip, including negatives and sub-second tails
     foreach (ns; [0L, 5_000_000_000L, -442_800_000_000_000L, -442_799_999_999_000_000L, 90_061_000_000_000L])
-    {
-        Duration r;
-        assert(r.fromString(tconcat(nsecs(ns))[]) > 0 && r.as!"nsecs" == ns);
-    }
+        check_round_trip(nsecs(ns));
 
     // Test DateTime.fromString
     DateTime dt;

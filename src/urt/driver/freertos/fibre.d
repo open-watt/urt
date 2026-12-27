@@ -12,6 +12,10 @@ import urt.mem;
 nothrow @nogc:
 
 
+// Keep a reactor wakeup from resuming a suspended fibre on the same task.
+version (Espressif) private enum fibre_index = 1;
+else private enum fibre_index = tskDEFAULT_INDEX_TO_NOTIFY;
+
 struct co_fibre_data
 {
     void* user_data;
@@ -47,7 +51,7 @@ cothread_t co_derive(void[] memory, coentry_t entry, void* data)
 extern(C) static void co_freertos_entry(void* param) nothrow @nogc
 {
     co_active_handle = cast(cothread_t)param; // set TLS for this task
-    ulTaskNotifyTake(pdTRUE, portMAX_DELAY); // block until first co_switch
+    ulTaskGenericNotifyTake(fibre_index, pdTRUE, portMAX_DELAY); // block until first co_switch
     (cast(co_fibre_data*)param).coentry();
 }
 
@@ -88,6 +92,6 @@ void co_delete(cothread_t handle)
 
 void co_switch(cothread_t handle)
 {
-    xTaskNotifyGive((cast(co_fibre_data*)handle).task_handle);
-    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    xTaskGenericNotify((cast(co_fibre_data*)handle).task_handle, fibre_index, 0, eNotifyAction.eIncrement, null);
+    ulTaskGenericNotifyTake(fibre_index, pdTRUE, portMAX_DELAY);
 }

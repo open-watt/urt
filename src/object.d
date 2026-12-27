@@ -1481,7 +1481,7 @@ class Error : Throwable
 // destroy - compiler generates calls for scope guards, etc.
 // ----------------------------------------------------------------------
 
-void destroy(bool initialize = true, T)(ref T obj) if (is(T == struct))
+void destroy(bool initialize = true, T)(ref T obj) nothrow @nogc if (is(T == struct))
 {
     destruct_recurse(obj);
     static if (initialize)
@@ -1498,16 +1498,38 @@ void destroy(bool initialize = true, T)(ref T obj) if (is(T == struct))
 
 // Destruct a struct by calling its __xdtor, but only if it truly belongs
 // to this type (Bugzilla 14746).
-void destruct_recurse(S)(ref S s) if (is(S == struct))
+void destruct_recurse(S)(ref S s) nothrow @nogc if (is(S == struct))
 {
-    static if (__traits(hasMember, S, "__xdtor") && __traits(isSame, S, __traits(parent, s.__xdtor)))
-        s.__xdtor();
+    static if (__traits(hasMember, S, "__xdtor"))
+    {
+        static if (__traits(isSame, S, __traits(parent, s.__xdtor)))
+            s.__xdtor();
+        else
+        {
+            // S has a destructor by alias this, or holds an array of itself, which compiles this before S has its own. The
+            // fields declared by then are what its own would destroy.
+            static assert(__traits(compiles, S.tupleof.length), S.stringof ~ " holds an array of itself: declare that field last");
+            static if (__traits(hasMember, S, "__dtor"))
+            {
+                static if (__traits(isSame, S, __traits(parent, s.__dtor)))
+                    s.__dtor();
+            }
+            foreach_reverse (ref field; s.tupleof)
+            {
+                static if (is(typeof(field) == struct) || is(typeof(field) == E[n], E, size_t n))
+                    destruct_recurse(field);
+            }
+        }
+    }
 }
 
-void destruct_recurse(E, size_t n)(ref E[n] arr)
+void destruct_recurse(E, size_t n)(ref E[n] arr) nothrow @nogc
 {
-    foreach_reverse (ref elem; arr)
-        destruct_recurse(elem);
+    static if (is(E == struct) || is(E == F[m], F, size_t m))
+    {
+        foreach_reverse (ref elem; arr)
+            destruct_recurse(elem);
+    }
 }
 
 void destroy(bool initialize = true, T)(T obj) if (is(T == class))

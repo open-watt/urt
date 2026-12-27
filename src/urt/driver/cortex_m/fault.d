@@ -33,10 +33,14 @@ extern(C) void fault_report(uint vector, const(uint)* frame)
     put_reg(" pc=", frame[6]);
     put_reg(" lr=", frame[5]);
     put_reg(" psr=", frame[7]);
-    put_reg(" cfsr=", volatile_load(0xE000ED28));
-    put_reg(" hfsr=", volatile_load(0xE000ED2C));
-    put_reg(" mmfar=", volatile_load(0xE000ED34));
-    put_reg(" bfar=", volatile_load(0xE000ED38));
+    version (RP2040) {}
+    else
+    {
+        put_reg(" cfsr=", volatile_load(0xE000ED28));
+        put_reg(" hfsr=", volatile_load(0xE000ED2C));
+        put_reg(" mmfar=", volatile_load(0xE000ED34));
+        put_reg(" bfar=", volatile_load(0xE000ED38));
+    }
     put_reg(" sp=", cast(uint)frame);
     uart0_hw_puts(" ***\r\n");
 

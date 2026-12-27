@@ -1,20 +1,27 @@
-// The watchdog counts microsecond ticks from the TICKS block down to a reset of every block but the oscillators.
+// The watchdog resets every block except the oscillators.
 module urt.driver.rp2.watchdog;
 
 import urt.driver.reset : ResetCause;
-import urt.driver.rp2 : mmio_read, mmio_write, ticks_base, watchdog_base, watchdog_reset_all, xosc_hz;
+import urt.driver.rp2 : mmio_read, mmio_write, watchdog_base, watchdog_reset_all, xosc_hz;
 
 nothrow @nogc:
 
-enum uint wdt_max_ms = 0xFF_FFFF / 1000;
+// RP2040-E1 decrements twice per watchdog tick.
+version (RP2040) private enum counts_per_ms = 2000u;
+else private enum counts_per_ms = 1000u;
+enum uint wdt_max_ms = 0xFF_FFFF / counts_per_ms;
 
 void wdt_start(uint timeout_ms)
 {
-    mmio_write(ticks_base + ticks_watchdog_ctrl, 0);
-    mmio_write(ticks_base + ticks_watchdog_cycles, xosc_hz / 1_000_000);
-    mmio_write(ticks_base + ticks_watchdog_ctrl, 1);
+    version (RP2350)
+    {
+        import urt.driver.rp2 : ticks_base;
+        mmio_write(ticks_base + ticks_watchdog_ctrl, 0);
+        mmio_write(ticks_base + ticks_watchdog_cycles, xosc_hz / 1_000_000);
+        mmio_write(ticks_base + ticks_watchdog_ctrl, 1);
+    }
     watchdog_reset_all();
-    _load = (timeout_ms < 1 ? 1 : timeout_ms < wdt_max_ms ? timeout_ms : wdt_max_ms) * 1000;
+    _load = (timeout_ms < 1 ? 1 : timeout_ms < wdt_max_ms ? timeout_ms : wdt_max_ms) * counts_per_ms;
     wdt_feed();
     mmio_write(watchdog_base + scratch4, armed_magic);
     mmio_write(watchdog_base + ctrl, mmio_read(watchdog_base + ctrl) | ctrl_enable);

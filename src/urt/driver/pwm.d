@@ -13,6 +13,8 @@ else version (AmebaD)
     public import urt.driver.ameba.pwm;
 else version (BK7238)
     public import urt.driver.bk7231.pwm;
+else version (BK7258)
+    public import urt.driver.bk7258.pwm;
 else version (RP2350)
     public import urt.driver.rp2350.pwm;
 else version (STM32)

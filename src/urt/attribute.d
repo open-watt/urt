@@ -68,6 +68,7 @@ version (Espressif)     alias critical = Attrs!(section(".iram1"), no_tables);
 else version (Bouffalo) alias critical = Attrs!(section(".ramfunc"), no_tables);
 else version (STM32)    alias critical = Attrs!(section(".ramfunc"), no_tables);
 else version (BK7231)   alias critical = Attrs!(section(".ramfunc"), no_tables);
+else version (BK7258)   alias critical = Attrs!(section(".ramfunc"), no_tables);
 else version (RP2350)   alias critical = Attrs!(section(".ramfunc"), no_tables);
 else                    enum critical;
 
@@ -81,6 +82,7 @@ else version (STM32)    enum persist = section(".persist");
 else version (Beken)    enum persist = section(".persist");
 else version (MT7621)   enum persist = section(".persist");
 else version (Qualcomm) enum persist = section(".persist");
+else version (BK7258)   enum persist = section(".persist");
 else version (AmebaD)   enum persist = section(".persist");
 else                    enum persist;
 
@@ -91,6 +93,7 @@ else version (STM32)    enum bool has_persist = true;
 else version (Beken)    enum bool has_persist = true;
 else version (MT7621)   enum bool has_persist = true;
 else version (Qualcomm) enum bool has_persist = true;
+else version (BK7258)   enum bool has_persist = true;
 else version (AmebaD)   enum bool has_persist = true;
 else                    enum bool has_persist = false;
 

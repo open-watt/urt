@@ -29,7 +29,7 @@ enum uint output_pin = 8;
 static immutable uint[2] batch_pins = [ 5, 6 ];
 // USART2: PA0 carries its CTS, not its TX; PD5 and PD6 are its other TX and RX, on AF7.
 enum uint wrong_tx_pin = 0;
-enum uint alt_tx_pin = 48 + 5, alt_rx_pin = 48 + 6, alt_af = 7;
+enum uint alt_tx_pin = 48 + 5, alt_rx_pin = 48 + 6, alt_tx_function = 7, alt_rx_function = 7;
 enum UartError line_errors = cast(UartError)(UartError.parity | UartError.framing | UartError.noise);
 enum bool shows_tx_busy = true;
 enum bool keeps_bad_bytes = false;

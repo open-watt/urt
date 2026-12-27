@@ -369,7 +369,7 @@ private:
         uint gap_ticks;
         uint latency_us;
         ushort tx_sent;             // into tx_queue's head, which may be shared and is never written
-        ubyte gap;
+        ushort gap;
         ubyte port;
         UartError errors;
         ubyte rx_category;

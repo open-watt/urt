@@ -50,3 +50,12 @@ driver-contract:
 	    "$(DC)" $(filter-out -unittest,$(DFLAGS)) -i $$flags $(DRIVER_COMMON) -of$(TARGETDIR)/contract-$$b$(if $(filter windows,$(OS)),.exe) -od$(OBJDIR)/contract-$$b; \
 	    ./$(TARGETDIR)/contract-$$b$(if $(filter windows,$(OS)),.exe); \
 	done
+
+# Focused host check of the BK7238 two-bank PWM mux.
+.PHONY: bk7238-pwm
+bk7238-pwm:
+	mkdir -p $(TARGETDIR)
+	"$(DC)" $(filter-out -unittest,$(DFLAGS)) -i $(VERSION_FLAG)Beken $(VERSION_FLAG)BK7231 $(VERSION_FLAG)BK7238 $(VERSION_FLAG)BekenNative \
+	    $(DRIVER_DIR)/bk7231/alloc.d $(DRIVER_DIR)/bk7231/irq.d $(DRIVER_DIR)/bk7231/pwm.d \
+	    $(filter-out $(DRIVER_DIR)/contract.d,$(DRIVER_COMMON)) -of$(TARGETDIR)/bk7238-pwm$(if $(filter windows,$(OS)),.exe) -od$(OBJDIR)/bk7238-pwm
+	./$(TARGETDIR)/bk7238-pwm$(if $(filter windows,$(OS)),.exe)

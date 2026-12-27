@@ -23,7 +23,13 @@ void[] _alloc(size_t size, size_t alignment, MemFlags) pure
     void* p;
     if ((cast(bool function() pure nothrow @nogc)&take_failure)())
         return null;
-    if (posix_memalign(&p, alignment < min_alignment ? min_alignment : alignment, size))
+    version (Windows)
+    {
+        p = _aligned_malloc(size, alignment < min_alignment ? min_alignment : alignment);
+        if (!p)
+            return null;
+    }
+    else if (posix_memalign(&p, alignment < min_alignment ? min_alignment : alignment, size))
         return null;
     (cast(void function(int) pure nothrow @nogc)&count)(1);
     return p[0 .. size];
@@ -32,7 +38,10 @@ void[] _alloc(size_t size, size_t alignment, MemFlags) pure
 void _free(void* ptr) pure
 {
     (cast(void function(int) pure nothrow @nogc)&count)(-1);
-    free(ptr);
+    version (Windows)
+        _aligned_free(ptr);
+    else
+        free(ptr);
 }
 
 
@@ -56,5 +65,13 @@ void count(int n)
     live += n;
 }
 
-extern(C) int posix_memalign(void** memptr, size_t alignment, size_t size) pure;
-extern(C) void free(void* ptr) pure;
+version (Windows)
+{
+    extern(C) void* _aligned_malloc(size_t size, size_t alignment) pure;
+    extern(C) void _aligned_free(void* ptr) pure;
+}
+else
+{
+    extern(C) int posix_memalign(void** memptr, size_t alignment, size_t size) pure;
+    extern(C) void free(void* ptr) pure;
+}

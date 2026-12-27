@@ -44,6 +44,19 @@ version (BekenNative)
             wifi_hw_radio_init();
         return radio_ready;
     }
+
+    package bool prepare_controller()
+    {
+        if (!ensure_radio())
+            return false;
+        prepare_radio();
+        return true;
+    }
+
+    package bool wifi_servicing_radio() => _open;
+
+    /// No station, access point or monitor uses the radio.
+    package bool radio_idle() => _mode == WifiMode.none;
 }
 
 // Both controllers need the same bias, filter and crystal calibration.
@@ -2143,6 +2156,12 @@ extern(C) int lwip_netif_uap_init(void* netif)
 // The vendor invokes this wake from interrupt context, so it may only signal service.
 extern(C) void __wrap_app_set_sema()
 {
+    version (BekenNative)
+    {
+        import urt.driver.bk7231.ble : controller_wake;
+        if (!_open)
+            controller_wake();
+    }
     if (_ready_cb)
         _ready_cb();
 }

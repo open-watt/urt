@@ -76,6 +76,14 @@ void cancel_radio_timers()
     }
 }
 
+// These two lines use native handlers instead of intc_service_register.
+// Preserve the SDK's order relative to MAC events (intc_pub.h).
+void controller_priorities()
+{
+    priorities[29] = 13;
+    priorities[30] = 8;
+}
+
 // Smaller priority numbers go first when multiple MAC events are pending.
 uint first_fiq(uint pending)
 {

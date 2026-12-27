@@ -763,6 +763,7 @@ ifneq ($(filter $(BK7231_PLATFORMS),$(PLATFORM)),)
     else
         DFLAGS := $(DFLAGS) -d-version=$(if $(filter bk7238,$(PLATFORM)),BK7238,BK7231N) -d-version=BekenNative -L--wrap=ke_mgmt_packet_tx -L--wrap=me_check_rc -L--wrap=me_tx_cfm_singleton -L--wrap=rwm_tx_confirm -L--wrap=rwnxl_reset_handle -L--wrap=vif_mgmt_unregister
         DFLAGS := $(DFLAGS) $(if $(filter bk7238,$(PLATFORM)),-L--wrap=me_update_buffer_control)
+        DFLAGS := $(DFLAGS) -L--wrap=ble_send_msg -L--wrap=os_zalloc -L--wrap=platform_reset -L--wrap=rwip_eif_get
     endif
     DFLAGS := $(DFLAGS) -L--wrap=app_set_sema -L--wrap=bk_printf
     DFLAGS := $(DFLAGS) -L--wrap=bmsg_ioctl_sender -L--wrap=bmsg_is_empty

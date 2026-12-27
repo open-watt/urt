@@ -308,8 +308,7 @@ void host_scan_limit(ushort interval_ms, ushort window_ms)
 
 bool host_adv_start(ref const BLEAdvConfig cfg)
 {
-    // Directed advertising names its peer, which the configuration cannot.
-    if (cfg.adv_type == BLEAdvType.connectable_direct || cfg.adv_data.length > 31 || cfg.scan_rsp.length > 31)
+    if (!can_advertise(cfg.adv_type, conns_max) || cfg.adv_data.length > 31 || cfg.scan_rsp.length > 31)
         return false;
     _adv_type = cfg.adv_type;
     _adv_interval = units(cfg.interval_ms < 20 ? 20 : cfg.interval_ms, 625);
@@ -469,7 +468,19 @@ byte host_rssi(BLEConn conn)
 private:
 
 enum ushort mtu_max = 247;
-enum uint attempts_max = 5, conns_max = 4, commands_max = 12, acl_max = 24, ops_max = 9, services_max = 32, chars_max = 64;
+enum uint attempts_max = 5, commands_max = 12, acl_max = 24, ops_max = 9, services_max = 32, chars_max = 64;
+
+// The BK7231N's controller can only scan. It cannot start a connection, and it stops scanning when it advertises.
+version (unittest)
+    enum uint conns_max = 4;
+else version (BK7231N)
+    enum uint conns_max = 0;
+else
+    enum uint conns_max = 4;
+
+// Directed advertising names its peer, which the configuration cannot.
+bool can_advertise(BLEAdvType type, uint conns) pure
+    => conns && type != BLEAdvType.connectable_direct;
 
 enum State : ubyte { stopped, starting, ready, failed }
 
@@ -480,6 +491,7 @@ enum Op : ushort
     read_buffer_size = 0x1005,
     read_address = 0x1009,
     read_rssi = 0x1405,
+    le_set_event_mask = 0x2001,
     le_read_buffer_size = 0x2002,
     le_adv_parameters = 0x2006,
     le_adv_data = 0x2008,
@@ -992,6 +1004,12 @@ bool setup_complete(const(ubyte)[] p)
     switch (_setup)
     {
         case Op.set_event_mask:
+            // Some controllers start with every event enabled, and then replace connection complete with its enhanced form.
+            static immutable ubyte[8] events = [0x13, 0, 0, 0, 0, 0, 0, 0]; // connection complete, advertising report, key request
+            _setup = Op.le_set_event_mask;
+            return command(_setup, events);
+
+        case Op.le_set_event_mask:
             _setup = Op.read_address;
             break;
 
@@ -1648,6 +1666,7 @@ version (unittest)
         host_callbacks.notify = (BLE, BLEConn, ushort, const(ubyte)[] d) { ++notifications; value[0 .. d.length] = d[]; };
         host_start(&test_send);
         complete(Op.set_event_mask, 0);
+        complete(Op.le_set_event_mask, 0);
         complete(Op.read_address, 0, 6, 5, 4, 3, 2, 1);
         complete(Op.le_read_buffer_size, 0, 27, 0, 4);
         assert(host_ready);
@@ -1675,24 +1694,25 @@ version (unittest)
 unittest
 {
     start_test();
-    foreach (failure; 0 .. 6)
+    foreach (failure; 0 .. 7)
     {
         host_stop();
         sent_used = 0;
         host_start(&test_send);
         assert(host_address == (ubyte[6]).init);
         complete(Op.set_event_mask, cast(ubyte)(failure == 0));
-        if (failure == 1)
+        complete(Op.le_set_event_mask, cast(ubyte)(failure == 1));
+        if (failure == 2)
             complete(Op.read_address, 1);
-        else if (failure == 2)
+        else if (failure == 3)
             complete(Op.read_address, 0, 1, 2, 3, 4, 5);
         else
             complete(Op.read_address, 0, 6, 5, 4, 3, 2, 1);
-        if (failure == 3)
-            complete(Op.le_read_buffer_size, 0, 27, 0);
         if (failure == 4)
-            complete(Op.le_read_buffer_size, 1);
+            complete(Op.le_read_buffer_size, 0, 27, 0);
         if (failure == 5)
+            complete(Op.le_read_buffer_size, 1);
+        if (failure == 6)
         {
             complete(Op.le_read_buffer_size, 0, 0, 0, 0);
             complete(Op.read_buffer_size, 0, 27, 0, 0, 4, 0);
@@ -1703,6 +1723,7 @@ unittest
     host_stop();
     host_start(&test_send);
     complete(Op.set_event_mask, 0);
+    complete(Op.le_set_event_mask, 0);
     complete(Op.read_address, 0, 6, 5, 4, 3, 2, 1);
     complete(Op.le_read_buffer_size, 0, 0, 0, 0);
     assert(!host_ready && get16(last_sent[1 .. 3]) == Op.read_buffer_size);
@@ -2066,6 +2087,9 @@ unittest
     const count = sent_used;
     adv.adv_type = BLEAdvType.connectable_direct;
     assert(!host_adv_start(adv) && sent_used == count);
+
+    // A controller that only scans refuses them all.
+    assert(!can_advertise(BLEAdvType.connectable, 0) && !can_advertise(BLEAdvType.nonconnectable, 0));
 
     join_test();
     host_callbacks.notify = (BLE, BLEConn, ushort, const(ubyte)[]) { host_stop(); };

@@ -80,6 +80,17 @@ version (BekenNative)
     int power_save_dtim_disable() => 0;
     int urt_rf_register(uint, uint) => 0;
     bool urt_rw_ap_serves(const(ubyte)*) => false;
+    void* os_zalloc(size_t) => null;
+    ubyte manual_cal_get_ble_pwr_idx(ubyte) => 0;
+    __gshared ubyte[6] common_default_bdaddr;
+    version (BK7238)
+        __gshared ubyte[0x1d68] ex_mem;
+    __gshared ubyte tx_pwr_idx;
+    void ble_clk_power_up(uint) {}
+    void ble_coex_set_pta(bool) {}
+    void ble_set_power_up(uint) {}
+    void ble_switch_rf_to_wifi() {}
+    void ble_sys_mode_init(ubyte) {}
     void bk_wlan_user_reset_rf_wakeup() {}
     void bk_wlan_user_set_rf_wakeup() {}
     void cal_init() {}
@@ -92,7 +103,13 @@ version (BekenNative)
     void power_save_wait_timer_start() {}
     void ps_clear_mac_reset_prevent() {}
     void ps_set_mac_reset_prevent() {}
+    void os_free(void*) {}
     void radio_icu_init() {}
+    void rwble_isr() {}
+    void rwip_dyn_heap_free() {}
+    void rwip_init(uint) {}
+    void rwip_isr() {}
+    void rwip_schedule() {}
 }
 else
     void drv_model_init() {}

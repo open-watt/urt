@@ -37,6 +37,96 @@ struct HostCallbacks
 
 __gshared HostCallbacks host_callbacks;
 
+/// Common HCI operations. A starting radio can queue a scan or an
+/// advertisement. Connections and GATT require the controller to be up.
+/// Each transport owns its lifecycle, wake callback and receive queue.
+mixin template HciDriver(alias radio_open, alias controller_up)
+{
+public nothrow @nogc:
+
+    bool ble_hw_scan_start(uint port, ref const BLEScanConfig cfg)
+    {
+        if (radio_open)
+            host_scan_start(cfg);
+        return radio_open;
+    }
+
+    void ble_hw_scan_stop(uint port)
+    {
+        host_scan_stop();
+    }
+
+    BLEAdv ble_hw_adv_start(uint port, ref const BLEAdvConfig cfg)
+    {
+        return radio_open && host_adv_start(cfg) ? BLEAdv(0) : BLEAdv.init;
+    }
+
+    void ble_hw_adv_stop(uint port, BLEAdv)
+    {
+        host_adv_stop();
+    }
+
+    bool ble_hw_connect(uint port, ref const ubyte[6] peer, BLEAddrType type, ref const BLEConnConfig cfg)
+        => controller_up && host_connect(peer, type, cfg);
+    void ble_hw_connect_cancel(uint port)
+    {
+        if (controller_up)
+            host_connect_cancel();
+    }
+    bool ble_hw_disconnect(uint port, BLEConn conn)
+        => controller_up && host_disconnect(conn);
+    bool ble_hw_gatt_discover(uint port, BLEConn conn)
+        => controller_up && host_discover(conn);
+    bool ble_hw_gatt_read(uint port, BLEConn conn, ushort handle)
+        => controller_up && host_read(conn, handle);
+    bool ble_hw_gatt_write(uint port, BLEConn conn, ushort handle, const(ubyte)[] data, bool with_response)
+        => controller_up && host_write(conn, handle, data, with_response);
+    bool ble_hw_gatt_subscribe(uint port, BLEConn conn, ushort handle, bool enable)
+        => controller_up && host_subscribe(conn, handle, enable);
+    ushort ble_hw_get_mtu(uint port, BLEConn conn)
+        => controller_up ? host_mtu(conn) : 0;
+    byte ble_hw_get_rssi(uint port, BLEConn conn)
+        => controller_up ? host_rssi(conn) : -128;
+
+    bool ble_hw_get_mac(uint port, ref ubyte[6] mac)
+    {
+        if (!controller_up || !host_ready)
+            return false;
+        mac = host_address;
+        return true;
+    }
+
+    void ble_hw_set_scan_callback(uint port, BLEScanCallback cb)
+    {
+        host_callbacks.scan = cb;
+    }
+
+    void ble_hw_set_conn_callback(uint port, BLEConnCallback cb)
+    {
+        host_callbacks.conn = cb;
+    }
+
+    void ble_hw_set_discover_callback(uint port, BLEDiscoverCallback cb)
+    {
+        host_callbacks.discover = cb;
+    }
+
+    void ble_hw_set_read_callback(uint port, BLEReadCallback cb)
+    {
+        host_callbacks.read = cb;
+    }
+
+    void ble_hw_set_write_callback(uint port, BLEWriteCallback cb)
+    {
+        host_callbacks.write = cb;
+    }
+
+    void ble_hw_set_notify_callback(uint port, BLENotifyCallback cb)
+    {
+        host_callbacks.notify = cb;
+    }
+}
+
 /// Collects packets from a byte stream.
 struct HciReader
 {
@@ -88,11 +178,13 @@ void host_start(HciSend send, HciVendorEvent vendor = null)
     _send = send;
     _vendor = vendor;
     _credits = 1;
+    _address[] = 0;
+    _acl_size = 0;
+    _acl_credits = 0;
     _state = State.starting;
+    _setup = Op.set_event_mask;
     static immutable ubyte[8] events = [0xff, 0xff, 0xff, 0xff, 0xff, 0x1f, 0, 0x20]; // the default, and LE
     command(Op.set_event_mask, events);
-    command(Op.read_address);
-    command(Op.le_read_buffer_size);
     pump();
 }
 
@@ -120,6 +212,14 @@ bool host_ready()
 /// The controller refused to start or stopped answering. Only host_stop and a reset recover it.
 bool host_failed()
     => _state == State.failed;
+
+bool host_has_links()
+{
+    foreach (ref c; _conns)
+        if (c.active)
+            return true;
+    return false;
+}
 
 /// Handles received bytes until one packet is complete. Returns the number used.
 size_t host_receive(const(ubyte)[] bytes)
@@ -423,6 +523,7 @@ struct AclFrame
 {
     ubyte[] data;
     ushort handle;
+    ubyte id;
 }
 
 struct Request
@@ -491,6 +592,7 @@ __gshared HciSend _send;
 __gshared HciVendorEvent _vendor;
 __gshared MonoTime _command_at;
 __gshared State _state;
+__gshared Op _setup;
 __gshared HciReader _reader;
 __gshared uint _generation, _drops;
 __gshared ubyte[6] _address;
@@ -574,6 +676,16 @@ ubyte new_id()
 
 void release(ref Conn c)
 {
+    // The controller can immediately reuse a disconnected handle.
+    if (c.active)
+        for (auto left = _acl_used; left; --left)
+        {
+            auto f = pop_acl();
+            if (f.id == c.id)
+                free(f.data);
+            else
+                _acl[(_acl_first + _acl_used++) % acl_max] = f;
+        }
     while (c.ops_used)
         free(pop_request(c).data);
     if (c.table)
@@ -631,7 +743,7 @@ bool send_l2cap(ref Conn c, Channel channel, const(ubyte)[] payload)
         put16(f[1 .. 3], c.handle | (at ? 0x1000 : 0));
         put16(f[3 .. 5], cast(uint)n);
         f[5 .. $] = p[at .. at + n];
-        _acl[(_acl_first + _acl_used++) % acl_max] = AclFrame(f, c.handle);
+        _acl[(_acl_first + _acl_used++) % acl_max] = AclFrame(f, c.handle, c.id);
     }
     return true;
 }
@@ -667,6 +779,8 @@ void pump()
     {
         auto f = _acl[_acl_first];
         auto c = find_handle(f.handle);
+        if (c && (c.id != f.id || c.closing))
+            c = null;
         if (c && !_send(f.data))
             return;
         pop_acl();
@@ -773,15 +887,19 @@ void event(ubyte code, const(ubyte)[] p)
             }
             break;
         case 0x0e: // command complete
-            if (p.length < 3)
-                break;
-            _credits = p[0];
-            if (p.length >= 4)
-                completed(get16(p[1 .. 3]), p[3], p[4 .. $]);
-            break;
         case 0x0f: // command status
             if (p.length < 4)
+            {
+                if (_state == State.starting)
+                    _state = State.failed;
                 break;
+            }
+            if (code == 0x0e)
+            {
+                _credits = p[0];
+                completed(get16(p[1 .. 3]), p[3], p[4 .. $]);
+                break;
+            }
             _credits = p[1];
             if (p[0])
                 completed(get16(p[2 .. 4]), p[0], null);
@@ -817,31 +935,14 @@ void completed(ushort op, ubyte status, const(ubyte)[] p)
 {
     if (status && op != Op.le_cancel_connection)
         log_warning("ble", "HCI command ", op, " failed, status ", status);
+    if (_state == State.starting)
+    {
+        if (status || op != _setup || !setup_complete(p))
+            _state = State.failed;
+        return;
+    }
     switch (op)
     {
-        case Op.read_address:
-            if (!status && p.length >= 6)
-                foreach (i; 0 .. 6)
-                    _address[i] = p[5 - i];
-            break;
-
-        case Op.le_read_buffer_size:
-            if (!status && p.length >= 3 && get16(p) && p[2])
-                started(get16(p), p[2]);
-            else
-                command(Op.read_buffer_size); // shared with BR/EDR
-            break;
-
-        case Op.read_buffer_size:
-            if (!status && p.length >= 5 && get16(p) && get16(p[3 .. 5]))
-                started(get16(p), get16(p[3 .. 5]));
-            else
-            {
-                log_error("ble", "the controller has no data buffers");
-                _state = State.failed;
-            }
-            break;
-
         case Op.le_scan_enable:
             _scan_pending = false;
             if (status)
@@ -876,11 +977,47 @@ void completed(ushort op, ubyte status, const(ubyte)[] p)
     }
 }
 
-void started(ushort size, uint count)
+bool setup_complete(const(ubyte)[] p)
 {
+    switch (_setup)
+    {
+        case Op.set_event_mask:
+            _setup = Op.read_address;
+            break;
+
+        case Op.read_address:
+            if (p.length != 6)
+                return false;
+            foreach (i; 0 .. 6)
+                _address[i] = p[5 - i];
+            _setup = Op.le_read_buffer_size;
+            break;
+
+        case Op.le_read_buffer_size:
+            if (p.length != 3)
+                return false;
+            if (p[2])
+                return started(get16(p), p[2]);
+            _setup = Op.read_buffer_size; // shared with BR/EDR
+            break;
+
+        case Op.read_buffer_size:
+            return p.length == 7 && started(get16(p), get16(p[3 .. 5]));
+
+        default:
+            return false;
+    }
+    return command(_setup);
+}
+
+bool started(ushort size, uint count)
+{
+    if (!size || !count)
+        return false;
     _acl_size = size > mtu_max + 4 ? mtu_max + 4 : size;
     _acl_credits = count;
     _state = State.ready;
+    return true;
 }
 
 void connect_failed()
@@ -1001,6 +1138,7 @@ void closed(ushort handle)
         return;
     _acl_credits += c.in_flight;
     c.in_flight = 0;
+    c.closing = true;
     const generation = _generation;
     const conn = BLEConn(c.id);
     const announced = c.announced, reported = announced || (c.central && !c.cancelled);
@@ -1522,6 +1660,64 @@ version (unittest)
         att(Att.mtu_rsp, 185, 0);
         assert(connects == 1 && host_mtu(link) == 185);
     }
+}
+
+unittest
+{
+    start_test();
+    foreach (failure; 0 .. 6)
+    {
+        host_stop();
+        sent_used = 0;
+        host_start(&test_send);
+        assert(host_address == (ubyte[6]).init);
+        complete(Op.set_event_mask, cast(ubyte)(failure == 0));
+        if (failure == 1)
+            complete(Op.read_address, 1);
+        else if (failure == 2)
+            complete(Op.read_address, 0, 1, 2, 3, 4, 5);
+        else
+            complete(Op.read_address, 0, 6, 5, 4, 3, 2, 1);
+        if (failure == 3)
+            complete(Op.le_read_buffer_size, 0, 27, 0);
+        if (failure == 4)
+            complete(Op.le_read_buffer_size, 1);
+        if (failure == 5)
+        {
+            complete(Op.le_read_buffer_size, 0, 0, 0, 0);
+            complete(Op.read_buffer_size, 0, 27, 0, 0, 4, 0);
+        }
+        complete(Op.le_read_buffer_size, 0, 27, 0, 4);
+        assert(host_failed && !host_ready);
+    }
+    host_stop();
+    host_start(&test_send);
+    complete(Op.set_event_mask, 0);
+    complete(Op.read_address, 0, 6, 5, 4, 3, 2, 1);
+    complete(Op.le_read_buffer_size, 0, 0, 0, 0);
+    assert(!host_ready && get16(last_sent[1 .. 3]) == Op.read_buffer_size);
+    complete(Op.read_buffer_size, 0, 27, 0, 0, 4, 0, 0, 0);
+    assert(host_ready);
+    host_stop();
+}
+
+unittest
+{
+    start_test();
+    join_test();
+    full = true;
+    ubyte[40] old = 0xaa;
+    assert(send_l2cap(*find_handle(0x40), Channel.att, old));
+    pump();
+    assert(_acl_used == 2);
+    closed(0x40);
+    assert(!_acl_used);
+    full = false;
+    connects = 0;
+    const before = sent_used;
+    join_test();
+    assert(sent_used == before + 2 && last_sent[9] == Att.mtu_req);
+    host_stop();
 }
 
 unittest

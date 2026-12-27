@@ -8,8 +8,8 @@ set -eu
 dest=${1:?usage: fetch_beken_idk.sh DIR [bk7258|bk7239n]}
 chip=${2:-bk7258}
 case $chip in
-    bk7258) ref=c73e6c9fe9ea1b8735ad12dbad1056fe83a9c26a ;;
-    bk7239n) ref=b54a2eeec03ad08afcbfb9b26a93ac0bdf449175 ;;
+    bk7258) ref=c73e6c9fe9ea1b8735ad12dbad1056fe83a9c26a bluetooth=bk7236 ;;
+    bk7239n) ref=b54a2eeec03ad08afcbfb9b26a93ac0bdf449175 bluetooth=bk7239n ;;
     *) echo "no radio files known for $chip" >&2; exit 1 ;;
 esac
 
@@ -20,8 +20,11 @@ git -C "$dest" sparse-checkout set --no-cone --stdin <<PATTERNS
 /components/bk_libs/$chip/config/*.h
 /components/bk_libs/$chip/libs/libwifi.a
 /components/bk_libs/$chip/libs/libbk_phy.a
+/components/bk_libs/$chip/libs/libbluetooth_controller_controller_only.a
 /components/bk_libs/$chip/libs/libbk_coex.a
 /components/bk_libs/$chip/libs/libproduct.a
+/components/bk_bluetooth/soc/$bluetooth/bluetooth.c
+/components/bk_bluetooth/feat_config/*
 /components/bk_wifi/include/**/*.h
 /components/bk_wifi/src/*
 /components/bk_phy/src/*

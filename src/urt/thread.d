@@ -55,14 +55,29 @@ bool is_main_thread()
     => !_main_thread_set || current_thread_id() == _main_thread;
 
 
-// Spawn an OS thread. Returns null on failure.
+// Each successful spawn owns one join. Join exactly once, even if the thread has already exited.
 // stack_size = 0: platform default (Windows: 1MB; POSIX: ~8MB; FreeRTOS: 4096 bytes).
 Thread thread_spawn(ThreadEntry entry, size_t stack_size = 0)
 {
-    auto entry_ptr = alloc!ThreadEntry();
-    if (!entry_ptr)
-        return null;
-    *entry_ptr = entry;
+    version (FreeRTOS)
+    {
+        auto entry_ptr = alloc!JoinState();
+        if (!entry_ptr)
+            return null;
+        if (!entry_ptr.finished.init())
+        {
+            free(entry_ptr);
+            return null;
+        }
+        entry_ptr.entry = entry;
+    }
+    else
+    {
+        auto entry_ptr = alloc!ThreadEntry();
+        if (!entry_ptr)
+            return null;
+        *entry_ptr = entry;
+    }
 
     Thread handle;
     version (Windows)
@@ -93,10 +108,10 @@ Thread thread_spawn(ThreadEntry entry, size_t stack_size = 0)
         import urt.internal.sys.freertos;
         UBaseType_t prio = uxTaskPriorityGet(null);   // inherit current task's priority
         uint stack = stack_size ? cast(uint)stack_size : 4096;
-        TaskHandle_t h;
-        if (xTaskCreate(&_freertos_entry, null, stack, entry_ptr, prio, &h) != pdPASS)
-            h = null;
-        handle = h;
+        if (xTaskCreate(&_freertos_entry, "urt", stack, entry_ptr, prio, null) == pdPASS)
+            handle = entry_ptr;
+        else
+            entry_ptr.finished.destroy();
     }
     else
         assert(false, "thread_spawn not supported on this target");
@@ -122,7 +137,11 @@ void thread_join(Thread t)
     else version (Posix)
         pthread_join(cast(pthread_t)t, null);
     else version (FreeRTOS)
-        assert(false, "thread_join is not yet implemented on FreeRTOS");
+    {
+        auto state = cast(JoinState*)t;
+        state.finished.wait();
+        state.release();
+    }
     else
         return;
 }
@@ -157,13 +176,34 @@ else version (Posix)
 }
 else version (FreeRTOS)
 {
+    // A task may finish before spawn returns. The worker and its single joiner
+    // each hold a reference so a wake cannot destroy an in-progress signal.
+    struct JoinState
+    {
+        import urt.sync.semaphore : Semaphore;
+
+        ThreadEntry entry;
+        Semaphore finished;
+        shared uint refs = 2;
+
+        void release() nothrow @nogc
+        {
+            import urt.atomic : atomicFetchSub;
+            if (atomicFetchSub(refs, 1u) == 1)
+            {
+                finished.destroy();
+                free(&this);
+            }
+        }
+    }
+
     extern(C) void _freertos_entry(void* arg) nothrow @nogc
     {
         import urt.internal.sys.freertos : vTaskDelete;
-        auto entry_ptr = cast(ThreadEntry*)arg;
-        ThreadEntry entry = *entry_ptr;
-        free(entry_ptr);
-        entry();
+        auto state = cast(JoinState*)arg;
+        state.entry();
+        state.finished.signal();
+        state.release();
         vTaskDelete(null);
     }
 }
@@ -211,6 +251,7 @@ version (Posix)
 
 version (Windows)    enum _has_smoke = true;
 else version (Posix) enum _has_smoke = true;
+else version (StockFreeRTOS) enum _has_smoke = true;
 else                 enum _has_smoke = false;
 
 static if (_has_smoke)
@@ -222,6 +263,11 @@ static if (_has_smoke)
         static shared int _smoke_counter;
 
         atomicStore(_smoke_counter, 0);
+        version (StockFreeRTOS)
+        {
+            // Too small for a native stack. The creation failure must release its join state.
+            assert(thread_spawn(() nothrow @nogc { assert(false); }, 1) is null);
+        }
         Thread t = thread_spawn(() nothrow @nogc { atomicFetchAdd(_smoke_counter, 1); });
         assert(t !is null);
         thread_join(t);
@@ -236,5 +282,50 @@ static if (_has_smoke)
         assert(t !is null);
         thread_join(t);
         assert(!atomicLoad(_worker_is_main));
+
+        version (StockFreeRTOS)
+        {
+            import urt.fibre : Fibre, aborting, is_in_fibre, yield;
+            import urt.sync.semaphore : Semaphore;
+            import urt.time : seconds;
+
+            static struct Owner
+            {
+            nothrow @nogc:
+                Semaphore ready;
+                uint phase;
+
+                void run()
+                {
+                    assert(is_in_fibre());
+                    ++phase;
+                    yield();
+                    ++phase;
+                }
+
+                void child()
+                {
+                    assert(!is_in_fibre() && !aborting());
+                    auto f = Fibre(&run, null, 4096);
+                    f.resume();
+                    assert(phase == 1);
+                    f.resume();
+                    assert(f.is_finished && phase == 2);
+                    ready.signal();
+                }
+            }
+
+            Owner parent, child;
+            assert(child.ready.init());
+            scope(exit) child.ready.destroy();
+            auto parked = Fibre(&parent.run, null, 4096);
+            parked.resume();
+            t = thread_spawn(&child.child, 8192);
+            assert(t !is null && child.ready.wait(seconds(2)));
+            thread_join(t);
+            assert(parent.phase == 1);
+            parked.resume();
+            assert(parked.is_finished && parent.phase == 2);
+        }
     }
 }

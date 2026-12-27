@@ -21,7 +21,7 @@ void assert_handler(AssertHandler handler) @property nothrow @nogc @trusted
 
 // Frame-pointer backtrace straight to the console; safe in fault context. frame[0] returns into
 // this function and frame[1] into its caller, so callers skip at least one.
-version (BareMetal)
+version (StandaloneMCU)
 @noinline
 void write_backtrace(size_t skip) nothrow @nogc
 {
@@ -33,7 +33,7 @@ void write_backtrace(size_t skip) nothrow @nogc
         write_trace(addrs[skip .. n]);
 }
 
-version (BareMetal)
+version (StandaloneMCU)
 void write_trace(const(void*)[] addrs) nothrow @nogc
 {
     import urt.driver.uart : uart0_puts;
@@ -75,7 +75,7 @@ void urt_assert(string file, size_t line, string msg) nothrow @nogc
     if (msg.length == 0)
         msg = "Assertion failed";
 
-    version (BareMetal)
+    version (StandaloneMCU)
     {
         import urt.driver.uart : uart0_puts;
         import urt.mem.temp : tconcat;

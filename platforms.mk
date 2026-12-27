@@ -666,6 +666,7 @@ ifeq ($(PLATFORM),bk7239n)
     DFLAGS := $(DFLAGS) -d-version=BK7258 -d-version=BK7239N
 endif
 ifeq ($(PLATFORM),rp2350)
+    DFLAGS := $(DFLAGS) -d-version=RP2
     DFLAGS := $(DFLAGS) -d-version=RP2350
 endif
 ifeq ($(PLATFORM),mt7621)

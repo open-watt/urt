@@ -7,7 +7,8 @@ import urt.driver.irq : irq_critical, irq_handler_set, irq_line_enable;
 
 enum uint mtime_freq_hz = 1_000_000;  // TIMER0 counts microseconds from the TICKS block
 enum bool has_mtime = true;
-enum bool has_rtc = true;
+version (RP2040) enum bool has_rtc = false;
+else enum bool has_rtc = true;
 enum bool has_mcycle = false;
 enum bool has_timer_compare = true;
 
@@ -48,56 +49,61 @@ void timer_compare_arm(ulong deadline)
         volatileStore(cast(uint*)TIMER_INTF, alarm0);
 }
 
-// POWMAN's always-on timer counts milliseconds and keeps running across a reset; it stops only
-// when the always-on domain loses power. Writes to POWMAN need the password in the top half.
-private enum uint POWMAN_BASE       = 0x4010_0000;
-private enum uint POWMAN_READ_UPPER = POWMAN_BASE + 0x70;
-private enum uint POWMAN_READ_LOWER = POWMAN_BASE + 0x74;
-private enum uint POWMAN_TIMER      = POWMAN_BASE + 0x88;
-private enum uint POWMAN_PASSWORD   = 0x5AFE_0000;
-private enum uint TIMER_RUN         = 1 << 1;
-private enum uint TIMER_USE_LPOSC   = 1 << 8;
-private enum uint TIMER_USING_LPOSC = 1 << 17;
-
-enum uint rtc_freq_hz = 1000;
-
-void rtc_enable()
+version (RP2350)
 {
-    uint timer = volatileLoad(cast(uint*)POWMAN_TIMER);
-    if (timer & TIMER_RUN)
-        return;
-    if (!(timer & TIMER_USING_LPOSC))
-        volatileStore(cast(uint*)POWMAN_TIMER, POWMAN_PASSWORD | (timer & 0xFFFF) | TIMER_USE_LPOSC);
-    volatileStore(cast(uint*)POWMAN_TIMER, POWMAN_PASSWORD | (volatileLoad(cast(uint*)POWMAN_TIMER) & 0xFFFF) | TIMER_RUN);
-}
+    // POWMAN's always-on timer counts milliseconds and keeps running across a reset; it stops only
+    // when the always-on domain loses power. Writes to POWMAN need the password in the top half.
+    private enum uint POWMAN_BASE       = 0x4010_0000;
+    private enum uint POWMAN_READ_UPPER = POWMAN_BASE + 0x70;
+    private enum uint POWMAN_READ_LOWER = POWMAN_BASE + 0x74;
+    private enum uint POWMAN_TIMER      = POWMAN_BASE + 0x88;
+    private enum uint POWMAN_PASSWORD   = 0x5AFE_0000;
+    private enum uint TIMER_RUN         = 1 << 1;
+    private enum uint TIMER_USE_LPOSC   = 1 << 8;
+    private enum uint TIMER_USING_LPOSC = 1 << 17;
 
-void rtc_reset()
-{
-    volatileStore(cast(uint*)POWMAN_TIMER, POWMAN_PASSWORD | (volatileLoad(cast(uint*)POWMAN_TIMER) & 0xFFFF & ~TIMER_RUN));
-}
+    enum uint rtc_freq_hz = 1000;
 
-// The halves tick independently, so re-read until the upper half agrees with itself.
-ulong rtc_read()
-{
-    for (;;)
+    void rtc_enable()
     {
-        uint hi = volatileLoad(cast(uint*)POWMAN_READ_UPPER);
-        uint lo = volatileLoad(cast(uint*)POWMAN_READ_LOWER);
-        if (hi == volatileLoad(cast(uint*)POWMAN_READ_UPPER))
-            return (ulong(hi) << 32) | lo;
+        uint timer = volatileLoad(cast(uint*)POWMAN_TIMER);
+        if (timer & TIMER_RUN)
+            return;
+        if (!(timer & TIMER_USING_LPOSC))
+            volatileStore(cast(uint*)POWMAN_TIMER, POWMAN_PASSWORD | (timer & 0xFFFF) | TIMER_USE_LPOSC);
+        volatileStore(cast(uint*)POWMAN_TIMER, POWMAN_PASSWORD | (volatileLoad(cast(uint*)POWMAN_TIMER) & 0xFFFF) | TIMER_RUN);
+    }
+
+    void rtc_reset()
+    {
+        volatileStore(cast(uint*)POWMAN_TIMER, POWMAN_PASSWORD | (volatileLoad(cast(uint*)POWMAN_TIMER) & 0xFFFF & ~TIMER_RUN));
+    }
+
+    // The halves tick independently, so re-read until the upper half agrees with itself.
+    ulong rtc_read()
+    {
+        for (;;)
+        {
+            uint hi = volatileLoad(cast(uint*)POWMAN_READ_UPPER);
+            uint lo = volatileLoad(cast(uint*)POWMAN_READ_LOWER);
+            if (hi == volatileLoad(cast(uint*)POWMAN_READ_UPPER))
+                return (ulong(hi) << 32) | lo;
+        }
     }
 }
 
 private:
 
-enum uint TIMER0_BASE    = 0x400B_0000;
+version (RP2040) enum uint TIMER0_BASE = 0x4005_4000;
+else enum uint TIMER0_BASE    = 0x400B_0000;
 enum uint TIMER_ALARM0   = TIMER0_BASE + 0x10;
 enum uint TIMER_ARMED    = TIMER0_BASE + 0x20;
 enum uint TIMER_TIMERAWH = TIMER0_BASE + 0x24;
 enum uint TIMER_TIMERAWL = TIMER0_BASE + 0x28;
-enum uint TIMER_INTR     = TIMER0_BASE + 0x3C;
-enum uint TIMER_INTE     = TIMER0_BASE + 0x40;
-enum uint TIMER_INTF     = TIMER0_BASE + 0x44;
+version (RP2040) enum uint TIMER_INTR = TIMER0_BASE + 0x34;
+else enum uint TIMER_INTR = TIMER0_BASE + 0x3C;
+enum uint TIMER_INTE     = TIMER_INTR + 4;
+enum uint TIMER_INTF     = TIMER_INTR + 8;
 enum uint alarm0         = 1 << 0;
 enum uint timer0_irq_0   = 0;
 

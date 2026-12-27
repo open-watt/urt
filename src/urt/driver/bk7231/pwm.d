@@ -85,9 +85,10 @@ void enable_clock(uint port)
 
 uint control(uint port)
 {
-    // Do not acknowledge the other counter's W1C flag or issue a second update.
-    uint shift = (port & 1) * 8;
-    return (load(group(port)) & 0x7F7F & ~(0xFFu << shift)) | (1u << (30 + (port & 1)));
+    // Keep the sibling's pending update until the period boundary. Only acknowledge our W1C flag.
+    uint side = port & 1;
+    uint sibling = 0xFFu << (8 * (side ^ 1));
+    return (load(group(port)) & sibling) | (1u << (30 + side));
 }
 
 uint transition(ref const Channel channel, uint duty)

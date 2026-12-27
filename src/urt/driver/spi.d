@@ -49,6 +49,7 @@ module urt.driver.spi;
 
 import urt.atomic;
 import urt.attribute : critical;
+import urt.exception : critical_assert;
 import urt.result : Result, InternalResult;
 
 version (IPQ4018) version = QualcommQup;
@@ -134,7 +135,7 @@ nothrow @nogc:
     void* user_data;
     Callback callback;
 
-    SpiOperationState state() const
+    @critical SpiOperationState state() const
         => cast(SpiOperationState)atomicLoad!(MemoryOrder.acquire)(_state);
 
     SpiError error() const
@@ -143,7 +144,7 @@ nothrow @nogc:
         return _error;
     }
 
-    bool is_pending() const
+    @critical bool is_pending() const
         => state == SpiOperationState.pending;
 
     bool is_done() const
@@ -281,10 +282,10 @@ Result spi_resume(ref SpiBus bus)
 {
     if (!operation.is_pending)
         return false;
-    assert(completion_state == SpiOperationState.complete || completion_state == SpiOperationState.cancelled || completion_state == SpiOperationState.error);
+    critical_assert(completion_state == SpiOperationState.complete || completion_state == SpiOperationState.cancelled || completion_state == SpiOperationState.error);
 
     SpiBus* bus = operation._bus;
-    assert(bus !is null && bus._operation is &operation);
+    critical_assert(bus !is null && bus._operation is &operation);
     if (bus !is null && bus._operation is &operation)
         bus._operation = null;
     operation._bus = null;

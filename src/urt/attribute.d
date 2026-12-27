@@ -65,7 +65,14 @@ version (LDC) private alias no_tables = Attrs!(llvmAttr("no-jump-tables", "true"
 else          private alias no_tables = Attrs!();
 
 version (Espressif)     alias critical = Attrs!(section(".iram1"), no_tables);
-else version (Bouffalo) alias critical = Attrs!(section(".ramfunc"), no_tables);
+else version (Bouffalo)
+{
+    // The MCU cannot fetch libgcc register helpers from flash while the SPI controller is busy.
+    version (BL808_D0)
+        alias critical = Attrs!(section(".ramfunc"), no_tables);
+    else
+        alias critical = Attrs!(section(".ramfunc"), no_tables, target("no-save-restore"));
+}
 else version (STM32)    alias critical = Attrs!(section(".ramfunc"), no_tables);
 else version (BK7231)   alias critical = Attrs!(section(".ramfunc"), no_tables);
 else version (BK7258)   alias critical = Attrs!(section(".ramfunc"), no_tables);

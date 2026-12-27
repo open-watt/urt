@@ -146,6 +146,16 @@ jobs:
       - name: Build embedded unittests
         run: make ${{ matrix.target.args }} CONFIG=unittest
 
+      - name: Check Bouffalo RAM code for calls to flash register helpers
+        if: matrix.target.name == 'bl618' || matrix.target.name == 'bl808'
+        run: |
+          make -f Makefile -f - ${{ matrix.target.args }} CONFIG=release flash-object <<'EOF'
+          flash-object: ; $(DC) $(DFLAGS) -c -offlash.o src/urt/driver/bl_common/flash.d
+          EOF
+          riscv64-unknown-elf-objdump -r -j .ramfunc flash.o > ram.relocs
+          grep -q 'bl_common5flash' ram.relocs
+          if grep -E '__riscv_(save|restore)_' ram.relocs; then exit 1; fi
+
       - name: Check KM4 image2 layout
         if: matrix.target.name == 'rtl8720'
         run: python3 tools/tests/rtl8720_image.py bin/rtl8720_unittest/urt_test.bin

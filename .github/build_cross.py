@@ -28,6 +28,11 @@ def build(platform, log):
                 raise ValueError("Missing flash relocations or RAM code calls a flash register helper")
         elif platform == "rtl8720":
             run("python3", "tools/tests/rtl8720_image.py", image.with_suffix(".bin"))
+            wlan = Path("bin/rtl8720_wlan/urt_test")
+            run("make", "PLATFORM=rtl8720", "CONFIG=unittest", "AMEBA_WLAN=1",
+                "OBJDIR=obj/rtl8720_wlan", "TARGETDIR=bin/rtl8720_wlan")
+            run("python3", "tools/tests/rtl8720_image.py", wlan.with_suffix(".bin"))
+            run("python3", "tools/tests/rtl8720_wlan_symbols.py", wlan)
         elif platform in ("bk7239n", "bk7258"):
             run("python3", "tools/tests/bk7258_image.py", platform, image.with_suffix(".bin"))
         elif platform == "rp2040":

@@ -34,7 +34,7 @@ struct Counter
     ubyte port = ubyte.max;
 }
 
-bool is_open(ref const Counter counter)
+@critical bool is_open(ref const Counter counter)
 {
     return counter.port != ubyte.max;
 }

@@ -57,12 +57,12 @@ struct AdcInput
     AdcCalibrationSource calibration_source = AdcCalibrationSource.unavailable;
 }
 
-bool is_open(ref const Adc adc)
+@critical bool is_open(ref const Adc adc)
 {
     return adc.handle !is null;
 }
 
-bool is_open(ref const AdcInput input)
+@critical bool is_open(ref const AdcInput input)
 {
     return input.channel != ubyte.max;
 }

@@ -2,6 +2,7 @@ module urt.driver.i2c;
 
 import urt.atomic;
 import urt.attribute : critical;
+import urt.exception : critical_assert;
 import urt.result : Result, InternalResult;
 import urt.time;
 
@@ -88,7 +89,7 @@ nothrow @nogc:
     void* user_data;
     Callback callback;
 
-    I2cOperationState state() const
+    @critical I2cOperationState state() const
         => cast(I2cOperationState)atomicLoad!(MemoryOrder.acquire)(_state);
 
     I2cError error() const
@@ -106,7 +107,7 @@ nothrow @nogc:
             return state == I2cOperationState.complete;
     }
 
-    bool is_pending() const
+    @critical bool is_pending() const
         => state == I2cOperationState.pending;
 
     bool is_done() const
@@ -247,7 +248,7 @@ Result i2c_cancel(ref I2cBus bus, ref I2cOperation operation)
     immutable completion_state = cancelled ? I2cOperationState.cancelled : error == I2cError.none ? I2cOperationState.complete : I2cOperationState.error;
 
     I2cBus* bus = operation._bus;
-    assert(bus !is null && bus._operation is &operation);
+    critical_assert(bus !is null && bus._operation is &operation);
     if (bus !is null && bus._operation is &operation)
         bus._operation = null;
     operation._bus = null;

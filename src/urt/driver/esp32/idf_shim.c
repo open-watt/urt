@@ -146,6 +146,8 @@ void urt_irq_wait(void)
 //    through this module).
 
 #include "driver/gpio.h"
+#include "hal/gpio_caps.h"
+#include "hal/gpio_ll.h"
 #include "esp_attr.h"
 #include "esp_intr_alloc.h"
 #include "soc/gpio_num.h"
@@ -176,7 +178,9 @@ void urt_gpio_input_init(int pin, int pull)
 
 void IRAM_ATTR urt_gpio_output_set(int pin, int value)
 {
-    gpio_set_level((gpio_num_t)pin, value);
+    // gpio_set_level can log through flash on invalid pins while the cache is off.
+    if (GPIO_IS_VALID_OUTPUT_GPIO(pin))
+        gpio_ll_set_level(&GPIO, pin, value);
 }
 
 int urt_gpio_input_read(int pin)

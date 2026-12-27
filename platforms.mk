@@ -766,10 +766,13 @@ ifneq ($(filter $(BK7231_PLATFORMS),$(PLATFORM)),)
         DFLAGS := $(DFLAGS) -d-version=BK7231N -L--wrap=ke_mgmt_packet_tx
     else ifeq ($(PLATFORM),bk7238)
         DFLAGS := $(DFLAGS) -d-version=BK7238 -d-version=BekenNative
+        ifeq ($(BK7238_RADIO),1)
+            DFLAGS += -d-version=BekenRadio -L--wrap=ke_mgmt_packet_tx -L--wrap=me_check_rc -L--wrap=rc_update_counters
+        endif
     else
         DFLAGS := $(DFLAGS) -d-version=BK7231T
     endif
-    ifneq ($(PLATFORM),bk7238)
+    ifneq ($(filter bk7231n bk7231t,$(PLATFORM))$(filter 1,$(BK7238_RADIO)),)
         DFLAGS := $(DFLAGS) -L--wrap=app_set_sema -L--wrap=bk_printf
         DFLAGS := $(DFLAGS) -L--wrap=bmsg_ioctl_sender -L--wrap=bmsg_is_empty
         DFLAGS := $(DFLAGS) -L--wrap=bmsg_null_sender -L--wrap=bmsg_rx_sender
@@ -1038,7 +1041,7 @@ ifeq ($(COMPILER),ldc)
           BAREMETAL_NM     := arm-none-eabi-nm
           BAREMETAL_CFLAGS := -mcpu=$(MARCH) -marm -mfloat-abi=$(MABI) $(if $(filter 1,$(STRICT_ALIGN)),-mno-unaligned-access)
           ifeq ($(PLATFORM),bk7238)
-            BAREMETAL_CFLAGS += -DBK7238
+            BAREMETAL_CFLAGS += -DBK7238 -DBEKEN_NATIVE
           endif
         else ifeq ($(ARCH),thumb)
           BAREMETAL_GCC    := arm-none-eabi-gcc

@@ -12,8 +12,14 @@
 #include "txu_cntrl.h"
 #include "mac_frame.h"
 #include "mac_common.h"
+#if defined(BEKEN_NATIVE)
+#include <string.h>
+#define os_memcpy memcpy
+#define os_memset memset
+#else
 #include "mem_pub.h"
 #include "str_pub.h"
+#endif
 #include "sa_station.h"
 #include "rw_ieee80211.h"
 #include "sta_mgmt.h"
@@ -26,11 +32,19 @@
 #include "txl_cntrl.h"
 #include "rxl_cntrl.h"
 #include "mm.h"
+#include "rc.h"
 #include <stddef.h>
 
 _Static_assert(sizeof(struct key_info_tag) == 104, "librwnx key ABI");
+#if defined(BEKEN_NATIVE)
+_Static_assert(offsetof(struct rc_sta_stats, retry) == 164 && offsetof(struct sta_info_tag, pol_tbl.upd_field) == 256, "librwnx rate control ABI");
+#endif
 _Static_assert(sizeof(struct sta_info_tag) == 440 && offsetof(struct sta_info_tag, sta_sec_info) == 40, "librwnx STA key ABI");
+#if defined(BEKEN_NATIVE)
+_Static_assert(sizeof(struct vif_info_tag) == 1056 && offsetof(struct vif_info_tag, key_info) == 400, "librwnx VIF key ABI");
+#else
 _Static_assert(sizeof(struct vif_info_tag) == 840 && offsetof(struct vif_info_tag, key_info) == 392, "librwnx VIF key ABI");
+#endif
 
 enum
 {
@@ -118,7 +132,19 @@ int urt_rw_receive(void)
     if (!msg)
         return 0;
 
+#if defined(BEKEN_NATIVE)
+    // The SDK's host dispatcher forwards these events to its own supplicant
+    // task. uRT owns association and copies scan data before freeing the message.
+    if (msg->id == SCANU_RESULT_IND && msg->param_len >= offsetof(SCAN_IND_T, payload))
+    {
+        extern void urt_scan_frame(const uint8_t *, uint16_t, uint16_t, int8_t);
+        const SCAN_IND_T *ind = (const SCAN_IND_T *)msg->param;
+        if (ind->length <= msg->param_len - offsetof(SCAN_IND_T, payload))
+            urt_scan_frame((const uint8_t *)ind->payload, ind->length, ind->center_freq, ind->rssi);
+    }
+#else
     rwnx_handle_recv_msg(msg);
+#endif
     urt_wifi_message(msg);
     ke_msg_free(msg);
     return 1;
@@ -131,6 +157,48 @@ bool __wrap_txl_cntrl_push(struct txdesc *txdesc, uint8_t access_category)
         tx_admitted = true;
     return __real_txl_cntrl_push(txdesc, access_category);
 }
+
+#if defined(BEKEN_NATIVE)
+void __real_rc_update_counters(uint8_t sta_idx, uint32_t attempts, uint32_t failures, bool tx_ampdu, bool retry_required);
+uint8_t __real_me_check_rc(uint8_t sta_idx, bool *tx_ampdu);
+
+/* The MAC sends a frame more times at each rate than its rate control counts, which would blame good rates for the
+ * failures of a bad one. */
+void __wrap_rc_update_counters(uint8_t sta_idx, uint32_t attempts, uint32_t failures, bool tx_ampdu, bool retry_required)
+{
+    enum { sent = 8, counted = 2 };
+    if (!tx_ampdu)
+    {
+        const uint32_t successes = attempts - failures;
+        failures = failures / sent * counted + (failures % sent != 0);
+        attempts = failures + successes;
+    }
+    __real_rc_update_counters(sta_idx, attempts, failures, tx_ampdu, retry_required);
+}
+
+static void retry_rates(const struct rc_sta_stats *stats, uint16_t rates[RATE_CONTROL_STEPS])
+{
+    for (uint32_t i = 0; i < RATE_CONTROL_STEPS; ++i)
+        rates[i] = stats->rate_stats[stats->retry[i].idx].rate_config;
+}
+
+/* Rate control sorts its samples, then looks for a change in the positions it picked instead of their rates. The MAC
+ * would keep sending at the old ones. */
+uint8_t __wrap_me_check_rc(uint8_t sta_idx, bool *tx_ampdu)
+{
+    if (sta_idx >= NX_REMOTE_STA_MAX || !sta_info_tab[sta_idx].pol_tbl.sta_stats)
+        return __real_me_check_rc(sta_idx, tx_ampdu);
+    struct sta_pol_tbl_cntl *policy = &sta_info_tab[sta_idx].pol_tbl;
+    uint16_t before[RATE_CONTROL_STEPS], after[RATE_CONTROL_STEPS];
+    retry_rates(policy->sta_stats, before);
+    const uint8_t step = __real_me_check_rc(sta_idx, tx_ampdu);
+    retry_rates(policy->sta_stats, after);
+    for (uint32_t i = 0; i < RATE_CONTROL_STEPS; ++i)
+        if (before[i] != after[i])
+            policy->upd_field |= CO_BIT(STA_MGMT_POL_UPD_RATE);
+    return step;
+}
+#endif
 
 uint32_t __wrap_rwm_upload_data(RW_RXIFO_PTR rx_info)
 {
@@ -173,7 +241,9 @@ void urt_rw_mac_quiesce(void)
     }
     discard_messages(&sm_env.bss_config);
     scanu_init();
+#if !defined(BEKEN_NATIVE)
     sr_release_scan_results(sr_get_scan_results());
+#endif
     rwm_flush_rx_list();
     ke_flush();
     discard_messages(&rw_msg_rx_head);
@@ -199,6 +269,25 @@ int urt_rw_add_if(const uint8_t mac[6])
 
 int urt_rw_scan(uint8_t vif_idx, const uint8_t *ssid, uint8_t ssid_len)
 {
+#if defined(BEKEN_NATIVE)
+    // Submit directly. rw_msg_send_scanu_req also wakes the vendor WPA task.
+    struct scanu_start_req *req = ke_msg_alloc(SCANU_START_REQ, TASK_SCANU, TASK_API, sizeof(*req));
+    if (!req)
+        return -1;
+    os_memset(req, 0, sizeof(*req));
+    req->vif_idx = vif_idx;
+    req->need_cancel_scan = ssid_len != 0;
+    rw_ieee80211_init_scan_chan(req);
+    os_memset(&req->bssid, 0xff, sizeof(req->bssid));
+    req->ssid_cnt = 1;
+    if (ssid_len > sizeof(req->ssid[0].array))
+        ssid_len = sizeof(req->ssid[0].array);
+    req->ssid[0].length = ssid_len;
+    if (ssid_len)
+        os_memcpy(req->ssid[0].array, ssid, ssid_len);
+    ke_msg_send(req);
+    return 0;
+#else
     SCAN_PARAM_T p;
     os_memset(&p, 0, sizeof(p));
     p.vif_idx = vif_idx;
@@ -210,6 +299,7 @@ int urt_rw_scan(uint8_t vif_idx, const uint8_t *ssid, uint8_t ssid_len)
         os_memcpy(p.ssids[0].array, ssid, ssid_len);
     os_memset(&p.bssid, 0xff, sizeof(p.bssid));
     return rw_msg_send_scanu_req(&p);
+#endif
 }
 
 int urt_rw_transfer(uint8_t vif_idx, uint8_t *buf, uint32_t len)
@@ -370,7 +460,11 @@ void urt_rw_connect_cfm(const struct ke_msg *m, uint8_t *status)
 
 void urt_rw_connect_ind(const struct ke_msg *m, uint16_t *status, uint8_t *vif_idx, uint8_t *ap_idx, uint8_t bssid[6])
 {
+#if defined(BEKEN_NATIVE)
+    const struct sm_connect_ind *c = (const struct sm_connect_ind *)m->param;
+#else
     const struct sm_connect_indication *c = (const struct sm_connect_indication *)m->param;
+#endif
     *status = c->status_code;
     *vif_idx = c->vif_idx;
     *ap_idx = c->ap_idx;

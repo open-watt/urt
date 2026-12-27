@@ -1,12 +1,12 @@
 // The core executes in place from this flash, so each bootrom operation runs from SRAM with interrupts off while XIP is down.
-module urt.driver.rp2350.flash;
+module urt.driver.rp2.flash;
 
 version (RP2350):
 
 import urt.attribute : critical, noinline;
 import urt.driver.flash : FlashPartition, FlashUse;
 import urt.driver.irq : irq_disable, irq_enable;
-import urt.driver.rp2350.bootrom : rom_code, rom_func_lookup;
+import urt.driver.rp2.bootrom : rom_code, rom_func_lookup;
 
 nothrow @nogc:
 

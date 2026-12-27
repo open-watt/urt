@@ -1,12 +1,12 @@
 // RP2350 link backend. The interrupt tier only: a GPIO edge enables its pin's edge bits in IO_BANK0's core 0
 // interrupt set, and IO_IRQ_BANK0 fires the link of each pin whose edge latched.
-module urt.driver.rp2350.event;
+module urt.driver.rp2.event;
 
 import urt.driver.event;
 import urt.driver.event_core : EventLinks, LinkOwner, gpio_link_check, no_link;
 import urt.driver.irq : irq_critical, irq_handler_set, irq_line_enable;
-import urt.driver.rp2350 : io_bank0_base, mmio_read, mmio_write, pad_input_enable;
-import urt.driver.rp2350.gpio : gpio_output_set, num_gpio;
+import urt.driver.rp2 : io_bank0_base, mmio_read, mmio_write, pad_input_enable;
+import urt.driver.rp2.gpio : gpio_output_set, num_gpio;
 import urt.result : InternalResult, Result;
 
 nothrow @nogc:

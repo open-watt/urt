@@ -58,7 +58,7 @@ else version (BL808_M0)
 else version (BL618)
     private import port = urt.driver.bl_common.flash;
 else version (RP2350)
-    private import port = urt.driver.rp2350.flash;
+    private import port = urt.driver.rp2.flash;
 else version (STM32)
     private import port = urt.driver.stm32.flash;
 else version (BK7258)

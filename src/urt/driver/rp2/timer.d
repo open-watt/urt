@@ -1,4 +1,4 @@
-module urt.driver.rp2350.timer;
+module urt.driver.rp2.timer;
 
 import core.volatile;
 import urt.driver.irq : irq_critical, irq_handler_set, irq_line_enable;

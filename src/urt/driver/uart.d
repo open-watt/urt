@@ -13,7 +13,7 @@ else version (AmebaD)
 else version (BK7258)
     public import urt.driver.bk7258.uart;
 else version (RP2350)
-    public import urt.driver.rp2350.uart;
+    public import urt.driver.rp2.uart;
 else version (CH32)
     public import urt.driver.stm32.uart;
 else version (MT7621)

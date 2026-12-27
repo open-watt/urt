@@ -1,10 +1,10 @@
 // RP2350 PWM: twelve slices of two channels. A port is slice * 2 + channel, and each GPIO reaches
 // exactly one. The two channels of a slice share its counter, so they must agree on period and clock.
-module urt.driver.rp2350.pwm;
+module urt.driver.rp2.pwm;
 
 import urt.driver.gpio : GpioLine;
 import urt.driver.pwm : PwmConfig;
-import urt.driver.rp2350 : clk_sys_hz, gpio_route, mmio_read, mmio_write, reset_io_bank0, reset_pads_bank0, reset_pwm, unreset_wait;
+import urt.driver.rp2 : clk_sys_hz, gpio_route, mmio_read, mmio_write, reset_io_bank0, reset_pads_bank0, reset_pwm, unreset_wait;
 import urt.result : InternalResult, Result;
 
 nothrow @nogc:

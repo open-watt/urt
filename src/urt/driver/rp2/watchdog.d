@@ -1,8 +1,8 @@
 // The watchdog counts microsecond ticks from the TICKS block down to a reset of every block but the oscillators.
-module urt.driver.rp2350.watchdog;
+module urt.driver.rp2.watchdog;
 
 import urt.driver.reset : ResetCause;
-import urt.driver.rp2350 : mmio_read, mmio_write, ticks_base, watchdog_base, watchdog_reset_all, xosc_hz;
+import urt.driver.rp2 : mmio_read, mmio_write, ticks_base, watchdog_base, watchdog_reset_all, xosc_hz;
 
 nothrow @nogc:
 

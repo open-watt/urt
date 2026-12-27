@@ -48,7 +48,7 @@ Outputs (in bin/rp2350_unittest/):
     urt_test.bin     Raw binary
 
 Toolchain required: ldc, gcc-arm-none-eabi, picolibc-arm-none-eabi.
-Linker script: rp2350.ld.
+Linker script: rp2.ld.
 
 Flash
 -----

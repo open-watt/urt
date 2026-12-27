@@ -1,8 +1,8 @@
-module urt.driver.rp2350;
+module urt.driver.rp2;
 
-public import urt.driver.rp2350.uart;
-public import urt.driver.rp2350.irq;
-public import urt.driver.rp2350.timer;
+public import urt.driver.rp2.uart;
+public import urt.driver.rp2.irq;
+public import urt.driver.rp2.timer;
 
 import urt.driver.uart : UartConfig;
 import core.volatile;
@@ -94,7 +94,7 @@ void gpio_route(uint gpio, uint funcsel, bool input)
 
 extern(C) void sys_init()
 {
-    import urt.driver.rp2350.watchdog : watchdog_latch_cause;
+    import urt.driver.rp2.watchdog : watchdog_latch_cause;
 
     watchdog_latch_cause();
     clocks_init();

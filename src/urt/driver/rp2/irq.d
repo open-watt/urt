@@ -1,5 +1,5 @@
 // RP2350 interrupt controller: the Cortex-M33 NVIC, 52 peripheral interrupts (IRQ 0-51).
-module urt.driver.rp2350.irq;
+module urt.driver.rp2.irq;
 
 public import urt.driver.cortex_m.nvic;
 

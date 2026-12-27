@@ -1,8 +1,8 @@
-// RP2350 GPIO0-47 through SIO. The pad and IO_BANK0 routing is urt.driver.rp2350.gpio_route.
-module urt.driver.rp2350.gpio;
+// RP2350 GPIO0-47 through SIO. The pad and IO_BANK0 routing is urt.driver.rp2.gpio_route.
+module urt.driver.rp2.gpio;
 
 import urt.driver.gpio : DriveMode, Pull;
-import urt.driver.rp2350 : gpio_route, mmio_read, mmio_write, pads_bank0_base, reset_io_bank0, reset_pads_bank0, unreset_wait;
+import urt.driver.rp2 : gpio_route, mmio_read, mmio_write, pads_bank0_base, reset_io_bank0, reset_pads_bank0, unreset_wait;
 
 nothrow @nogc:
 

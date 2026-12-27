@@ -4,10 +4,10 @@
 //     jmp !x 3       side 1 [1]
 //     jmp 0          side 1 [4]
 //     nop            side 0 [4]
-module urt.driver.rp2350.ws2812;
+module urt.driver.rp2.ws2812;
 
 import urt.driver.gpio : GpioLine;
-import urt.driver.rp2350 : clk_sys_hz, gpio_route, mmio_read, mmio_write, reset_io_bank0, reset_pads_bank0, reset_pio0, reset_pulse, unreset_wait;
+import urt.driver.rp2 : clk_sys_hz, gpio_route, mmio_read, mmio_write, reset_io_bank0, reset_pads_bank0, reset_pio0, reset_pulse, unreset_wait;
 import urt.result : InternalResult, Result;
 
 nothrow @nogc:

@@ -1,4 +1,4 @@
-module urt.driver.rp2350.bootrom;
+module urt.driver.rp2.bootrom;
 
 nothrow @nogc:
 
@@ -10,7 +10,7 @@ enum RebootType : uint
 
 bool rom_reboot(RebootType type, uint delay_ms = 1)
 {
-    import urt.driver.rp2350.watchdog : wdt_stop;
+    import urt.driver.rp2.watchdog : wdt_stop;
 
     alias RebootFn = extern(C) int function(uint flags, uint delay_ms, uint p0, uint p1) nothrow @nogc;
 
@@ -32,7 +32,7 @@ bool rom_chip_info(out uint[4] info)
     return fn(info.ptr, info.length, sys_info_chip_info) == int(info.length);
 }
 
-package(urt.driver.rp2350):
+package(urt.driver.rp2):
 
 void* rom_func_lookup(ushort code)
 {

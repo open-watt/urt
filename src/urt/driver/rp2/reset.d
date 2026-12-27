@@ -1,11 +1,11 @@
-module urt.driver.rp2350.reset;
+module urt.driver.rp2.reset;
 
 version (RP2350):
 
 import urt.driver.reset : ResetCause, ResetMark, reset_record_mark;
-import urt.driver.rp2350 : mmio_read, mmio_write, watchdog_base, watchdog_reset_all;
-import urt.driver.rp2350.bootrom : RebootType, rom_reboot;
-import urt.driver.rp2350.watchdog : watchdog_reset_cause;
+import urt.driver.rp2 : mmio_read, mmio_write, watchdog_base, watchdog_reset_all;
+import urt.driver.rp2.bootrom : RebootType, rom_reboot;
+import urt.driver.rp2.watchdog : watchdog_reset_cause;
 
 nothrow @nogc:
 

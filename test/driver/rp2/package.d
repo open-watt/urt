@@ -1,5 +1,5 @@
 // The parts of the RP2350 platform package the UART, GPIO and event backends use.
-module urt.driver.rp2350;
+module urt.driver.rp2;
 
 import core.volatile;
 

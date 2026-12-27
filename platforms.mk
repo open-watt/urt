@@ -564,7 +564,7 @@ ifneq ($(filter bk7239n bk7258,$(PLATFORM)),)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/bk7258)
 endif
 ifeq ($(PLATFORM),rp2350)
-    URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/rp2350)
+    URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/rp2)
 endif
 ifeq ($(PLATFORM),ch32v307)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/ch32)
@@ -962,7 +962,7 @@ ifeq ($(COMPILER),ldc)
         BAREMETAL_DIR  := $(URT_SRCDIR)/urt/driver/bk7258
         BAREMETAL_SRCS := start.S
       else ifeq ($(PLATFORM),rp2350)
-        BAREMETAL_DIR  := $(URT_SRCDIR)/urt/driver/rp2350
+        BAREMETAL_DIR  := $(URT_SRCDIR)/urt/driver/rp2
         BAREMETAL_SRCS := start.S
       else ifeq ($(PLATFORM),ch32v307)
         BAREMETAL_DIR  := $(URT_SRCDIR)/urt/driver/ch32

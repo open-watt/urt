@@ -1,6 +1,6 @@
-module urt.driver.rp2350.identity;
+module urt.driver.rp2.identity;
 
-import urt.driver.rp2350.bootrom : rom_chip_info;
+import urt.driver.rp2.bootrom : rom_chip_info;
 
 nothrow @nogc:
 

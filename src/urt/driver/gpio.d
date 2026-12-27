@@ -58,7 +58,7 @@ else version (MT7621)
 else version (Qualcomm)
     public import urt.driver.qualcomm.tlmm;
 else version (RP2350)
-    public import urt.driver.rp2350.gpio;
+    public import urt.driver.rp2.gpio;
 else version (linux)
     public import urt.driver.posix.gpio;
 else version (CH32)

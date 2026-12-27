@@ -16,7 +16,7 @@ else version (BK7238)
 else version (BK7258)
     public import urt.driver.bk7258.pwm;
 else version (RP2350)
-    public import urt.driver.rp2350.pwm;
+    public import urt.driver.rp2.pwm;
 else version (STM32)
     public import urt.driver.stm32.pwm;
 else version (Bouffalo)

@@ -1,8 +1,8 @@
-// RP2350 PWM: twelve slices of two channels. A port is slice * 2 + channel, and each GPIO reaches
+// RP-series PWM: two channels per slice. A port is slice * 2 + channel, and each GPIO reaches
 // exactly one. The two channels of a slice share its counter, so they must agree on period and clock.
 module urt.driver.rp2.pwm;
 
-import urt.driver.gpio : GpioLine;
+import urt.driver.gpio : GpioLine, num_gpio;
 import urt.driver.pwm : PwmConfig;
 import urt.driver.rp2 : clk_sys_hz, gpio_route, mmio_read, mmio_write, reset_io_bank0, reset_pads_bank0, reset_pwm, unreset_wait;
 import urt.result : InternalResult, Result;
@@ -10,10 +10,11 @@ import urt.result : InternalResult, Result;
 nothrow @nogc:
 
 
-enum uint num_hw_pwm = 24;
+version (RP2040) enum uint num_hw_pwm = 16;
+else enum uint num_hw_pwm = 24;
 
 bool pwm_hw_reaches(uint port, GpioLine line)
-    => line.chip == 0 && line.line < 48 && port == port_of(line.line);
+    => line.chip == 0 && line.line < num_gpio && port == port_of(line.line);
 
 bool pwm_hw_shares(uint a, uint b)
     => a >> 1 == b >> 1;
@@ -66,7 +67,8 @@ void pwm_hw_close(uint port)
 
 private:
 
-enum ulong pwm_base = 0x400A_8000;
+version (RP2040) enum ulong pwm_base = 0x4005_0000;
+else enum ulong pwm_base = 0x400A_8000;
 enum uint slice_stride = 0x14;
 enum uint csr  = 0x00;
 enum uint divr = 0x04;
@@ -85,7 +87,7 @@ struct Slice
     ubyte users;
 }
 
-__gshared Slice[12] _slices;
+__gshared Slice[num_hw_pwm / 2] _slices;
 
 uint port_of(uint gpio)
     => (gpio < 32 ? (gpio >> 1) & 7 : 8 + ((gpio >> 1) & 3)) * 2 + (gpio & 1);
@@ -119,10 +121,10 @@ unittest
 {
     assert(port_of(25) == 9, "GPIO25 is slice 4 channel B");
     assert(port_of(0) == 0 && port_of(16) == 0, "GPIO16 shares slice 0 channel A with GPIO0");
-    assert(port_of(32) == 16 && port_of(47) == 23, "GPIO32-47 are slices 8-11");
+    version (RP2350) assert(port_of(32) == 16 && port_of(47) == 23, "GPIO32-47 are slices 8-11");
 
     ushort div;
-    assert(clock_divider(4000, 256, div) && div == 2344, "4 kHz at period 256 rounds to a divider of 146.5");
+    assert(clock_divider(4000, 256, div) && div == (clk_sys_hz + 32000) / 64000);
     assert(!clock_divider(1000, 256, div), "1 kHz at period 256 needs a divider above 255");
     assert(!clock_divider(1, 256, div), "1 Hz at period 256 is beyond the divider");
     assert(!clock_divider(2_000_000, 256, div), "2 MHz at period 256 needs a divider below one");

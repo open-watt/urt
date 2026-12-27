@@ -1,4 +1,4 @@
-// RP2350 GPIO0-47 through SIO. The pad and IO_BANK0 routing is urt.driver.rp2.gpio_route.
+// RP-series GPIO through SIO. The pad and IO_BANK0 routing is urt.driver.rp2.gpio_route.
 module urt.driver.rp2.gpio;
 
 import urt.driver.gpio : DriveMode, Pull;
@@ -6,7 +6,8 @@ import urt.driver.rp2 : gpio_route, mmio_read, mmio_write, pads_bank0_base, rese
 
 nothrow @nogc:
 
-enum uint num_gpio = 48;
+version (RP2040) enum uint num_gpio = 30;
+else enum uint num_gpio = 48;
 enum bool has_pull_up = true;
 enum bool has_pull_down = true;
 enum bool has_open_drain = false;
@@ -18,7 +19,7 @@ uint gpio_count()
 
 void gpio_output_init(uint pin, bool initial = false, DriveMode mode = DriveMode.push_pull)
 {
-    assert(mode == DriveMode.push_pull, "rp2350 gpio: no open-drain");
+    assert(mode == DriveMode.push_pull, "RP2 GPIO: no open-drain");
     claim(pin, false);
     gpio_output_set(pin, initial);
     mmio_write(sio_base + bank(sio_oe_set, pin), bit(pin));
@@ -68,13 +69,25 @@ private:
 
 enum ulong sio_base = 0xD000_0000;
 
-// each register's twin for GPIO32-47 is the word above it
-enum uint sio_in      = 0x04;
-enum uint sio_out_set = 0x18;
-enum uint sio_out_clr = 0x20;
-enum uint sio_out_xor = 0x28;
-enum uint sio_oe_set  = 0x38;
-enum uint sio_oe_clr  = 0x40;
+version (RP2040)
+{
+    enum uint sio_in = 0x04;
+    enum uint sio_out_set = 0x14;
+    enum uint sio_out_clr = 0x18;
+    enum uint sio_out_xor = 0x1C;
+    enum uint sio_oe_set = 0x24;
+    enum uint sio_oe_clr = 0x28;
+}
+else
+{
+    // each register's twin for GPIO32-47 is the word above it
+    enum uint sio_in      = 0x04;
+    enum uint sio_out_set = 0x18;
+    enum uint sio_out_clr = 0x20;
+    enum uint sio_out_xor = 0x28;
+    enum uint sio_oe_set  = 0x38;
+    enum uint sio_oe_clr  = 0x40;
+}
 
 enum uint funcsel_sio  = 5;
 enum uint funcsel_null = 0x1F;
@@ -87,7 +100,7 @@ uint bit(uint pin)
 
 void claim(uint pin, bool input)
 {
-    assert(pin < num_gpio, "rp2350 gpio: no such line");
+    assert(pin < num_gpio, "RP2 GPIO: no such line");
     unreset_wait(reset_io_bank0 | reset_pads_bank0);
     gpio_route(pin, funcsel_sio, input);
 }

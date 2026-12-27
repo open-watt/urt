@@ -1834,6 +1834,14 @@ unittest
             wifi_hw_close(0);
         }
     }
+    auto saved_sta_ops = _sta_ops;
+    scope (exit) _sta_ops = saved_sta_ops;
+    static immutable StaOps station = {
+        stop: &sta_stop,
+        vif_up: &sta_vif_up,
+        start_failed: &sta_start_failed,
+    };
+    _sta_ops = &station;
     _mode = WifiMode.none;
     _open = true;
     struct ReceiveGate

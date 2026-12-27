@@ -59,6 +59,9 @@ version (BekenBle)
     }
 
     package bool wifi_servicing_radio() => _open;
+
+    /// No station, access point or monitor uses the radio.
+    package bool radio_idle() => _mode == WifiMode.none;
 }
 
 // Both controllers need the same bias, filter and crystal calibration.

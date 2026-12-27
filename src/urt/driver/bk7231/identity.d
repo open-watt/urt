@@ -27,10 +27,13 @@ ulong chip_unique_id()
         material[n .. n + mac_len] = mac[0 .. mac_len];
         n += mac_len;
     }
-    else if (manual_cal_get_macaddr_from_flash(mac.ptr) != 0 && !blank(mac[]))
+    else static if (__traits(compiles, manual_cal_get_macaddr_from_flash(mac.ptr)))
     {
-        material[n .. n + 6] = mac[];
-        n += 6;
+        if (manual_cal_get_macaddr_from_flash(mac.ptr) != 0 && !blank(mac[]))
+        {
+            material[n .. n + 6] = mac[];
+            n += 6;
+        }
     }
 
     if (n == 0)
@@ -43,14 +46,44 @@ ulong chip_unique_id()
 
 private:
 
-extern(C) int urt_efuse_read_byte(ubyte addr, ubyte* value);
-extern(C) ubyte urt_efuse_uid_addr();
-extern(C) ubyte urt_efuse_uid_len();
-extern(C) ubyte urt_efuse_mac_addr();
-extern(C) ubyte urt_efuse_mac_len();
+version (BekenNative)
+{
+    ubyte urt_efuse_uid_addr() => 20;
+    ubyte urt_efuse_uid_len() => 4;
+    ubyte urt_efuse_mac_addr() => 24;
+    ubyte urt_efuse_mac_len() => 6;
 
-// Returns zero on failure, per the vendor SDK's own callers.
-extern(C) int manual_cal_get_macaddr_from_flash(ubyte* mac);
+    int urt_efuse_read_byte(ubyte addr, ubyte* value)
+    {
+        import core.volatile;
+        auto ctrl = cast(uint*)0x0080_0074;
+        if (addr < 20 || addr >= 30 || (volatileLoad(ctrl) & 1))
+            return -1;
+        volatileStore(ctrl, (cast(uint)addr << 8) | 1u);
+        foreach (i; 0 .. 1024)
+        {
+            if (volatileLoad(ctrl) & 1)
+                continue;
+            uint data = volatileLoad(ctrl + 1);
+            if (!(data & 0x100))
+                return -1;
+            *value = cast(ubyte)data;
+            return 0;
+        }
+        return -1;
+    }
+}
+else
+{
+    extern(C) int urt_efuse_read_byte(ubyte addr, ubyte* value);
+    extern(C) ubyte urt_efuse_uid_addr();
+    extern(C) ubyte urt_efuse_uid_len();
+    extern(C) ubyte urt_efuse_mac_addr();
+    extern(C) ubyte urt_efuse_mac_len();
+
+    // Returns zero on failure, per the vendor SDK's own callers.
+    extern(C) int manual_cal_get_macaddr_from_flash(ubyte* mac);
+}
 
 // An unprogrammed cell reads 0xFF, so all-ones is as blank as all-zeroes.
 bool blank(const(ubyte)[] bytes)

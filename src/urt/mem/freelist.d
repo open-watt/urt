@@ -1,6 +1,7 @@
 module urt.mem.freelist;
 
 import urt.atomic;
+import urt.attribute : irq_hot;
 import urt.driver.irq : irq_critical, irq_max;
 import urt.lifetime;
 import urt.mem;
@@ -15,7 +16,7 @@ struct FreeStack(bool atomic = false)
 {
 nothrow @nogc:
 
-    void push(void* block)
+    @irq_hot void push(void* block)
     {
         push_chain(block, block, 1);
     }

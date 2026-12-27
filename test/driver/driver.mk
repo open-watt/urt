@@ -8,7 +8,7 @@ ifneq ($(COMPILER),ldc)
 endif
 
 DRIVER_DIR := test/driver
-DRIVER_BACKENDS := stm32f4 stm32f7 stm32h7 rp2350 bl808_m0 bl808_d0 bl618 mt7621 bk7231 bk7258 bk7239n rtl8720
+DRIVER_BACKENDS := stm32f4 stm32f7 stm32h7 rp2040 rp2350 bl808_m0 bl808_d0 bl618 mt7621 bk7231 bk7258 bk7239n rtl8720
 
 DRIVER_COMMON := $(DRIVER_DIR)/contract.d $(DRIVER_DIR)/model/cpu.d $(DRIVER_DIR)/model/line.d \
     $(DRIVER_DIR)/model/volatile.d $(DRIVER_DIR)/model/alloc.d src/object.d src/core/atomic.d src/urt/package.d
@@ -19,7 +19,9 @@ driver_rtl8720 := $(VERSION_FLAG)AmebaD $(DRIVER_DIR)/ameba/irq.d $(DRIVER_DIR)/
 driver_stm32f4 := $(VERSION_FLAG)STM32 $(VERSION_FLAG)STM32F4 $(DRIVER_STM32)
 driver_stm32f7 := $(VERSION_FLAG)STM32 $(VERSION_FLAG)STM32F7 $(DRIVER_STM32)
 driver_stm32h7 := $(VERSION_FLAG)STM32 $(VERSION_FLAG)STM32H7 $(DRIVER_STM32)
-driver_rp2350 := $(VERSION_FLAG)RP2350 $(DRIVER_DIR)/rp2350/package.d $(DRIVER_DIR)/rp2350/irq.d $(DRIVER_DIR)/rp2350/fixture.d
+driver_rp2040 = $(VERSION_FLAG)RP2040 $(DRIVER_RP)
+driver_rp2350 = $(VERSION_FLAG)RP2350 $(DRIVER_RP)
+DRIVER_RP := $(VERSION_FLAG)RP2 $(DRIVER_DIR)/rp2/package.d $(DRIVER_DIR)/rp2/irq.d $(DRIVER_DIR)/rp2/fixture.d
 driver_bl808_m0 := $(VERSION_FLAG)Bouffalo $(VERSION_FLAG)BL808 $(VERSION_FLAG)BL808_M0 $(DRIVER_DIR)/bouffalo/mcu_irq.d $(DRIVER_DIR)/bouffalo/fixture.d
 driver_bl808_d0 := $(VERSION_FLAG)Bouffalo $(VERSION_FLAG)BL808 $(VERSION_FLAG)BL808_D0 $(DRIVER_DIR)/bouffalo/d0_irq.d $(DRIVER_DIR)/bouffalo/fixture.d
 driver_bl618 := $(VERSION_FLAG)Bouffalo $(VERSION_FLAG)BL618 $(DRIVER_DIR)/bouffalo/mcu_irq.d $(DRIVER_DIR)/bouffalo/fixture.d
@@ -37,6 +39,7 @@ driver-contract:
 	        stm32f4)  flags='$(driver_stm32f4)' ;; \
 	        stm32f7)  flags='$(driver_stm32f7)' ;; \
 	        stm32h7)  flags='$(driver_stm32h7)' ;; \
+	        rp2040)   flags='$(driver_rp2040)' ;; \
 	        rp2350)   flags='$(driver_rp2350)' ;; \
 	        rtl8720)  flags='$(driver_rtl8720)' ;; \
 	        bl808_m0) flags='$(driver_bl808_m0)' ;; \

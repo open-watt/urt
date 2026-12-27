@@ -44,8 +44,8 @@ version (Espressif)
     public import urt.driver.esp32.event;
 else version (MT7621)
     public import urt.driver.gpio_links;
-else version (RP2350)
-    public import urt.driver.rp2350.event;
+else version (RP2)
+    public import urt.driver.rp2.event;
 else version (STM32)
     public import urt.driver.stm32.event;
 else version (BL808_M0)

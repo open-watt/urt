@@ -18,7 +18,7 @@ def main():
         temp = Path(directory)
         start = temp / 'start.o'
         run('arm-none-eabi-gcc', '-mcpu=cortex-m33', '-mthumb', '-mfloat-abi=hard',
-            '-mfpu=fpv5-sp-d16', '-c', str(root / 'src/urt/driver/rp2350/start.S'), '-o', str(start))
+            '-mfpu=fpv5-sp-d16', '-c', str(root / 'src/urt/driver/rp2/start.S'), '-o', str(start))
         for initialized in (False, True):
             for alignment in (4, 16, 64):
                 names = ['zero_tls'] + (['initialized_tls'] if initialized else [])
@@ -45,7 +45,7 @@ int main() {{ zero_tls = padding; return zero_tls + tpoff_words[0] {'+ initializ
                 run(args.ldc, '-betterC', '-mtriple=thumbv8m.main-none-eabihf', '-mcpu=cortex-m33',
                     '-O2', '-c', str(source), f'-of={obj}')
                 run(args.ldc, '-mtriple=thumbv8m.main-none-eabihf', '-defaultlib=', '--link-internally',
-                    '-L-z', '-Lnorelro', f'-L-T{root / "platforms/rp2350/rp2350.ld"}',
+                    '-L-z', '-Lnorelro', f'-L-T{root / "platforms/rp2/rp2.ld"}',
                     f'-of={elf}', str(start), str(obj), str(probe_obj))
                 headers = run('arm-none-eabi-readelf', '-lW', str(elf))
                 tls = next(line.split() for line in headers.splitlines() if line.split()[:1] == ['TLS'])

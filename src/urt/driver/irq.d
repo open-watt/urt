@@ -4,6 +4,8 @@
 // handler table and dispatch. A backend's trap path calls irq_dispatch() with the line number.
 module urt.driver.irq;
 
+import urt.attribute : irq_hot;
+
 version (BL808_M0)
     public import urt.driver.bl618.irq;
 else version (BL808)
@@ -16,8 +18,8 @@ else version (AmebaD)
     public import urt.driver.ameba.irq;
 else version (BK7258)
     public import urt.driver.bk7258.irq;
-else version (RP2350)
-    public import urt.driver.rp2350.irq;
+else version (RP2)
+    public import urt.driver.rp2.irq;
 else version (CH32)
     public import urt.driver.ch32.irq;
 else version (MT7621)
@@ -173,7 +175,7 @@ IrqHandler irq_handler_set(uint irq, IrqHandler handler)
 }
 
 // Called by the backend's trap path, in interrupt context.
-void irq_dispatch(uint irq)
+@irq_hot void irq_dispatch(uint irq)
 {
     if (irq >= _handlers.length)
         return;

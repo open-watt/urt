@@ -107,6 +107,7 @@ jobs:
           - { name: bl808,    toolchain: riscv, args: PLATFORM=bl808 }
           - { name: bl808_d0, toolchain: riscv, args: PLATFORM=bl808_d0 }
           - { name: rtl8720,  toolchain: arm,   args: PLATFORM=rtl8720 }
+          - { name: rp2040,   toolchain: arm,   args: PLATFORM=rp2040 }
           - { name: rp2350,   toolchain: arm,   args: PLATFORM=rp2350 }
           - { name: bk7231n,  toolchain: arm,   args: PLATFORM=bk7231n }
           - { name: bk7231t,  toolchain: arm,   args: PLATFORM=bk7231t }
@@ -152,6 +153,21 @@ jobs:
       - name: Check Beken flash encoding
         if: contains(fromJSON('["bk7239n", "bk7258"]'), matrix.target.name)
         run: python3 tools/tests/bk7258_image.py ${{ matrix.target.name }} bin/${{ matrix.target.name }}_unittest/urt_test.bin
+
+      - name: Verify Cortex-M0+ ABI, RP2040 boot2 and vectors
+        if: matrix.target.name == 'rp2040'
+        run: |
+          make -s -f platforms.mk -f - PLATFORM=cortex-m0plus URT_NOBUILD_GOALS=flags flags <<'EOF' > raw.flags
+          flags: ; @echo "$(DFLAGS)"
+          EOF
+          for flags in raw.flags obj/rp2040_unittest/build.flags; do
+            grep -q -- '-mtriple=thumbv6m-none-eabi ' "$flags"
+            grep -q -- '-float-abi=soft ' "$flags"
+            grep -q -- '-mattr=+strict-align ' "$flags"
+          done
+          grep -q 'thumb/v6-m/nofp/libgcc.a' obj/rp2040_unittest/build.flags
+          arm-none-eabi-readelf -A bin/rp2040_unittest/urt_test
+          python3 platforms/rp2/boot2_crc.py --check bin/rp2040_unittest/urt_test.bin
 
       - name: Check RP2350 TLS layout
         if: matrix.target.name == 'rp2350'

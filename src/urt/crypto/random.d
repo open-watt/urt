@@ -52,7 +52,7 @@ Result crypto_random_bytes(ubyte[] dst)
     }
     else version (RP2350)
     {
-        import urt.driver.rp2350.trng : trng_read;
+        import urt.driver.rp2.trng : trng_read;
         return trng_read(dst) ? Result.success : InternalResult.failed;
     }
     else version (STM32)

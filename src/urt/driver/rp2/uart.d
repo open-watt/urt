@@ -1,9 +1,10 @@
-module urt.driver.rp2350.uart;
+module urt.driver.rp2.uart;
 
+import urt.attribute : irq_hot;
 import urt.driver.irq : irq_critical, irq_handler_set, irq_line_disable, irq_line_enable;
 import urt.driver.gpio : Pull;
-import urt.driver.rp2350 : clk_peri_hz, gpio_route, out_of_reset, reset_io_bank0, reset_pads_bank0, reset_pulse, reset_uart0, reset_uart1, unreset_wait;
-import urt.driver.rp2350.gpio : gpio_set_pull;
+import urt.driver.rp2 : clk_peri_hz, gpio_route, out_of_reset, reset_io_bank0, reset_pads_bank0, reset_pulse, reset_uart0, reset_uart1, unreset_wait;
+import urt.driver.rp2.gpio : gpio_set_pull;
 import urt.driver.uart : DriveMode, FlowControl, Parity, StopBits, UartConfig, UartCounters, UartError, UartRxCallback,
     UartRxTiming, UartTxCallback, uart_chars_us, uart_gap_tenths, uart_rate_close, uart_rx_chars;
 import urt.driver.uart_core : UartPorts, puts_stall_spins;
@@ -14,7 +15,8 @@ import core.volatile;
 nothrow @nogc:
 
 enum num_uarts = 2;
-enum uint console_uart = 1;
+version (RP2040) enum uint console_uart = 0;
+else enum uint console_uart = 1;
 enum uint uart_clock_hz = clk_peri_hz;
 enum uint uart_drive_modes = 1 << DriveMode.interrupt;
 enum uint uart_data_bits = 0xF << 5;
@@ -186,7 +188,6 @@ enum
     im_tx     = 1 << 5,
     im_rt     = 1 << 6,
     im_errors = 0xF << 7,
-    ifls_tx_eighth = 0 << 0,
     dr_errors = 0xF << 8,
 }
 
@@ -207,7 +208,8 @@ enum
 
 ulong uart_base(uint id)
 {
-    return (id == 0) ? 0x40070000 : 0x40078000;
+    version (RP2040) return id ? 0x40038000 : 0x40034000;
+    else return (id == 0) ? 0x40070000 : 0x40078000;
 }
 
 void uart_write_reg(ulong base, uint offset, uint val)
@@ -221,8 +223,16 @@ uint uart_read_reg(ulong base, uint offset)
 }
 
 static immutable ubyte[num_uarts] default_tx_gpio = [0, 8];
-static immutable ubyte[num_uarts] default_rx_gpio = [1, 21];
-static immutable ubyte[num_uarts] uart_irq = [33, 34];
+version (RP2040)
+{
+    static immutable ubyte[num_uarts] default_rx_gpio = [1, 9];
+    static immutable ubyte[num_uarts] uart_irq = [20, 21];
+}
+else
+{
+    static immutable ubyte[num_uarts] default_rx_gpio = [1, 21];
+    static immutable ubyte[num_uarts] uart_irq = [33, 34];
+}
 
 enum uint rx_timeout_bits = 32;
 
@@ -241,12 +251,19 @@ UartRxTiming set_rx_level(uint id, ref const UartConfig cfg)
 {
     immutable uint level = rx_level(uart_rx_chars(cfg));
     _rx_take[id] = cast(ubyte)(rx_level_chars[level] - 1);
-    uart_write_reg(uart_base(id), uartifls, level << 3 | ifls_tx_eighth);
+    uart_write_reg(uart_base(id), uartifls, level << 3 | tx_level);
     return UartRxTiming(uart_chars_us(cfg, rx_level_chars[level]), uart_gap_tenths(cfg, rx_timeout_bits));
 }
 
+// Keep 24 free RX slots and 16 queued TX bytes for interrupt latency on RP2040.
+version (RP2040) enum uint tx_level = 2;
+else             enum uint tx_level = 0;
+
 uint rx_level(uint chars) pure
 {
+    version (RP2040)
+        if (chars >= 8)
+            return 1;
     uint level = 0;
     while (level + 1 < rx_level_chars.length && rx_level_chars[level + 1] <= chars)
         ++level;
@@ -258,7 +275,7 @@ __gshared ubyte[num_uarts] _rx_take;
 
 // Caller holds interrupts off, or runs in the ISR. The PL011 raises TX only on the FIFO falling to its level, so
 // the FIFO is filled here directly and TX is armed only while the ring still holds more.
-void tx_fill(uint id)
+@irq_hot void tx_fill(uint id)
 {
     immutable base = uart_base(id);
     while (!(uart_read_reg(base, uartfr) & fr_txff))
@@ -279,17 +296,22 @@ void tx_fill(uint id)
 bool tx_idle(uint id)
     => !(uart_read_reg(uart_base(id), uartfr) & fr_busy);
 
-void uart_isr(uint irq)
+@irq_hot void uart_isr(uint irq)
 {
     immutable uint id = irq == uart_irq[0] ? 0 : 1;
     immutable base = uart_base(id);
 
     immutable uint status = uart_read_reg(base, uartmis);
-    uart_write_reg(base, uarticr, status);
+    // FIFO service clears RX and TX. Acknowledging RX while still above
+    // its threshold can suppress further interrupts until the next gap.
+    uart_write_reg(base, uarticr, status & (im_rt | im_errors));
     if (status & im_errors)
         _ports.error(id, pl011_errors[(status & im_errors) >> 7]);
-    // the receive timeout runs only while the FIFO holds a byte, so the level interrupt leaves one for it
-    uint budget = status & (im_rt | im_errors) ? uint.max : _rx_take[id];
+    // Only a nonempty FIFO times out. Leave one byte at the RX threshold
+    // and leave the FIFO alone on a TX-only interrupt.
+    uint budget = status & im_rx ? _rx_take[id] : 0;
+    if (status & (im_rt | im_errors))
+        budget = uint.max;
     bool read;
     while (budget-- && !(uart_read_reg(base, uartfr) & fr_rxfe))
     {
@@ -312,9 +334,17 @@ void uart_isr(uint irq)
 unittest
 {
     assert(rx_level(4) == 0, "4 characters, 347 us at 115200, take the first level");
-    assert(rx_level(16) == 2, "16 characters, 347 us at 460800");
-    assert(rx_level(35) == 4, "28 of the 35 characters of 350 us at 1 Mbaud");
+    version (RP2040)
+        assert(rx_level(16) == 1 && rx_level(35) == 1, "leave room for 24 more bytes");
+    else
+    {
+        assert(rx_level(16) == 2, "16 characters, 347 us at 460800");
+        assert(rx_level(35) == 4, "28 of the 35 characters of 350 us at 1 Mbaud");
+    }
     assert(rx_level(0) == 0, "a slow line still takes the first level");
-    assert(divider_x64(115_200) == 5208, "115200 from 150 MHz is 81 + 24/64");
+    version (RP2040)
+        assert(divider_x64(115_200) == 4340);
+    else
+        assert(divider_x64(115_200) == 5208, "115200 from 150 MHz is 81 + 24/64");
     assert(!divider_x64(100) && !divider_x64(10_000_000), "past the divisor's range either way");
 }

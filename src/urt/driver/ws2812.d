@@ -13,8 +13,8 @@ import urt.driver.gpio : GpioLine;
 import urt.result : InternalResult, Result;
 import urt.time;
 
-version (RP2350)
-    public import urt.driver.rp2350.ws2812;
+version (RP2)
+    public import urt.driver.rp2.ws2812;
 else version (BL808)
     public import urt.driver.bl808.ws2812;
 else

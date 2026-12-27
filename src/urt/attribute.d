@@ -69,16 +69,21 @@ else version (Bouffalo) alias critical = Attrs!(section(".ramfunc"), no_tables);
 else version (STM32)    alias critical = Attrs!(section(".ramfunc"), no_tables);
 else version (BK7231)   alias critical = Attrs!(section(".ramfunc"), no_tables);
 else version (BK7258)   alias critical = Attrs!(section(".ramfunc"), no_tables);
-else version (RP2350)   alias critical = Attrs!(section(".ramfunc"), no_tables);
+else version (RP2)      alias critical = Attrs!(section(".ramfunc"), no_tables);
 else version (CH32)     alias critical = Attrs!(section(".ramfunc"), no_tables);
 else                    enum critical;
+
+// RP2040 boots in serial flash mode. A cold cache miss in the UART interrupt
+// or its page allocator can cost more than the FIFO's remaining receive time.
+version (RP2040) alias irq_hot = critical;
+else             enum irq_hot;
 
 // @persist - data that survives a reset (and deep sleep / hibernate where the part has
 // retained memory). Not initialized at startup - the whole point is retaining prior values.
 version (ESP32_C2)      enum persist = section(".noinit");      // no RTC memory: survives a reset, not deep sleep
 else version (Espressif) enum persist = section(".rtc_noinit");
 else version (Bouffalo) enum persist = section(".hbn_ram");
-else version (RP2350)   enum persist = section(".persist");
+else version (RP2)      enum persist = section(".persist");
 else version (CH32)     enum persist = section(".persist");
 else version (STM32)    enum persist = section(".persist");
 else version (Beken)    enum persist = section(".persist");
@@ -90,7 +95,7 @@ else                    enum persist;
 
 version (Espressif)     enum bool has_persist = true;
 else version (Bouffalo) enum bool has_persist = true;
-else version (RP2350)   enum bool has_persist = true;
+else version (RP2)      enum bool has_persist = true;
 else version (CH32)     enum bool has_persist = true;
 else version (STM32)    enum bool has_persist = true;
 else version (Beken)    enum bool has_persist = true;

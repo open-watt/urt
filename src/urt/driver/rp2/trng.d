@@ -1,6 +1,6 @@
-module urt.driver.rp2350.trng;
+module urt.driver.rp2.trng;
 
-import urt.driver.rp2350 : reset_trng, unreset_wait;
+import urt.driver.rp2 : reset_trng, unreset_wait;
 
 import core.volatile;
 

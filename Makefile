@@ -37,8 +37,8 @@ ifeq ($(CONFIG),unittest)
   else ifneq ($(filter bk7239n bk7258,$(PLATFORM)),)
     BAREMETAL_LD := platforms/$(PLATFORM)/$(PLATFORM).ld
     BAREMETAL_LD_DEPS := tools/pack_bk7258.py
-  else ifeq ($(PLATFORM),rp2350)
-    BAREMETAL_LD := platforms/rp2350/rp2350.ld
+  else ifneq ($(filter rp2040 rp2350,$(PLATFORM)),)
+    BAREMETAL_LD := platforms/rp2/rp2.ld
   else ifeq ($(PLATFORM),ch32v307)
     BAREMETAL_LD := $(CH32_LD)
   else ifdef STM32_VARIANT
@@ -209,4 +209,8 @@ ifneq ($(FLAGS_CHANGED),)
 .PHONY: flags_changed
 flags_changed:
 $(TARGET): flags_changed
+endif
+
+ifeq ($(PLATFORM),rp2040)
+include platforms/rp2/boot2.mk
 endif

@@ -172,24 +172,6 @@ version (BekenNative)
         listen_line(pins[port], listen);
     }
 
-    private void listen_line(uint pin, bool listen)
-    {
-        immutable bit = 1u << pin;
-        delivering &= ~bit;
-        reg_write(int_enable, reg_read(int_enable) & ~bit);
-        if (listen)
-            set_trigger(pin, triggers[pin]);
-        reg_write(int_status, bit);
-        if (listen)
-        {
-            // A high pad latches a rising edge as the synchronizer starts.
-            // A rise while this first sample is pending coalesces with the latch.
-            priming[pin] = triggers[pin] == GpioInterruptTrigger.rising && gpio_pad_level(pin);
-            reg_write(int_enable, reg_read(int_enable) | bit);
-            irq_line_enable(gpio_irq);
-        }
-    }
-
     void gpio_interrupt_hw_close(uint port, uint line)
     {
         line_irq_close(line);
@@ -220,6 +202,24 @@ private:
     __gshared ubyte[num_gpio_interrupts] pins;
     __gshared ubyte[num_gpio] owners, saved;
     __gshared GpioInterruptTrigger[num_gpio] triggers;
+
+    void listen_line(uint pin, bool listen)
+    {
+        immutable bit = 1u << pin;
+        delivering &= ~bit;
+        reg_write(int_enable, reg_read(int_enable) & ~bit);
+        if (listen)
+            set_trigger(pin, triggers[pin]);
+        reg_write(int_status, bit);
+        if (listen)
+        {
+            // A high pad latches a rising edge as the synchronizer starts.
+            // A rise while this first sample is pending coalesces with the latch.
+            priming[pin] = triggers[pin] == GpioInterruptTrigger.rising && gpio_pad_level(pin);
+            reg_write(int_enable, reg_read(int_enable) | bit);
+            irq_line_enable(gpio_irq);
+        }
+    }
 
     void set_trigger(uint pin, GpioInterruptTrigger trigger)
     {

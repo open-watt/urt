@@ -55,6 +55,14 @@ void gpio_set_pull(uint pin, Pull pull)
     write(addr, (read(addr) & ~pull_mask) | (uint(pull) << 8));
 }
 
+// A shut-down pad has its input and output buffers off.
+void gpio_pad_shutdown(uint pin, bool off)
+{
+    auto guard = irq_critical();
+    immutable addr = pad(pin);
+    write(addr, (read(addr) & ~shutdown) | (off ? shutdown : 0));
+}
+
 void gpio_release(uint pin)
 {
     gpio_input_init(pin);

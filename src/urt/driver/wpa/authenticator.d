@@ -61,10 +61,18 @@ nothrow @nogc:
         import urt.crypto.pbkdf2 : wpa2_psk_to_pmk;
 
         have_pmk = false;
-        auto r = wpa2_psk_to_pmk(passphrase, ssid, pmk);
+        ubyte[wpa_pmk_len] derived;
+        auto r = wpa2_psk_to_pmk(passphrase, ssid, derived);
         if (!r)
             return r;
+        return configure_pmk(derived, ap_mac_, ap_rsn_ie_);
+    }
 
+    // As configure(), for drivers that derive the PMK in slices to avoid a stall.
+    Result configure_pmk(ref const ubyte[wpa_pmk_len] pmk_, const(ubyte)[6] ap_mac_, const(ubyte)[] ap_rsn_ie_)
+    {
+        have_pmk = false;
+        pmk = pmk_;
         ap_mac = ap_mac_;
         ap_rsn_ie = ap_rsn_ie_;
         gtk_key_id = 1;
@@ -99,14 +107,17 @@ nothrow @nogc:
         return c.begin();
     }
 
-    void station_leave(const(ubyte)[6] sta_mac)
+    // Forgets a station. True if it had completed its handshake.
+    bool station_leave(const(ubyte)[6] sta_mac)
     {
+        import urt.driver.wpa.fourway : FourwayAuthState;
         size_t idx = find(sta_mac);
-        if (idx != max_stations)
-        {
-            _active[idx] = false;
-            _sta[idx] = FourwayAuthContext.init;
-        }
+        if (idx == max_stations)
+            return false;
+        const completed = _sta[idx].state == FourwayAuthState.completed;
+        _active[idx] = false;
+        _sta[idx] = FourwayAuthContext.init;
+        return completed;
     }
 
     bool handle_eapol(const(ubyte)[6] sta_mac, const(ubyte)[] frame)
@@ -171,4 +182,23 @@ private:
                 return i;
         return max_stations;
     }
+}
+
+unittest
+{
+    import urt.driver.wpa.fourway : FourwayAuthState;
+
+    WpaApAuthenticator a;
+    a.hooks.send_eapol = (const(ubyte)[6] sta, const(ubyte)[] eapol) => true;
+    static immutable ubyte[6] ap = [2, 0, 0, 0, 0, 1], sta = [2, 0, 0, 0, 0, 2];
+    static immutable ubyte[22] rsn = [0x30, 20, 1, 0, 0, 0x0f, 0xac, 4, 1, 0, 0, 0x0f, 0xac, 4, 1, 0, 0, 0x0f, 0xac, 2, 0, 0];
+    ubyte[32] pmk = 7;
+    assert(a.configure_pmk(pmk, ap, rsn).succeeded);
+
+    // Only a station that finished its handshake counts as having been here.
+    assert(!a.station_leave(sta));
+    assert(a.station_join(sta) && a.needs_tick && !a.station_leave(sta) && !a.needs_tick);
+    a.station_join(sta);
+    a._sta[0].state = FourwayAuthState.completed;
+    assert(a.station_leave(sta) && !a.station_leave(sta));
 }

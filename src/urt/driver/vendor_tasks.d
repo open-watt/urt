@@ -1,0 +1,590 @@
+/// Runs a vendor driver's RTOS tasks as cooperative fibres.
+///
+/// Vendor radio stacks are written for a preemptive RTOS. Each of their tasks
+/// becomes a fibre, and each blocking primitive yields with an event that says
+/// when the wait can finish. `service_tasks` resumes ready tasks in priority
+/// order from the main loop, so vendor code never runs concurrently with uRT.
+module urt.driver.vendor_tasks;
+
+import urt.driver.irq : irq_critical;
+import urt.fibre : AwakenEvent, Fibre, ResumeHandler, yield;
+import urt.mem : strcmp;
+import urt.mem.alloc : alloc, free;
+import urt.mem.ring : RingBuffer;
+import urt.time : get_time, msecs;
+import urt.util : InPlace;
+
+nothrow @nogc:
+
+alias TaskEntry = extern(C) void function(void*) nothrow @nogc;
+
+struct Task
+{
+    Fibre* fibre;
+    TaskEntry entry;
+    void* context;
+    Task* next;
+    size_t token;
+    void* wait_target;
+    uint priority;
+    uint notifications;
+    bool stopped;
+    ubyte id;
+    AwakenEvent waiting;
+    ulong deadline = ulong.max;
+    Queue* read_queue;
+    char[16] name = 0;
+}
+
+struct Queue
+{
+    RingBuffer!() ring;
+    uint width;
+}
+
+struct Semaphore
+{
+    int maximum;
+    int count;
+}
+
+struct Mutex
+{
+    Task* owner;
+}
+
+/// Brackets each resume for tracing. The value `trace_enter` returns is passed back to `trace_exit`.
+__gshared uint function(ubyte id) nothrow @nogc trace_enter;
+__gshared void function(uint previous) nothrow @nogc trace_exit;
+
+/// Monotonic ticks until which the caller may idle if no driver wakes it.
+/// Zero requests another pass. An infinite wait needs an external wake.
+/// Polling ready() here would consume a queued message before resume.
+ulong next_task_deadline()
+{
+    ulong earliest = ulong.max;
+    for (auto task = tasks; task; task = task.next)
+    {
+        if (task.stopped || task.fibre.is_finished)
+            continue;
+        if (!task.waiting)
+            return 0;
+        if (task.deadline < earliest)
+            earliest = task.deadline;
+    }
+    return earliest;
+}
+
+void service_tasks()
+{
+    for (auto task = tasks; task; )
+    {
+        auto next = task.next;
+        if (!task.stopped && !task.fibre.is_finished &&
+            (!task.waiting || task.waiting.ready()))
+        {
+            const previous = trace_enter ? trace_enter(task.id) : 0;
+            running = task;
+            task.fibre.resume();
+            running = null;
+            if (trace_exit)
+                trace_exit(previous);
+        }
+        task = next;
+    }
+
+    for (auto link = &tasks; *link; )
+    {
+        auto task = *link;
+        if (task.stopped || task.fibre.is_finished)
+        {
+            *link = task.next;
+            task.fibre.abandon();
+            free(task.fibre);
+            free(task);
+        }
+        else
+            link = &task.next;
+    }
+}
+
+/// Higher priorities run first within a service pass. Returns null when out of memory.
+Task* task_create(TaskEntry entry, const(char)* name, size_t stack_bytes, void* context, uint priority, ubyte id = 0)
+{
+    if (last_token == size_t.max)
+        return null;
+    auto task = alloc!Task();
+    if (!task)
+        return null;
+
+    task.fibre = alloc!Fibre(&run_task, &task_yielded, task, stack_bytes);
+    if (!task.fibre || !task.fibre.valid())
+    {
+        if (task.fibre)
+            free(task.fibre);
+        free(task);
+        return null;
+    }
+
+    task.token = ++last_token;
+    task.entry = entry;
+    task.context = context;
+    task.priority = priority;
+    task.id = id;
+    if (name)
+        foreach (i, ref c; task.name[0 .. $ - 1])
+        {
+            c = name[i];
+            if (!c)
+                break;
+        }
+
+    auto link = &tasks;
+    while (*link && (*link).priority >= priority)
+        link = &(*link).next;
+    task.next = *link;
+    *link = task;
+    return task;
+}
+
+/// Stops `task`, or the running task when null. A task stopping itself is not resumed.
+void task_stop(Task* task)
+{
+    if (!task)
+        task = running;
+    assert(task);
+    task.stopped = true;
+    if (task is running)
+        yield();
+}
+
+// SDK task handles can outlive the fibre. Never reuse a retired token.
+size_t task_token(Task* task) => task ? task.token : 0;
+
+Task* task_by_token(size_t token)
+{
+    for (auto task = tasks; task; task = task.next)
+        if (task.token == token && !task.stopped && !task.fibre.is_finished)
+            return task;
+    return null;
+}
+
+/// The running vendor task, or a stand-in for the main loop.
+Task* current_task() => running ? running : &main_task;
+
+bool in_task() => running !is null;
+
+Task* find_task(const(char)* name)
+{
+    for (auto task = tasks; task; task = task.next)
+        if (!task.stopped && strcmp(task.name.ptr, name) == 0)
+            return task;
+    return null;
+}
+
+void task_notify(Task* task)
+{
+    auto guard = irq_critical();
+    if (task.notifications < int.max)
+        ++task.notifications;
+}
+
+uint task_take_notifications(int milliseconds)
+{
+    auto task = current_task();
+    uint count;
+    wait_for(milliseconds, () {
+        auto guard = irq_critical();
+        count = task.notifications;
+        task.notifications = 0;
+        return count != 0;
+    });
+    return count;
+}
+
+void task_sleep(int milliseconds)
+{
+    if (milliseconds > 0)
+        wait_for(milliseconds, () => false);
+    else if (running)
+        yield();
+}
+
+/// Retries `try_operation` until it succeeds or `milliseconds` pass; negative waits forever and zero tries once.
+bool wait_for(int milliseconds, scope bool delegate() nothrow @nogc try_operation, void* target = null)
+{
+    if (try_operation())
+        return true;
+    if (!milliseconds)
+        return false;
+
+    assert(running, "A blocking vendor call must run in a vendor task");
+    auto event = InPlace!TaskWait(milliseconds, try_operation);
+    running.deadline = event.deadline;
+    running.wait_target = target;
+    yield(event);
+    running.wait_target = null;
+    running.deadline = ulong.max;
+    running.waiting = null;
+    return event.succeeded;
+}
+
+Queue* queue_create(uint width, uint capacity)
+{
+    if (!width || !capacity || capacity > (size_t.max - 1) / width)
+        return null;
+    auto queue = alloc!Queue();
+    if (!queue)
+        return null;
+    queue.ring.buffer = alloc(size_t(capacity) * width + 1);
+    if (!queue.ring.buffer.length)
+    {
+        free(queue);
+        return null;
+    }
+    queue.width = width;
+    return queue;
+}
+
+void queue_delete(Queue* queue)
+{
+    cancel_waiters(queue);
+    free(queue.ring.buffer);
+    free(queue);
+}
+
+bool queue_is_empty(Queue* queue)
+{
+    auto guard = irq_critical();
+    return queue.ring.empty();
+}
+
+uint queue_pending(Queue* queue)
+{
+    auto guard = irq_critical();
+    return cast(uint)(queue.ring.pending() / queue.width);
+}
+
+bool queue_write(Queue* queue, const(void)* message, int milliseconds, bool isr, bool front = false)
+{
+    const written = wait_for(isr ? 0 : milliseconds, () {
+        auto guard = irq_critical();
+        if (front)
+            return queue.ring.try_prepend(message[0 .. queue.width]);
+        return queue.ring.write(message[0 .. queue.width]) == queue.width;
+    }, queue);
+    if (written && !isr && running)
+    {
+        // Vendor task code can use the state set by a higher-priority
+        // receiver as soon as the send returns.
+        for (auto task = tasks; task && task.priority > running.priority; task = task.next)
+        {
+            if (!task.stopped && task.waiting && task.read_queue is queue)
+            {
+                yield();
+                break;
+            }
+        }
+    }
+    return written;
+}
+
+bool queue_read(Queue* queue, void* message, int milliseconds, bool isr)
+{
+    auto reader = !isr ? running : null;
+    if (reader)
+        reader.read_queue = queue;
+    const read = wait_for(isr ? 0 : milliseconds, () {
+        auto guard = irq_critical();
+        if (queue.ring.pending() < queue.width)
+            return false;
+        return queue.ring.read(message[0 .. queue.width]) == queue.width;
+    }, queue);
+    if (reader)
+        reader.read_queue = null;
+    return read;
+}
+
+void semaphore_delete(Semaphore* sem)
+{
+    cancel_waiters(sem);
+    free(sem);
+}
+
+bool semaphore_signal(Semaphore* sem)
+{
+    auto guard = irq_critical();
+    if (sem.count == sem.maximum)
+        return false;
+    ++sem.count;
+    return true;
+}
+
+bool semaphore_wait(Semaphore* sem, int milliseconds)
+{
+    return wait_for(milliseconds, () {
+        auto guard = irq_critical();
+        if (!sem.count)
+            return false;
+        --sem.count;
+        return true;
+    }, sem);
+}
+
+void mutex_delete(Mutex* mutex)
+{
+    cancel_waiters(mutex);
+    free(mutex);
+}
+
+bool mutex_lock(Mutex* mutex, int milliseconds = -1)
+{
+    auto owner = current_task();
+    return wait_for(milliseconds, () {
+        if (mutex.owner)
+            return false;
+        mutex.owner = owner;
+        return true;
+    }, mutex);
+}
+
+void mutex_unlock(Mutex* mutex)
+{
+    assert(mutex.owner is current_task());
+    mutex.owner = null;
+}
+
+private:
+
+// The adapter removes the interrupt-visible handle first. Resume cancelled
+// waits as failures without polling a delegate that captured freed storage.
+void cancel_waiters(void* target)
+{
+    for (auto task = tasks; task; task = task.next)
+        if (task.wait_target is target)
+        {
+            task.wait_target = null;
+            task.read_queue = null;
+            task.waiting = null;
+        }
+}
+
+__gshared size_t last_token;
+__gshared Task main_task;
+__gshared Task* tasks;
+__gshared Task* running;
+
+void run_task(void* context)
+{
+    auto task = cast(Task*)context;
+    task.entry(task.context);
+}
+
+ResumeHandler task_yielded(ref Fibre fibre, AwakenEvent event)
+{
+    running.waiting = event;
+    return null;
+}
+
+ulong now() => get_time().ticks;
+
+extern(C++) final class TaskWait : AwakenEvent
+{
+    extern(D) nothrow @nogc:
+
+    this(int milliseconds, scope bool delegate() nothrow @nogc operation) @trusted
+    {
+        deadline = milliseconds < 0 ? ulong.max : now() + msecs(milliseconds).ticks;
+        this.operation = operation;
+    }
+
+    override bool ready()
+    {
+        succeeded = operation();
+        return succeeded || now() >= deadline;
+    }
+
+    ~this() {}
+
+    ulong deadline;
+    bool delegate() nothrow @nogc operation;
+    bool succeeded;
+}
+
+unittest
+{
+    __gshared Semaphore sem = Semaphore(1, 0);
+    __gshared char[8] log = 0;
+    __gshared uint logged;
+    __gshared bool timed_out;
+
+    static void record(char c) nothrow @nogc
+    {
+        log[logged++] = c;
+    }
+
+    extern(C) static void waiter(void*) nothrow @nogc
+    {
+        record('w');
+        semaphore_wait(&sem, -1);
+        record('W');
+        timed_out = !semaphore_wait(&sem, 1);
+        task_stop(null);
+        record('x');
+    }
+
+    extern(C) static void signaller(void*) nothrow @nogc
+    {
+        record('s');
+        semaphore_signal(&sem);
+        task_sleep(0);
+        record('S');
+    }
+
+    // Radio tasks can outlive their tests. Only run the tasks under test here.
+    auto saved = tasks;
+    tasks = null;
+    scope (exit) tasks = saved;
+
+    assert(task_create(&signaller, "low", 16 * 1024, null, 1));
+    assert(task_create(&waiter, "high", 16 * 1024, null, 2));
+    assert(find_task("high") && !find_task("none"));
+
+    assert(next_task_deadline() == 0);
+    service_tasks();
+    assert(log[0 .. logged] == "ws");
+    assert(next_task_deadline() == 0);
+    service_tasks();
+    assert(log[0 .. logged] == "wsWS");
+    assert(next_task_deadline() != ulong.max);
+
+    for (uint i = 0; tasks && i < 100_000; ++i)
+        service_tasks();
+    assert(!tasks && timed_out);
+    assert(next_task_deadline() == ulong.max);
+    assert(log[0 .. logged] == "wsWS");
+}
+
+unittest
+{
+    __gshared uint received;
+    extern(C) static void reader(void* arg) nothrow @nogc
+    {
+        auto queue = cast(Queue*)arg;
+        assert(queue_read(queue, &received, 10_000, false));
+        queue_read(queue, &received, -1, false);
+    }
+
+    // Radio tasks can outlive their tests. Only run the tasks under test here.
+    auto saved = tasks;
+    tasks = null;
+    scope (exit) tasks = saved;
+
+    auto queue = queue_create(uint.sizeof, 1);
+    assert(queue);
+    scope (exit) queue_delete(queue);
+    version (Windows) {}
+    else version (FreeRTOS) {}
+    else
+    {
+        // co_create rejects a stack too small for the saved registers.
+        assert(task_create(&reader, "short", 16, queue, 1) is null);
+        assert(find_task("short") is null && next_task_deadline() == ulong.max);
+    }
+    auto task = task_create(&reader, "reader", 4096, queue, 1);
+    assert(task);
+    service_tasks();
+    immutable deadline = next_task_deadline();
+    assert(deadline > now() && deadline < ulong.max);
+    uint word = 23;
+    assert(queue_write(queue, &word, 0, true));
+    assert(next_task_deadline() == deadline && queue_pending(queue) == 1);
+    service_tasks();
+    assert(received == word && queue_is_empty(queue));
+    assert(next_task_deadline() == ulong.max);
+    task_stop(task);
+    service_tasks();
+    task = task_create(&reader, "cancel", 4096, queue, 1);
+    assert(task && next_task_deadline() == 0);
+    task_stop(task);
+    assert(next_task_deadline() == ulong.max);
+    service_tasks();
+}
+
+unittest
+{
+    auto queue = queue_create(uint.sizeof, 2);
+    assert(queue);
+    scope (exit) queue_delete(queue);
+    uint a = 0x11223344, b = 0x55667788, got;
+    foreach (i; 0 .. 9)
+    {
+        assert(queue_write(queue, &a, 0, false));
+        assert(queue_write(queue, &b, 0, true, true));
+        assert(!queue_write(queue, &a, 0, true, true));
+        assert(queue_read(queue, &got, 0, false) && got == b);
+        assert(queue_read(queue, &got, 0, false) && got == a);
+        assert(queue_is_empty(queue));
+    }
+}
+
+unittest
+{
+    __gshared Queue* empty, full;
+    __gshared Semaphore* gate;
+    __gshared Mutex* lock;
+    __gshared uint cancelled;
+
+    extern(C) static void waiter(void* arg) nothrow @nogc
+    {
+        uint word;
+        switch (cast(size_t)arg)
+        {
+            case 0: assert(!queue_read(empty, &word, -1, false)); break;
+            case 1: assert(!queue_write(full, &word, 5000, false)); break;
+            case 2: assert(!semaphore_wait(gate, -1)); break;
+            case 3: assert(!mutex_lock(lock)); break;
+            default: assert(false);
+        }
+        ++cancelled;
+    }
+
+    auto saved = tasks;
+    tasks = null;
+    scope (exit) tasks = saved;
+    empty = queue_create(uint.sizeof, 1);
+    full = queue_create(uint.sizeof, 1);
+    gate = alloc!Semaphore();
+    lock = alloc!Mutex();
+    assert(empty && full && gate && lock);
+    gate.maximum = 1;
+    uint word;
+    assert(queue_write(full, &word, 0, true) && mutex_lock(lock));
+    size_t[4] tokens;
+    foreach (i, ref token; tokens)
+    {
+        auto t = task_create(&waiter, "blocked", 4096, cast(void*)i, 1);
+        token = task_token(t);
+        assert(token && task_by_token(token) is t);
+    }
+    service_tasks();
+    assert(!cancelled);
+    assert(queue_write(empty, &word, 0, true) && semaphore_signal(gate));
+    mutex_unlock(lock);
+    queue_delete(empty);
+    queue_delete(full);
+    semaphore_delete(gate);
+    mutex_delete(lock);
+    assert(next_task_deadline() == 0);
+    service_tasks();
+    assert(cancelled == 4 && !tasks);
+    auto replacement = task_create(&waiter, "replacement", 4096, null, 1);
+    assert(replacement);
+    foreach (token; tokens)
+        assert(!task_by_token(token));
+    immutable token = task_token(replacement);
+    task_stop(replacement);
+    assert(!task_by_token(token));
+    service_tasks();
+    assert(!tasks && !task_by_token(token));
+}

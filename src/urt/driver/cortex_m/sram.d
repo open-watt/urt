@@ -17,4 +17,4 @@ static immutable HeapRegion[1] heap_regions = [
 
 static immutable ubyte[8] pool_by_flags = [0, 0, 0, 0, 0, 0, 0, 0];
 
-private extern(C) extern immutable(ubyte) __heap_start, __heap_end;
+private extern(C) extern __gshared immutable(ubyte) __heap_start, __heap_end;

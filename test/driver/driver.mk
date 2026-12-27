@@ -8,12 +8,13 @@ ifneq ($(COMPILER),ldc)
 endif
 
 DRIVER_DIR := test/driver
-DRIVER_BACKENDS := stm32f4 stm32f7 stm32h7 rp2350 bl808_m0 bl808_d0 bl618 mt7621 bk7231
+DRIVER_BACKENDS := stm32f4 stm32f7 stm32h7 rp2350 bl808_m0 bl808_d0 bl618 mt7621 bk7231 rtl8720
 
 DRIVER_COMMON := $(DRIVER_DIR)/contract.d $(DRIVER_DIR)/model/cpu.d $(DRIVER_DIR)/model/line.d \
     $(DRIVER_DIR)/model/volatile.d $(DRIVER_DIR)/model/alloc.d src/object.d src/core/atomic.d src/urt/package.d
 
 DRIVER_STM32 := $(DRIVER_DIR)/stm32/package.d $(DRIVER_DIR)/stm32/irq.d $(DRIVER_DIR)/stm32/fixture.d
+driver_rtl8720 := $(VERSION_FLAG)AmebaD $(DRIVER_DIR)/ameba/irq.d $(DRIVER_DIR)/ameba/fixture.d
 
 driver_stm32f4 := $(VERSION_FLAG)STM32 $(VERSION_FLAG)STM32F4 $(DRIVER_STM32)
 driver_stm32f7 := $(VERSION_FLAG)STM32 $(VERSION_FLAG)STM32F7 $(DRIVER_STM32)
@@ -35,6 +36,7 @@ driver-contract:
 	        stm32f7)  flags='$(driver_stm32f7)' ;; \
 	        stm32h7)  flags='$(driver_stm32h7)' ;; \
 	        rp2350)   flags='$(driver_rp2350)' ;; \
+	        rtl8720)  flags='$(driver_rtl8720)' ;; \
 	        bl808_m0) flags='$(driver_bl808_m0)' ;; \
 	        bl808_d0) flags='$(driver_bl808_d0)' ;; \
 	        bl618)    flags='$(driver_bl618)' ;; \

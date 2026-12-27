@@ -1,9 +1,19 @@
 module urt.driver.rp2.identity;
 
-import urt.driver.rp2.bootrom : rom_chip_info;
+version (RP2350) import urt.driver.rp2.bootrom : rom_chip_info;
 
 nothrow @nogc:
 
+version (RP2040)
+ulong chip_unique_id()
+{
+    import urt.driver.rp2.flash : flash_unique_id;
+    static __gshared ulong id;
+    if (!id)
+        id = flash_unique_id();
+    return id;
+}
+else
 ulong chip_unique_id()
 {
     uint[4] info;

@@ -1,10 +1,35 @@
 /// Assert handler registration for uRT.
 module urt.exception;
 
-import urt.attribute : noinline;
+import urt.attribute : noinline, critical;
 
 nothrow @nogc:
 
+
+// Interrupts can run with the flash cache disabled. Neither the assertion
+// handler nor the source file string is then safe to access.
+version (Espressif)
+{
+    @critical void critical_assert(bool condition)
+    {
+        version (assert)
+            if (!condition)
+                trap();
+    }
+
+    pragma(LDC_intrinsic, "llvm.trap")
+    private void trap();
+}
+else
+{
+    pragma(inline, true)
+    void critical_assert(bool condition, string file = __FILE__, uint line = __LINE__)
+    {
+        version (assert)
+            if (!condition)
+                assert_handler()(file, line, null);
+    }
+}
 
 alias AssertHandler = void function(string file, size_t line, string msg) nothrow @nogc;
 

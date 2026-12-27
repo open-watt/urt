@@ -154,7 +154,6 @@ size_t read(ref Uart u, ubyte[] buf, bool* gap = null, size_t* gaps = null)
 
 void uart_contract()
 {
-    import urt.driver.uart_core : tx_drain_limit;
     import urt.mem.pagepool : page_pool_num_categories, page_pool_stats, page_pool_wake;
 
     reset();
@@ -476,7 +475,7 @@ void uart_contract()
 
     tx_hold(true);
     send(u, big[0 .. 1000]);
-    assert(timed!(() => uart_close(u))() < tx_drain_limit + 200.msecs, "a close against a stalled line is bounded");
+    assert(timed!(() => uart_close(u))() < 20.msecs, "a close drops a long queue without waiting for the stalled line");
     assert(pages_in_use() == pages, "and releases every page, the ones it never sent among them");
     tx_hold(false);
 

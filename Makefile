@@ -33,6 +33,9 @@ ifeq ($(CONFIG),unittest)
   else ifeq ($(PLATFORM),rtl8720)
     BAREMETAL_LD := platforms/ameba/rtl8720.ld
     BAREMETAL_LD_DEPS := tools/pack_amebad.py
+  else ifneq ($(filter bk7239n bk7258,$(PLATFORM)),)
+    BAREMETAL_LD := platforms/$(PLATFORM)/$(PLATFORM).ld
+    BAREMETAL_LD_DEPS := tools/pack_bk7258.py
   else ifeq ($(PLATFORM),rp2350)
     BAREMETAL_LD := platforms/rp2350/rp2350.ld
   else ifdef STM32_VARIANT
@@ -144,6 +147,8 @@ endif
 ifeq ($(BUILD_MODE),embedded-exe)
 ifeq ($(PLATFORM),rtl8720)
 	python3 tools/pack_amebad.py $(BAREMETAL_OBJCOPY) $(TARGET) $(TARGETDIR)/$(TARGETNAME).bin
+else ifneq ($(filter bk7239n bk7258,$(PLATFORM)),)
+	python3 tools/pack_bk7258.py $(BAREMETAL_OBJCOPY) $(TARGET) $(TARGETDIR)/$(TARGETNAME).bin
 else
 	$(BAREMETAL_OBJCOPY) -O binary $(OBJCOPY_FLAGS) $(TARGET) $(TARGETDIR)/$(TARGETNAME).bin
 endif
@@ -163,7 +168,7 @@ endif
 
 CI_PLATFORMS := \
     esp32 esp32-s2 esp32-s3 esp32-c2 esp32-c3 esp32-c5 esp32-c6 esp32-h2 esp32-p4 \
-    bl618 bk7231n bk7231t rtl8720 rp2350 stm32f4 stm32f7 stm32h7 bl808 bl808_d0
+    bl618 bk7231n bk7231t bk7239n bk7258 rtl8720 rp2350 stm32f4 stm32f7 stm32h7 bl808 bl808_d0
 
 .PHONY: check-no-rtti
 check-no-rtti:

@@ -172,14 +172,31 @@ else ifeq ($(PLATFORM),rtl8720)
     PROCESSOR := cortex-m33
     STRICT_ALIGN := 0
     OS = baremetal
+else ifeq ($(PLATFORM),bk7258)
+    # Beken BK7258 -- three Cortex-M33 cores (CPU0 runs uRT), 240MHz, 640KB SRAM, 8MB XIP flash, Wi-Fi 6, BLE 5.4
+    BUILDNAME := bk7258
+    PROCESSOR := cortex-m33
+    STRICT_ALIGN := 0
+    OS = baremetal
+else ifeq ($(PLATFORM),bk7239n)
+    # Beken BK7239N -- STAR-MC1 (a Cortex-M33 without an FPU), 240MHz, 512KB SRAM, XIP flash, dual-band Wi-Fi 6, BLE 6.0, 802.15.4
+    BUILDNAME := bk7239n
+    PROCESSOR := cortex-m33
+    MABI := soft
+    STRICT_ALIGN := 0
+    OS = baremetal
 else ifeq ($(PLATFORM),rp2350)
     # Raspberry Pi RP2350 -- dual Cortex-M33, 150MHz, 520KB SRAM, XIP QSPI flash
     BUILDNAME := rp2350
+    RTOS_PORT_NAME := ARM_CM33_NTZ/non_secure
+    RTOS_CPU_HZ := 150000000
     PROCESSOR := cortex-m33
     STRICT_ALIGN := 0
     OS = baremetal
 else ifeq ($(PLATFORM),stm32h7)
     BUILDNAME := stm32h7
+    RTOS_PORT_NAME := ARM_CM7/r0p1
+    RTOS_CPU_HZ := 400000000
     PROCESSOR := cortex-m7
     STRICT_ALIGN := 0
     OS = baremetal
@@ -529,10 +546,29 @@ ifeq ($(ARCH),xtensa)
 endif
 ifeq ($(PLATFORM),rtl8720)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/ameba)
+    ifeq ($(AMEBA_WLAN),1)
+        URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/wpa)
+    endif
 else ifeq ($(CONFIG)$(filter windows linux ubuntu freebsd,$(OS)),unittest$(OS))
-    # Hosted tests exercise the identity and reset paths without hardware.
+    # Hosted tests exercise the AmebaD paths without hardware.
     URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ameba/identity.d
+    URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ameba/wlan_station.d
+    URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ameba/trng.d
+    URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ameba/wlan_glue.d
+    URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ameba/wlan_packets.d
     URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ameba/reset.d
+    URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ameba/wifi.d
+    URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ameba/wlan_ap.d
+    URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ameba/wlan_control.d
+    URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ameba/wlan_model.d
+    URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ameba/wlan_sta.d
+endif
+ifneq ($(filter bk7239n bk7258,$(PLATFORM)),)
+    URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/bk7258)
+    ifeq ($(BK7258_WLAN),1)
+        URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/bk7231/pbuf.d
+        URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/wpa)
+    endif
 endif
 ifeq ($(PLATFORM),rp2350)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/rp2350)
@@ -581,11 +617,26 @@ endif
 DFLAGS := $(DFLAGS) -preview=bitfields -preview=rvaluerefparam -preview=in #-preview=nosharedaccess <- TODO
 
 # OS-level versions
+ifneq ($(filter bk7258 bk7239n,$(PLATFORM)),)
+    RTOS_PORT_NAME := ARM_CM33_NTZ/non_secure
+    RTOS_CPU_HZ := 240000000UL
+    RTOS_DEFINES := -DURT_TICK_HOOK
+endif
+ifeq ($(OS),freertos)
+  ifeq ($(strip $(RTOS_PORT_NAME)$(filter esp%,$(PLATFORM))),)
+    $(error No FreeRTOS port for $(PLATFORM))
+  endif
+endif
+ifneq ($(and $(filter freertos,$(OS)),$(RTOS_PORT_NAME)),)
+    BUILDNAME := $(BUILDNAME)_freertos
+    URT_STOCK_KERNEL := 1
+    DFLAGS := $(DFLAGS) -d-version=StockFreeRTOS -d-version=StandaloneMCU
+endif
 ifeq ($(OS),freertos)
     DFLAGS := $(DFLAGS) -d-version=FreeRTOS
 endif
 ifeq ($(OS),baremetal)
-    DFLAGS := $(DFLAGS) -d-version=BareMetal
+    DFLAGS := $(DFLAGS) -d-version=BareMetal -d-version=StandaloneMCU
 endif
 ifneq ($(filter freertos baremetal,$(OS)),)
     DFLAGS := $(DFLAGS) -d-version=Embedded
@@ -618,12 +669,18 @@ endif
 ifeq ($(PLATFORM),bl618)
     DFLAGS := $(DFLAGS) -d-version=BL618 -d-version=Bouffalo -d-version=CRuntime_Picolibc
 endif
-ifneq ($(filter rtl8720 rp2350,$(PLATFORM)),)
+ifneq ($(filter bk7239n bk7258 rtl8720 rp2350,$(PLATFORM)),)
     DFLAGS := $(DFLAGS) -d-version=SingleSRAM -d-version=CRuntime_Picolibc
     TLSF_DEFINES := -DTLSF_FL_INDEX_MAX=20
 endif
 ifeq ($(PLATFORM),rtl8720)
     DFLAGS := $(DFLAGS) -d-version=Realtek -d-version=AmebaD
+endif
+ifeq ($(PLATFORM),bk7258)
+    DFLAGS := $(DFLAGS) -d-version=BK7258
+endif
+ifeq ($(PLATFORM),bk7239n)
+    DFLAGS := $(DFLAGS) -d-version=BK7258 -d-version=BK7239N
 endif
 ifeq ($(PLATFORM),rp2350)
     DFLAGS := $(DFLAGS) -d-version=RP2350
@@ -784,12 +841,12 @@ ifeq ($(COMPILER),ldc)
         endif
     else ifeq ($(ARCH),thumb)
         ifeq ($(MARCH),cortex-m33)
-            DFLAGS := $(DFLAGS) -mtriple=thumbv8m.main-none-eabihf -gcc=arm-none-eabi-gcc
+            DFLAGS := $(DFLAGS) -mtriple=thumbv8m.main-none-$(if $(filter soft,$(MABI)),eabi,eabihf) -gcc=arm-none-eabi-gcc
         else
             DFLAGS := $(DFLAGS) -mtriple=thumbv7em-none-eabihf -gcc=arm-none-eabi-gcc
         endif
-        # LDC needs an explicit hard-float ABI to match libc.
-        DFLAGS := $(DFLAGS) -float-abi=hard
+        # LDC needs an explicit float ABI to match libc.
+        DFLAGS := $(DFLAGS) -float-abi=$(or $(MABI),hard)
         ifdef MARCH
             DFLAGS := $(DFLAGS) -mcpu=$(MARCH)
         endif
@@ -903,6 +960,9 @@ ifeq ($(COMPILER),ldc)
       else ifeq ($(PLATFORM),rtl8720)
         BAREMETAL_DIR  := $(URT_SRCDIR)/urt/driver/ameba
         BAREMETAL_SRCS := start.S
+      else ifneq ($(filter bk7239n bk7258,$(PLATFORM)),)
+        BAREMETAL_DIR  := $(URT_SRCDIR)/urt/driver/bk7258
+        BAREMETAL_SRCS := start.S
       else ifeq ($(PLATFORM),rp2350)
         BAREMETAL_DIR  := $(URT_SRCDIR)/urt/driver/rp2350
         BAREMETAL_SRCS := start.S
@@ -926,8 +986,12 @@ ifeq ($(COMPILER),ldc)
         else ifeq ($(ARCH),thumb)
           BAREMETAL_GCC    := arm-none-eabi-gcc
           BAREMETAL_NM     := arm-none-eabi-nm
-          MFPU ?= fpv5-sp-d16
-          BAREMETAL_CFLAGS := -mcpu=$(MARCH) -mthumb -mfloat-abi=hard -mfpu=$(MFPU)
+          ifeq ($(MABI),soft)
+            BAREMETAL_CFLAGS := -mcpu=$(MARCH)+nofp -mthumb -mfloat-abi=soft
+          else
+            MFPU ?= fpv5-sp-d16
+            BAREMETAL_CFLAGS := -mcpu=$(MARCH) -mthumb -mfloat-abi=hard -mfpu=$(MFPU)
+          endif
         else ifeq ($(ARCH),arm64)
           BAREMETAL_GCC    ?= aarch64-none-elf-gcc
           BAREMETAL_CFLAGS := $(if $(MARCH),-mcpu=$(MARCH))
@@ -1102,3 +1166,7 @@ DFLAGS := $(DFLAGS) -J=$(BUILD_CONFIG_DIR)
 # Bouffalo vendor C deps: paths, $(VENDOR_OBJS), compile rules and -L/-I.
 # Consumers just link $(VENDOR_OBJS); the per-blob lists stay private.
 include $(URT_ROOT)vendor.mk
+ifdef URT_STOCK_KERNEL
+    BAREMETAL_CFLAGS += -DURT_FREERTOS
+    include $(URT_ROOT)platforms/freertos/kernel.mk
+endif

@@ -1,6 +1,7 @@
 module urt.mem.page;
 
 import urt.atomic;
+import urt.attribute : irq_hot;
 import urt.sync.critical;
 
 nothrow @nogc:
@@ -179,7 +180,7 @@ size_t page_required_capacity(size_t bytes, size_t alignment, size_t headroom, s
 
 package(urt):
 
-void page_freed()
+@irq_hot void page_freed()
 {
     atomicFetchAdd(_free_generation, 1);
     if (atomicLoad(_waiting) != 0)

@@ -3,6 +3,7 @@
 // interrupt and section() holds interrupts off; on a host it runs in the backend's I/O thread, which takes section() too.
 module urt.driver.uart_core;
 
+import urt.attribute : irq_hot;
 import urt.driver.irq : irq_critical, irq_max;
 import urt.driver.uart : Uart, UartBurst, UartCallbackContext, UartConfig, UartCounters, UartError, UartRxCallback,
     UartRxTiming, UartTxCallback, uart_frame_bits;
@@ -207,7 +208,7 @@ nothrow @nogc:
 
     // In the ISR or with interrupts off: the next unsent bytes, empty when nothing waits; the written page is taken once
     // the sent ones run out.
-    const(ubyte)[] tx_bytes(uint id)
+    @irq_hot const(ubyte)[] tx_bytes(uint id)
     {
         Port* p = &_port[id];
         while (p.tx_queue && p.tx_sent == p.tx_queue.length)
@@ -226,7 +227,7 @@ nothrow @nogc:
     }
 
     // In the ISR or with interrupts off: the FIFO took n of tx_bytes; a finished page is released, and its room signalled.
-    bool tx_advance(uint id, size_t n)
+    @irq_hot bool tx_advance(uint id, size_t n)
     {
         Port* p = &_port[id];
         p.tx_sent += cast(ushort)n;
@@ -302,7 +303,7 @@ nothrow @nogc:
 
     // ISR side. A byte with no page to take it is dropped rather than left in the FIFO, where its level interrupt would
     // storm, and reported as an overrun.
-    bool receive(uint id, ubyte b)
+    @irq_hot bool receive(uint id, ubyte b)
     {
         Port* p = &_port[id];
         if (!p.open)
@@ -420,7 +421,7 @@ private:
         p.tx_tail = last;
     }
 
-    static void dequeue_sent(Port* p)
+    @irq_hot static void dequeue_sent(Port* p)
     {
         Page* head = p.tx_queue;
         p.tx_queue = head.next;

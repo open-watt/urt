@@ -1,6 +1,6 @@
 # Embedded C dependencies included through platforms.mk.
 
-ifeq ($(OS),baremetal)
+ifneq ($(filter baremetal,$(OS))$(URT_STOCK_KERNEL),)
 TLSF_DIR  := $(URT_ROOT)third_party/tlsf
 TLSF_SRCS := $(TLSF_DIR)/tlsf.c
 endif

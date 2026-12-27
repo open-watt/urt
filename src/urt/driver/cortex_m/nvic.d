@@ -62,6 +62,16 @@ bool irq_clear_enable(uint irq)
     return prev;
 }
 
+version (StockFreeRTOS)
+{
+    // Reset priority zero is too urgent to call the kernel's FromISR APIs.
+    void init_kernel_priorities(uint count)
+    {
+        foreach (irq; 0 .. count)
+            irq_set_priority(irq, 0xc0);
+    }
+}
+
 // 0 is the most urgent; parts implement only the top bits of each byte.
 void irq_set_priority(uint irq, ubyte priority)
 {

@@ -105,6 +105,7 @@ SECTIONS
      * block alignment: lld places each thread-local at tp + 8 + ((block - 8) mod align). */
     _tls_base = ((SIZEOF(.tdata) ? ADDR(.tdata) : ADDR(.tbss)) - 8) & ~(MAX(ALIGNOF(.tdata), ALIGNOF(.tbss)) - 1);
 
+    ASSERT(!DEFINED(__urt_task_tls_capacity) || (_tbss_end - _tls_base <= __urt_task_tls_capacity && MAX(ALIGNOF(.tdata), ALIGNOF(.tbss)) <= 16), "FreeRTOS task TLS overflow")
     .bss (NOLOAD) : ALIGN(4)
     {
         __bss_start__ = .;

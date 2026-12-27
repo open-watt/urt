@@ -4,6 +4,12 @@ version (Beken):
 
 import urt.driver.bk7231.pbuf : beken_ethernet_input_handler;
 import urt.driver.bk7231.timer : mtime_freq_hz;
+version (BK7238Radio)
+{
+    import urt.driver.bk7231.radio_timer;
+    import ap_security = urt.driver.bk7231.radio_ap;
+    import urt.driver.bk7231.radio_power;
+}
 import urt.driver.irq : irq_critical;
 import urt.driver.wifi;
 import urt.driver.wpa : wpa2_psk_ccmp_rsn_ie, wpa_max_eapol_len;
@@ -16,7 +22,6 @@ import urt.time : MonoTime, Duration, getTime, seconds;
 
 nothrow @nogc:
 
-
 enum uint num_wifi = 1;
 enum ubyte wifi_max_ap_clients = native_ap ? remote_station_capacity : 0;
 enum ubyte wifi_default_ap_clients = wifi_max_ap_clients;
@@ -25,15 +30,126 @@ enum bool wifi_ap_follows_sta_channel = wifi_supports_apsta;
 enum remote_station_capacity = 1;
 
 version (BK7231N) enum native_ap = true;
+else version (BK7238Radio) enum native_ap = true;
 else enum native_ap = false;
+
+version (BK7238Radio)
+{
+    private __gshared bool radio_ready, configuring;
+    private import urt.driver.bk7231.radio_irq : platform_is_in_interrupt_context;
+
+    private bool ensure_radio()
+    {
+        if (platform_is_in_interrupt_context() || configuring)
+            return false;
+        if (!radio_ready)
+            wifi_hw_radio_init();
+        return radio_ready;
+    }
+}
+
+version (BK7238Ble)
+{
+    package bool prepare_controller()
+    {
+        if (!ensure_radio())
+            return false;
+        prepare_radio();
+        return true;
+    }
+
+    package bool wifi_servicing_radio() => _open;
+}
+
+// Both controllers need the same bias, filter and crystal calibration.
+// The first service or Wi-Fi open owns the one-time work on the main loop.
+private void prepare_radio()
+{
+    if (_initialized)
+        return;
+    _sta_vif = no_vif;
+    _channel = 1;
+    mr_kmsg_init();
+    cfg_param_init();
+    char[6] mac = void;
+    wifi_get_mac_address(mac.ptr, bk_role_null);
+    version (BK7231N)
+        manual_cal_load_bandgap_calm();
+    rwnxl_init();
+    // Calibration polls the ADC FIFO and deadlocks if the vendor ISR drains it concurrently.
+    {
+        version (BK7238Radio)
+        {
+            import urt.driver.bk7231.radio_irq : calibration_polling;
+            calibration_polling(true);
+        }
+        else auto guard = irq_critical();
+        scope (exit)
+        {
+            version (BK7238Radio)
+            {
+                import urt.driver.bk7231.radio_irq : calibration_polling;
+                calibration_polling(false);
+            }
+        }
+        calibration_main();
+        uint tab_in_flash = manual_cal_load_txpwr_tab_flash();
+        manual_cal_load_default_txpwr_tab(tab_in_flash);
+        version (BK7238Radio)
+        {
+            manual_cal_load_adc_cali_flash();
+            manual_cal_load_temp_tag_flash();
+        }
+        manual_cal_load_lpf_iq_tag_flash();
+        manual_cal_load_xtal_tag_flash();
+        rwnx_cal_initial_calibration();
+    }
+    _initialized = true;
+}
 
 void wifi_hw_radio_init()
 {
+    version (BK7238Radio)
+    {
+        if (radio_ready || configuring || platform_is_in_interrupt_context())
+            return;
+        configuring = true;
+        scope (exit) configuring = false;
+        init_devices();
+    }
+    else
+        init_devices();
+}
+
+private void init_devices()
+{
+    version (BK7238Radio)
+    {
+        import urt.driver.bk7231.radio_flash : register_calibration;
+        if (drv_model_init() != 0 || !register_calibration())
+            return;
+        // The BK7238 SDK selects ROM bypass in sctrl_init. Keep recovery
+        // and watchdog resets on the loader path used by the board.
+        import core.volatile : volatileLoad, volatileStore;
+
+        auto sleep = cast(uint*)0x0080_0104;
+        enum skip_boot = 1u << 24;
+        sctrl_init();
+        volatileStore(sleep, volatileLoad(sleep) & ~skip_boot);
+        if (volatileLoad(sleep) & skip_boot)
+            return;
+        radio_icu_init();
+        cal_init();
+        // RF calibration queries the MAC bypass bit for hardware power control.
+        mpb_init();
+    }
     gpio_init();
     version (BK7231N)
         gdma_init();
     saradc_init();
     sctrl_sta_ps_init();
+    version (BK7238Radio)
+        radio_ready = true;
 }
 
 void wifi_hw_sta_init()
@@ -56,6 +172,9 @@ void wifi_hw_set_ready_callback(WifiReadyCallback cb)
 
 bool wifi_hw_open(ubyte port, ref const WifiConfig cfg)
 {
+    version (BK7238Radio)
+        if (!ensure_radio())
+            return false;
     if (port >= num_wifi || _open || cfg.channel > 14 || cfg.tx_power != 0 || cfg.country != ubyte[2].init || (cfg.band != WifiBand.any && cfg.band != WifiBand._2_4ghz))
         return false;
 
@@ -65,31 +184,8 @@ bool wifi_hw_open(ubyte port, ref const WifiConfig cfg)
     _open = true;
     ++_service_epoch;
 
-    if (!_initialized)
-    {
-        _sta_vif = no_vif;
-        _channel = 1;
-        mr_kmsg_init();
-        cfg_param_init();
-        char[6] mac = void;
-        wifi_get_mac_address(mac.ptr, bk_role_null);
-        version (BK7231N)
-            manual_cal_load_bandgap_calm();
-        rwnxl_init();
-        // Calibration polls the ADC FIFO and deadlocks if the vendor ISR drains it concurrently.
-        {
-            auto guard = irq_critical();
-            calibration_main();
-            uint tab_in_flash = manual_cal_load_txpwr_tab_flash();
-            manual_cal_load_default_txpwr_tab(tab_in_flash);
-            manual_cal_load_lpf_iq_tag_flash();
-            manual_cal_load_xtal_tag_flash();
-            rwnx_cal_initial_calibration();
-        }
-        _initialized = true;
-        mac_start();
-    }
-    else if (_mac_state == MacState.stopped)
+    prepare_radio();
+    if (_mac_state == MacState.stopped)
         mac_start();
 
     if (cfg.channel)
@@ -124,6 +220,11 @@ void wifi_hw_close(ubyte port)
     beken_ethernet_input_handler(null);
     _mode = WifiMode.none;
     _open = false;
+    version (BK7238Radio)
+    {
+        cancel_radio_timers();
+        _scan.clear();
+    }
     _rx_cb = null;
     _raw_rx_cb = null;
     _event_cb = null;
@@ -276,7 +377,7 @@ bool wifi_hw_ap_configure(ubyte port, ref const WifiApConfig cfg)
         import urt.driver.wpa.beacon : build_beacon_head, build_beacon_tail;
 
         if (!_open || !mode_has_ap(_mode) || _mac_state != MacState.ready || _ap_state != ApState.idle ||
-            cfg.auth != WifiAuth.open || cfg.max_clients > wifi_max_ap_clients || !cfg.ssid.length || cfg.ssid.length > 32)
+            cfg.max_clients > wifi_max_ap_clients || !cfg.ssid.length || cfg.ssid.length > 32)
             return false;
         ubyte channel = cfg.channel ? cfg.channel : _channel;
         ubyte clients = cfg.max_clients;
@@ -292,17 +393,32 @@ bool wifi_hw_ap_configure(ubyte port, ref const WifiApConfig cfg)
             return false;
         ubyte[6] mac = void;
         wifi_get_mac_address(cast(char*)mac.ptr, bk_role_ap);
-        _ap_tim_offset = cast(ushort)build_beacon_head(_ap_beacon[], mac, cfg.hidden ? null : cfg.ssid, channel, false);
+        bool privacy = cfg.auth != WifiAuth.open;
+        version (BK7238Radio)
+        {
+            if (!ap_security.prepare_security(cfg, mac))
+                return false;
+        }
+        else if (privacy)
+            return false;
+        _ap_tim_offset = cast(ushort)build_beacon_head(_ap_beacon[], mac, cfg.hidden ? null : cfg.ssid, channel, privacy);
         static immutable ubyte[6] tim = [5, 4, 0, 2, 0, 0];
         _ap_beacon[_ap_tim_offset .. _ap_tim_offset + tim.length] = tim[];
         auto tail = _ap_beacon[_ap_tim_offset + tim.length .. $];
-        _ap_beacon_length = cast(ushort)(_ap_tim_offset + tim.length + build_beacon_tail(tail, false));
+        _ap_beacon_length = cast(ushort)(_ap_tim_offset + tim.length + build_beacon_tail(tail, privacy));
         _ap_hidden_ssid_length = cfg.hidden ? cast(ubyte)cfg.ssid.length : 0;
         _ap_hidden_ssid[0 .. _ap_hidden_ssid_length] = cfg.ssid[0 .. _ap_hidden_ssid_length];
-        if (urt_rw_ap_add_interface(mac.ptr) != 0)
-            return false;
         _ap_clients = clients;
         _ap_channel = channel;
+        version (BK7238Radio)
+            if (ap_security.deriving)
+            {
+                _ap_state = ApState.deriving;
+                arm_ap_deadline(Duration.zero);
+                return true;
+            }
+        if (urt_rw_ap_add_interface(mac.ptr) != 0)
+            return false;
         _ap_state = ApState.adding;
         arm_ap_deadline();
         return true;
@@ -329,6 +445,8 @@ bool wifi_hw_scan_start(ubyte port, ref const WifiScanConfig cfg)
 
     if (urt_rw_scan(no_vif, null, 0) != 0)
         return false;
+    version (BK7238Radio)
+        _scan.clear();
     _scanning = true;
     arm_deadline(10.seconds);
     return true;
@@ -343,41 +461,59 @@ void wifi_hw_scan_stop(ubyte port)
     }
 }
 
-size_t wifi_hw_scan_get_results(ubyte port, WifiScanResult[] buf)
+version (BK7238Radio)
 {
-    if (!_open || buf.length == 0)
-        return 0;
+    import urt.driver.bk7231.radio_scan : RadioScan;
 
-    ubyte avail = bk_wlan_get_scan_ap_result_numbers();
-    if (avail == 0)
-        return 0;
+    private __gshared RadioScan _scan;
 
-    StaScanResult[8] scratch;
-    size_t count = avail < buf.length ? avail : buf.length;
-    if (count > scratch.length)
-        count = scratch.length;
-
-    bk_wlan_get_scan_ap_result(scratch.ptr, cast(ubyte)count);
-
-    foreach (i; 0 .. count)
+    extern(C) void urt_scan_frame(const(ubyte)* data, ushort length, ushort mhz, byte rssi)
     {
-        const(StaScanResult)* r = &scratch[i];
-        WifiScanResult* d = &buf[i];
-        *d = WifiScanResult.init;
-        d.bssid[] = r.bssid[];
-        d.channel = cast(ubyte)r.channel;
-        d.rssi = cast(byte)r.level;
-        d.auth = scan_auth(r.security);
-        d.band = WifiBand._2_4ghz;
-
-        size_t n = 0;
-        while (n < r.ssid.length && r.ssid[n] != 0)
-            ++n;
-        d.ssid_len = cast(ubyte)n;
-        d.ssid_buf[0 .. n] = r.ssid[0 .. n];
+        if (_scanning)
+            _scan.receive(data[0 .. length], mhz, rssi);
     }
 
-    return count;
+    size_t wifi_hw_scan_get_results(ubyte port, WifiScanResult[] buf)
+        => _open && !_scanning ? _scan.copy(buf) : 0;
+}
+else
+{
+    size_t wifi_hw_scan_get_results(ubyte port, WifiScanResult[] buf)
+    {
+        if (!_open || buf.length == 0)
+            return 0;
+
+        ubyte avail = bk_wlan_get_scan_ap_result_numbers();
+        if (avail == 0)
+            return 0;
+
+        StaScanResult[8] scratch;
+        size_t count = avail < buf.length ? avail : buf.length;
+        if (count > scratch.length)
+            count = scratch.length;
+
+        bk_wlan_get_scan_ap_result(scratch.ptr, cast(ubyte)count);
+
+        foreach (i; 0 .. count)
+        {
+            const(StaScanResult)* r = &scratch[i];
+            WifiScanResult* d = &buf[i];
+            *d = WifiScanResult.init;
+            d.bssid[] = r.bssid[];
+            d.channel = cast(ubyte)r.channel;
+            d.rssi = cast(byte)r.level;
+            d.auth = scan_auth(r.security);
+            d.band = WifiBand._2_4ghz;
+
+            size_t n = 0;
+            while (n < r.ssid.length && r.ssid[n] != 0)
+                ++n;
+            d.ssid_len = cast(ubyte)n;
+            d.ssid_buf[0 .. n] = r.ssid[0 .. n];
+        }
+
+        return count;
+    }
 }
 
 bool wifi_hw_tx(ubyte port, WifiVif vif, const(ubyte)[] data)
@@ -389,7 +525,12 @@ bool wifi_hw_tx(ubyte port, WifiVif vif, const(ubyte)[] data)
     if (vif == WifiVif.sta && _sta_state == StaState.connected)
         index = _sta_vif;
     else if (vif == WifiVif.ap && _ap_ops)
+    {
+        version (BK7238Radio)
+            if (!ap_security.permit_tx(data))
+                return false;
         index = _ap_ops.vif();
+    }
     if (index == no_vif)
         return false;
     return urt_rw_transfer(index, cast(ubyte*)data.ptr, cast(uint)data.length) == 0;
@@ -503,6 +644,20 @@ bool wifi_hw_service(ubyte port, size_t budget)
     if (_mac_state == MacState.reset_pending)
         mac_reset();
     MonoTime now = getTime();
+    version (BK7238Radio)
+    {
+        import urt.driver.vendor_tasks : service_tasks;
+
+        service_radio_timer(now);
+        service_tasks();
+        if (!service_power())
+        {
+            writeWarning("BK7238 power event lost or unsupported. Restarting MAC.");
+            request_mac_reset();
+        }
+        if (!_open || _mac_state == MacState.reset_pending)
+            return _open;
+    }
     if (_ap_ops)
         _ap_ops.service(now);
     if (_deadline && now >= _deadline)
@@ -601,7 +756,7 @@ enum ubyte bk_role_sta = 2;
 
 static if (native_ap)
 {
-    enum ApState : ubyte { idle, adding, starting, running }
+    enum ApState : ubyte { idle, adding, starting, running, deriving }
 
     __gshared ApState _ap_state;
     __gshared ubyte _ap_vif, _ap_channel;
@@ -618,10 +773,20 @@ static if (native_ap)
     extern(C) int urt_rw_ap_poll(ubyte vif);
     extern(C) void urt_rw_ap_note_rx(const(ubyte)* station);
     extern(C) bool urt_rw_ap_station_message(ubyte vif, const(KeMsg)* message);
-    extern(C) int __real_ke_mgmt_packet_tx(ubyte* frame, int length, int vif);
+    version (BK7238Radio)
+    {
+        // The SDK fallback enqueues a copy for the vendor hostapd worker.
+        // uRT owns AP management. Report no bytes accepted for other VIFs.
+        int unclaimed_management(ubyte*, int, int) => 0;
+    }
+    else
+    {
+        extern(C) int __real_ke_mgmt_packet_tx(ubyte* frame, int length, int vif);
+        alias unclaimed_management = __real_ke_mgmt_packet_tx;
+    }
 
     extern(C) int __wrap_ke_mgmt_packet_tx(ubyte* frame, int length, int vif)
-        => _ap_ops ? _ap_ops.mgmt_tx(frame, length, vif) : __real_ke_mgmt_packet_tx(frame, length, vif);
+        => _ap_ops ? _ap_ops.mgmt_tx(frame, length, vif) : unclaimed_management(frame, length, vif);
 
     immutable ApOps ap_ops = ApOps(&ap_message, &ap_reset, &ap_service, &ap_deadline, &ap_running_vif, &ap_channel, &ap_note_rx, &ap_mgmt_tx);
 
@@ -631,7 +796,7 @@ static if (native_ap)
     int ap_mgmt_tx(ubyte* frame, int length, int vif)
     {
         if (_ap_state != ApState.running || vif != _ap_vif || length < 24)
-            return __real_ke_mgmt_packet_tx(frame, length, vif);
+            return unclaimed_management(frame, length, vif);
         if ((frame[0] & 0xfc) != 0x40)
         {
             if (!_ap_clients)
@@ -680,6 +845,22 @@ static if (native_ap)
 
     bool ap_message(KeMsg* m, OwRwMsg kind)
     {
+        version (BK7238Radio)
+            if (_ap_state == ApState.running && ap_security.secured && kind == OwRwMsg.control_port_cfm)
+            {
+                if (!ap_security.confirm_port())
+                    request_mac_reset();
+                return true;
+            }
+        version (BK7238Radio)
+            if (_ap_state == ApState.running && ap_security.secured && kind == OwRwMsg.key_add_cfm)
+            {
+                ubyte status;
+                urt_rw_key_add_cfm(m, &status);
+                if (!ap_security.confirm_key(status))
+                    request_mac_reset();
+                return true;
+            }
         if (_ap_state == ApState.running && _ap_clients && urt_rw_ap_station_message(_ap_vif, m))
             return true;
         if (_ap_state == ApState.starting)
@@ -717,6 +898,8 @@ static if (native_ap)
 
     void ap_reset()
     {
+        version (BK7238Radio)
+            ap_security.clear_security();
         _ap_deadline = MonoTime.init;
         if (_ap_state != ApState.idle)
         {
@@ -727,6 +910,27 @@ static if (native_ap)
 
     void ap_service(MonoTime now)
     {
+        version (BK7238Radio)
+        {
+            if (_ap_state == ApState.deriving)
+            {
+                if (!ap_security.derive_slice())
+                    return;
+                if (urt_rw_ap_add_interface(&_ap_beacon[10]) != 0)
+                    request_mac_reset();
+                else
+                {
+                    _ap_state = ApState.adding;
+                    arm_ap_deadline();
+                }
+                return;
+            }
+            if (_ap_state == ApState.running && !ap_security.security_tick(now))
+            {
+                request_mac_reset();
+                return;
+            }
+        }
         if (!_ap_deadline || now < _ap_deadline)
             return;
         int status = _ap_state == ApState.running ? urt_rw_ap_poll(_ap_vif) : -1;
@@ -737,7 +941,15 @@ static if (native_ap)
     }
 
     MonoTime ap_deadline()
-        => _ap_deadline;
+    {
+        version (BK7238Radio)
+        {
+            auto next = ap_security.security_deadline();
+            if (next && (!_ap_deadline || next < _ap_deadline))
+                return next;
+        }
+        return _ap_deadline;
+    }
 
     ubyte ap_running_vif()
         => _ap_state == ApState.running ? _ap_vif : no_vif;
@@ -1039,6 +1251,20 @@ extern(C) nothrow @nogc
     void ke_evt_core_scheduler();
     void ke_evt_none_core_scheduler();
     void rxl_cntrl_evt(int dummy);
+    version (BK7238Radio)
+    {
+        uint drv_model_init();
+        void sctrl_init();
+        void radio_icu_init();
+        void cal_init();
+        void mpb_init();
+        void bk_wlan_user_set_rf_wakeup();
+        void bk_wlan_user_reset_rf_wakeup();
+        void ps_set_mac_reset_prevent();
+        void ps_clear_mac_reset_prevent();
+        uint manual_cal_load_adc_cali_flash();
+        uint manual_cal_load_temp_tag_flash();
+    }
     void gpio_init();
     void saradc_init();
     void sctrl_sta_ps_init();
@@ -1115,7 +1341,15 @@ void ethernet_input(uint iface, Page* pages)
     const(ubyte)[] frame = cast(const(ubyte)[])frame_page.data;
     _rssi = urt_rw_get_rssi();
     if (ap)
+    {
+        version (BK7238Radio)
+            if (!ap_security.permit_rx(frame))
+            {
+                page_free(frame_page);
+                return;
+            }
         _ap_ops.note_rx(frame.ptr + 6);
+    }
     if (sta && frame[12] == 0x88 && frame[13] == 0x8E)
         _sta_ops.eapol(frame[14 .. $]);
     else if (_rx_cb && (ap || _sta_state == StaState.connected))
@@ -1263,13 +1497,25 @@ public MonoTime wifi_hw_service_deadline(ubyte port)
 {
     if (!_open)
         return MonoTime.init;
+    MonoTime next = _deadline;
+    version (BK7238Radio)
+    {
+        import urt.driver.vendor_tasks : next_task_deadline;
+
+        immutable task = next_task_deadline();
+        if (task != ulong.max && (!next || task < next.ticks))
+            next = task ? MonoTime(task) : getTime();
+        MonoTime radio = radio_deadline();
+        if (radio && (!next || radio < next))
+            next = radio;
+    }
     if (_ap_ops)
     {
         MonoTime ap = _ap_ops.deadline();
-        if (ap && (!_deadline || ap < _deadline))
+        if (ap && (!next || ap < next))
             return ap;
     }
-    return _deadline;
+    return next;
 }
 
 void arm_deadline(Duration timeout)
@@ -1292,6 +1538,8 @@ void mac_submit_step()
 
 void mac_start()
 {
+    version (BK7238Radio)
+        bk_wlan_user_set_rf_wakeup();
     _mac_state = MacState.reset;
     mac_submit_step();
 }
@@ -1307,7 +1555,20 @@ void request_mac_reset()
 
 void mac_reset()
 {
+    version (BK7238Radio)
+    {
+        // Temperature sampling can gate the modem clock even with no
+        // station. Hold it through the reset handshake and queue flush.
+        ps_set_mac_reset_prevent();
+        bk_wlan_user_set_rf_wakeup();
+    }
     urt_rw_mac_quiesce();
+    version (BK7238Radio)
+    {
+        ps_clear_mac_reset_prevent();
+        bk_wlan_user_reset_rf_wakeup();
+        clear_power();
+    }
     ++_service_epoch;
     _mac_state = _open ? MacState.retry : MacState.stopped;
     _sta_vif = no_vif;
@@ -1327,6 +1588,18 @@ void mac_reset()
         arm_deadline(1.seconds);
 }
 
+void finish_scan(bool success)
+{
+    _deadline = MonoTime.init;
+    _scanning = false;
+    version (BK7238Radio)
+    {
+        if (!success)
+            _scan.clear();
+    }
+    push_event(WifiEventRecord(success ? WifiEvent.scan_done : WifiEvent.scan_failed));
+}
+
 void firmware_timeout()
 {
     request_mac_reset();
@@ -1334,7 +1607,7 @@ void firmware_timeout()
     if (_sta_state >= StaState.deriving)
         push_event(WifiEventRecord(WifiEvent.sta_disconnected, _sta_status));
     if (_scanning)
-        push_event(WifiEventRecord(WifiEvent.scan_done));
+        finish_scan(false);
     mac_reset();
 }
 
@@ -1521,6 +1794,8 @@ bool mac_confirmation(OwRwMsg kind)
     {
         if (++_mac_state == MacState.ready)
         {
+            version (BK7238Radio)
+                bk_wlan_user_reset_rf_wakeup();
             _deadline = MonoTime.init;
             if (mode_has_sta(_mode) && !_sta_ops.vif_up())
                 _sta_ops.start_failed();
@@ -1548,9 +1823,7 @@ extern(C) void urt_wifi_message(KeMsg* m)
         urt_rw_scanu_start_cfm(m, &status, &vif);
         if (vif == no_vif)
         {
-            _deadline = MonoTime.init;
-            _scanning = false;
-            push_event(WifiEventRecord(WifiEvent.scan_done));
+            finish_scan(status == 0);
             return;
         }
     }
@@ -1726,6 +1999,12 @@ extern(C) int lwip_netif_uap_init(void* netif)
 // The vendor invokes this wake from interrupt context, so it may only signal service.
 extern(C) void __wrap_app_set_sema()
 {
+    version (BK7238Ble)
+    {
+        import urt.driver.bk7231.ble : controller_wake;
+        if (!_open)
+            controller_wake();
+    }
     if (_ready_cb)
         _ready_cb();
 }
@@ -1786,7 +2065,6 @@ unittest
     assert(events.push(WifiEventRecord(WifiEvent.scan_done)));
     assert(events.pop().event == WifiEvent.scan_done);
     assert(events.empty);
-
 
     static void close_rx(Wifi wifi, const(ubyte)[] frame, byte rssi, ubyte channel) nothrow @nogc
     {
@@ -1906,6 +2184,20 @@ unittest
     {
         _sta_state = state;
         firmware_timeout();
+        assert(_events.empty);
+    }
+
+    _scanning = true;
+    firmware_timeout();
+    assert(!_scanning && _events.pop().event == WifiEvent.scan_failed);
+    assert(_events.empty);
+    foreach (success; [false, true])
+    {
+        _scanning = true;
+        _deadline = getTime();
+        finish_scan(success);
+        assert(!_scanning && _deadline == MonoTime.init);
+        assert(_events.pop().event == (success ? WifiEvent.scan_done : WifiEvent.scan_failed));
         assert(_events.empty);
     }
 

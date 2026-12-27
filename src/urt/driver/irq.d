@@ -83,13 +83,18 @@ bool irq_global_set(bool enabled)
 // Usage: auto guard = irq_critical();
 struct IrqGuard
 {
-    private bool _prev;
+    static if (is(typeof(irq_save_mask())))
+        private typeof(irq_save_mask()) _prev;
+    else
+        private bool _prev;
     @disable this();
     @disable this(this);
 
     ~this() nothrow @nogc
     {
-        static if (irq_max > 0)
+        static if (is(typeof(irq_save_mask())))
+            irq_restore_mask(_prev);
+        else static if (irq_max > 0)
             irq_global_set(_prev);
     }
 }
@@ -97,7 +102,9 @@ struct IrqGuard
 IrqGuard irq_critical()
 {
     IrqGuard g = void;
-    static if (irq_max > 0)
+    static if (is(typeof(irq_save_mask())))
+        g._prev = irq_save_mask();
+    else static if (irq_max > 0)
         g._prev = irq_global_disable();
     return g;
 }

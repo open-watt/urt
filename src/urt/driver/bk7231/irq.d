@@ -20,6 +20,30 @@ enum uint irq_max = 32;
 
 package(urt.driver):
 
+version (BK7238)
+{
+    // A radio FIQ may preempt a regular IRQ. A boolean cannot represent
+    // the interrupted handler's I=1, F=0 mask or an SDK FIQ-only guard.
+    @target("no-thumb-mode")
+    pragma(inline, false)
+    uint irq_save_mask()
+    {
+        uint cpsr;
+        asm @nogc nothrow { "mrs %0, cpsr" : "=r" (cpsr) : : "memory"; }
+        asm @nogc nothrow { "msr cpsr_c, %0" :: "r" (cpsr | 0xC0) : "memory"; }
+        return cpsr & 0xC0;
+    }
+
+    @target("no-thumb-mode")
+    pragma(inline, false)
+    void irq_restore_mask(uint mask)
+    {
+        uint cpsr;
+        asm @nogc nothrow { "mrs %0, cpsr" : "=r" (cpsr) : : "memory"; }
+        asm @nogc nothrow { "msr cpsr_c, %0" :: "r" ((cpsr & ~0xC0u) | (mask & 0xC0)) : "memory"; }
+    }
+}
+
 // ARMv5 CPSR: I=bit7 masks IRQ, F=bit6 masks FIQ. The WLAN MAC interrupts are FIQs, so
 // the global enable covers both; the reported state is the I bit.
 // Thumb-1 cannot access CPSR. Keep these operations in ARM mode across the call.
@@ -100,8 +124,19 @@ version (NativeDispatch)
         volatileStore(status, pending);
         while (pending)
         {
-            irq_dispatch(bsf(pending));
-            pending &= pending - 1;
+            version (BK7238Radio)
+            {
+                import urt.driver.bk7231.radio_irq : first_fiq;
+
+                immutable line = mask == 0xFFFF_0000 ? first_fiq(pending) : bsf(pending);
+                irq_dispatch(line);
+                pending &= ~(1u << line);
+            }
+            else
+            {
+                irq_dispatch(bsf(pending));
+                pending &= pending - 1;
+            }
         }
     }
 }
@@ -184,4 +219,21 @@ enum : uint
     IRQ_SEC   = 1 << 13,
     IRQ_LA    = 1 << 14,
     IRQ_DMA   = 1 << 15,
+}
+
+version (BK7238) unittest
+{
+    import urt.driver.irq : irq_critical;
+
+    immutable saved = irq_save_mask();
+    scope (exit) irq_restore_mask(saved);
+    foreach (mask; [0x40u, 0x80u, 0xc0u])
+    {
+        irq_restore_mask(mask);
+        {
+            auto guard = irq_critical();
+            assert(irq_save_mask() == 0xc0);
+        }
+        assert(irq_save_mask() == mask);
+    }
 }

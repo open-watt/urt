@@ -10,6 +10,9 @@
 #include "rw_ieee80211.h"
 #include "sta_mgmt.h"
 #include "str_pub.h"
+#if defined(SOC_BK7238) && CFG_SOC_NAME == SOC_BK7238
+#include "mem_pub.h"
+#endif
 #include "txl_frame.h"
 
 enum { no_station = 0xff, pending_station = 0xfe };
@@ -33,6 +36,12 @@ static struct ap_station *pending;
 static uint8_t station_limit;
 static uint8_t ap_mac[6];
 static uint8_t association_response;
+#if defined(SOC_BK7238) && CFG_SOC_NAME == SOC_BK7238
+static bool secured;
+extern void urt_ap_join(uint8_t vif, uint8_t index, const uint8_t *mac);
+extern void urt_ap_leave(void);
+extern bool urt_ap_accept(const uint8_t *ies, uint16_t length);
+#endif
 static uintptr_t probe_serial;
 static const uint8_t ap_rates[] = { 130, 132, 139, 150, 12, 18, 24, 36, 48, 72, 96, 108 };
 
@@ -54,6 +63,11 @@ int urt_rw_ap_start(uint8_t vif, uint8_t channel, uint8_t *beacon, uint16_t size
         size - tim_offset < 6 || max_clients > NX_REMOTE_STA_MAX)
         return -1;
 
+#if defined(SOC_BK7238) && CFG_SOC_NAME == SOC_BK7238
+    if (tim_offset < 36)
+        return -1;
+#endif
+
     struct apm_start_req *req = ke_msg_alloc(APM_START_REQ, TASK_APM, TASK_API, sizeof(*req));
     if (!req)
         return -1;
@@ -71,6 +85,11 @@ int urt_rw_ap_start(uint8_t vif, uint8_t channel, uint8_t *beacon, uint16_t size
     req->bcn_int = 100;
     req->ctrl_port_ethertype = 0x8e88;
     req->vif_idx = vif;
+#if defined(SOC_BK7238) && CFG_SOC_NAME == SOC_BK7238
+    secured = (beacon[34] & 0x10) != 0;
+    if (secured)
+        req->flags = WPA_WPA2_IN_USE | CONTROL_PORT_HOST;
+#endif
     station_limit = max_clients;
     pending = NULL;
     for (uint8_t i = 0; i < station_limit; ++i)
@@ -153,6 +172,10 @@ static int reply(uint8_t vif, uint8_t subtype, const uint8_t *station, uint8_t s
     else
     {
         frame[24] = 0x21;
+#if defined(SOC_BK7238) && CFG_SOC_NAME == SOC_BK7238
+        if (secured)
+            frame[24] |= 0x10;
+#endif
         frame[26] = status;
         if (!status)
         {
@@ -186,6 +209,10 @@ static void remove_station(struct ap_station *slot, uint32_t now)
 {
     if (!slot->removing && !rw_msg_send_me_sta_del(slot->index, false))
     {
+#if defined(SOC_BK7238) && CFG_SOC_NAME == SOC_BK7238
+        if (secured)
+            urt_ap_leave();
+#endif
         slot->removing = true;
         slot->since = now;
     }
@@ -239,7 +266,13 @@ int urt_rw_ap_poll(uint8_t vif)
 
         const struct sta_info_tag *entry = sta_mgmt_get_sta(slot->mac);
         if (!entry || !entry->valid || entry->staid != slot->index || entry->inst_nbr != vif)
+        {
+#if defined(SOC_BK7238) && CFG_SOC_NAME == SOC_BK7238
+            if (secured)
+                urt_ap_leave();
+#endif
             slot->index = no_station;
+        }
         else
         {
             if (slot->removing)
@@ -260,7 +293,11 @@ int urt_rw_ap_poll(uint8_t vif)
                     if (++probe_serial == 0)
                         ++probe_serial;
                     slot->probe = probe_serial;
+#if defined(SOC_BK7238) && CFG_SOC_NAME == SOC_BK7238
+                    if (txl_frame_send_null_frame(slot->index, confirm_probe, (void *)slot->probe, 0) != CO_OK)
+#else
                     if (txl_frame_send_null_frame(slot->index, confirm_probe, (void *)slot->probe) != CO_OK)
+#endif
                         slot->probe = 0;
                 }
             }
@@ -288,6 +325,11 @@ int urt_rw_ap_manage(uint8_t vif, const uint8_t *frame, uint16_t length)
         if (length < ((frame[0] & 0x20) ? 34 : 28))
             return 0;
         uint8_t response = (frame[0] & 0x20) | 0x10;
+#if defined(SOC_BK7238) && CFG_SOC_NAME == SOC_BK7238
+        uint16_t offset = (frame[0] & 0x20) ? 34 : 28;
+        if (secured && !urt_ap_accept(frame + offset, length - offset))
+            return reply(vif, response, station, 40, 0);
+#endif
         struct ap_station *slot = find_station(station);
         if (slot)
         {
@@ -360,10 +402,24 @@ bool urt_rw_ap_station_message(uint8_t vif, const struct ke_msg *message)
     if (slot->index != no_station)
     {
         slot->since = urt_rw_ap_seconds();
-        rw_msg_me_set_control_port_req(true, slot->index);
+#if defined(SOC_BK7238) && CFG_SOC_NAME == SOC_BK7238
+        if (!secured)
+#endif
+            rw_msg_me_set_control_port_req(true, slot->index);
     }
     else
         urt_rw_ap_warn(ap_sdk_rejected, confirmation->status);
-    reply(vif, association_response, slot->mac, slot->index == no_station ? 17 : 0, station_aid(slot));
+    int result = reply(vif, association_response, slot->mac, slot->index == no_station ? 17 : 0, station_aid(slot));
+#if defined(SOC_BK7238) && CFG_SOC_NAME == SOC_BK7238
+    if (secured && slot->index != no_station)
+    {
+        if (result)
+            remove_station(slot, urt_rw_ap_seconds());
+        else
+            urt_ap_join(vif, slot->index, slot->mac);
+    }
+#else
+    (void)result;
+#endif
     return true;
 }

@@ -387,7 +387,7 @@ ifdef PROCESSOR
   else ifeq ($(PROCESSOR),qingke-v4f)
       ARCH  = riscv
       MARCH = rv32imafc
-      MATTR = +m,+a,+f,+c,+relax,+save-restore
+      MATTR = +m,+a,+f,+c
       MABI  = ilp32f
       OS ?= baremetal
   else ifeq ($(PROCESSOR),esp32c6)
@@ -408,6 +408,10 @@ ifdef PROCESSOR
       MARCH = mips32r2
       OS ?= baremetal
   endif
+endif
+
+ifneq ($(filter bl808 bl808_d0 bl618,$(PLATFORM))$(filter qingke-v4f,$(PROCESSOR)),)
+    MATTR := $(MATTR),+relax,+save-restore
 endif
 
 ifndef BUILDNAME

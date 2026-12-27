@@ -6,9 +6,11 @@ version (AmebaWlan):
 
 import core.volatile;
 import urt.driver.ameba.wlan_control : rtw_hal_set_hwreg;
+import urt.driver.ameba.wlan_power : hold_radio, RadioUser, release_radio;
 import urt.driver.ameba.wlan_wpa : adapter;
 import urt.driver.vendor_tasks : task_create, task_sleep;
 import urt.driver.wifi : Wifi, WifiRawRxCallback;
+import urt.log : log_warning;
 import urt.mem.alloc : alloc, free;
 
 nothrow @nogc:
@@ -134,8 +136,21 @@ void keep_capturing(ubyte* a)
 
 extern(C) void run_monitor(void*)
 {
+    enum int wake_retry_ms = 1000;
     auto a = adapter(0);
-    if (receiver && a)
+    bool held, warned;
+    while (receiver && a)
+    {
+        held = hold_radio(RadioUser.capture);
+        if (held)
+            break;
+        if (!warned)
+            log_warning("wifi", "the radio did not wake for monitor mode, retrying");
+        warned = true;
+        task_sleep(wake_retry_ms);
+    }
+    // The capture may have been cancelled while the radio woke.
+    if (held && receiver)
     {
         // The driver assumes a 40 MHz capture when it is built for one, and never restores the setting.
         const ushort width = *cast(ushort*)(a + bandwidth);
@@ -155,6 +170,8 @@ extern(C) void run_monitor(void*)
             b[capturing] = 0;
         _promisc_set(0, null, 0);
     }
+    if (held)
+        release_radio(RadioUser.capture);
     active = false;
 }
 

@@ -100,17 +100,6 @@ SECTIONS
         _dtcm_data_end = .;
     } > FAST_RAM
 
-    .tdata : ALIGN(4)
-    {
-        _tdata_start = .;
-        *(.tdata .tdata.*)
-        _tdata_end = .;
-    } > SRAM AT > FLASH
-
-    _tdata_load = LOADADDR(.tdata);
-    /* ARM EABI thread pointer precedes the aligned static TLS block. */
-    _tls_base = ((SIZEOF(.tdata) ? ADDR(.tdata) : ADDR(.tbss)) - 8) & ~(MAX(ALIGNOF(.tdata), ALIGNOF(.tbss)) - 1);
-
     .data : ALIGN(4)
     {
         _data_start = .;
@@ -120,12 +109,25 @@ SECTIONS
 
     _data_load = LOADADDR(.data);
 
-    _ram_image_load = _tdata_load;
-    _ram_image_start = _tdata_start;
-    _ram_image_end = _data_end;
+    /* Startup copies or inflates both sections as one image. Keep any
+       padding before aligned TLS identical in flash and in SRAM. */
+    .tdata : AT(_data_load + (ADDR(.tdata) - ADDR(.data))) ALIGN(4)
+    {
+        _tdata_start = .;
+        *(.tdata .tdata.*)
+        _tdata_end = .;
+    } > SRAM
 
-    /* Inflate input cannot extend beyond the original final load region. */
-    _flash_end = LOADADDR(.data) + SIZEOF(.data);
+    _tdata_load = ADDR(.tdata);
+    /* ARM EABI thread pointer precedes the aligned static TLS block. */
+    _tls_base = ((SIZEOF(.tdata) ? ADDR(.tdata) : ADDR(.tbss)) - 8) & ~(MAX(ALIGNOF(.tdata), ALIGNOF(.tbss)) - 1);
+
+    _ram_image_load = _data_load;
+    _ram_image_start = _data_start;
+    _ram_image_end = _tdata_end;
+
+    /* End of the unpacked load image. The stored image ends by _image_limit. */
+    _flash_end = LOADADDR(.tdata) + SIZEOF(.tdata);
     __ram_load_addr = _data_load;
     __ram_data_start__ = _data_start;
     __ram_data_end__ = _data_end;
@@ -137,15 +139,22 @@ SECTIONS
         _tbss_end = .;
     } > SRAM
 
-    .bss (NOLOAD) : ALIGN(4)
+    /* GNU ld does not advance the normal SRAM cursor for TLS NOBITS.
+       Reserve the bootstrap thread's zero-filled TLS before ordinary BSS. */
+    _bootstrap_zero_start = _tbss_start;
+    .bss ALIGN(_tbss_end, 8) (NOLOAD) :
     {
         __bss_start__ = .;
         _bss_start = .;
         *(.bss .bss.*)
         *(COMMON)
+        . = ALIGN(4);
         _bss_end = .;
         __bss_end__ = .;
     } > SRAM
+
+    ASSERT(_ram_image_end <= _bootstrap_zero_start && _tbss_end <= _bss_start,
+           "bootstrap TLS overlaps the initializer or BSS")
 
     /* @persist: never zeroed or loaded; prior contents survive a reset. */
     .persist (NOLOAD) : ALIGN(8)

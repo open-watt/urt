@@ -1,6 +1,6 @@
-# μRT (urt)
+# Î¼RT (urt)
 
-μRT (microRuntime) is a small and lightweight runtime library for the D programming language, designed for realtime and embedded systems. It is an alternative to the standard D runtime (druntime) and Phobos standard library, with a focus on minimalism, performance, and predictability.
+Î¼RT (microRuntime) is a small and lightweight runtime library for the D programming language, designed for realtime and embedded systems. It is an alternative to the standard D runtime (druntime) and Phobos standard library, with a focus on minimalism, performance, and predictability.
 
 ## Features
 
@@ -14,6 +14,11 @@ Add `OS=freertos` to the normal STM32H7 or RP2350 make command. The first
 build uses Python 3 with tarfile data filters to download and verify
 FreeRTOS-Kernel V11.2.0. For offline builds set `FREERTOS_KERNEL` to an
 extracted copy of that version. Bare-metal builds skip the download.
+
+For BK7238 use the same OS selector. The ARM968E-S port uses Timer1 for
+the kernel tick and saves the task on IRQ or software interrupt entry.
+Keep the TLS initializer adjacent to the zero-filled TLS block. The linker
+checks the per-task allocation and preserves padding in the packed image.
 
 Compile native tasks against the same FreeRTOSConfig.h and port flags as the
 kernel. The single-core scheduler runs at 1 kHz. The application starts at
@@ -36,7 +41,7 @@ task stack later when the idle task runs.
 
 Set `CONFIG_FREERTOS_TASK_NOTIFICATION_ARRAY_ENTRIES=2` or higher and regenerate
 `sdkconfig` when upgrading an existing build. The application keeps notification
-index 0 for wakeups. μRT reserves index 1 for cooperative fibre handoffs.
+index 0 for wakeups. Î¼RT reserves index 1 for cooperative fibre handoffs.
 The extra notification value and state use RAM in each task control block.
 
 ## Getting Started

@@ -2,12 +2,15 @@ RTOS_TLS_BYTES := 4352
 DFLAGS := $(DFLAGS) -L--defsym=__urt_task_tls_capacity=$(RTOS_TLS_BYTES)
 rtos_default_goal := $(.DEFAULT_GOAL)
 ifndef FREERTOS_KERNEL
-    FREERTOS_KERNEL := $(URT_ROOT)obj/FreeRTOS-Kernel-11.2.0
+    FREERTOS_KERNEL := $(URT_ROOT)obj/FreeRTOS-Kernel-11.2.0-bk7238
     RTOS_STAMP := $(FREERTOS_KERNEL)/.verified
 endif
 RTOS_CONFIG := $(URT_ROOT)platforms/freertos
 RTOS_PORT := $(FREERTOS_KERNEL)/portable/GCC/$(RTOS_PORT_NAME)
 RTOS_NAMES := tasks queue list event_groups port portasm adapter
+ifeq ($(RTOS_PORT_NAME),ARM7_LPC2000)
+RTOS_NAMES := tasks queue list event_groups bk7238_port adapter
+endif
 ifeq ($(RTOS_PORT_NAME),ARM_CM7/r0p1)
 # Cortex-M7 includes PendSV and SVC in port.c.
 RTOS_NAMES := $(filter-out portasm,$(RTOS_NAMES))

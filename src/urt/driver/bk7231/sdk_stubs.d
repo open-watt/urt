@@ -5,8 +5,13 @@ version (unittest):
 
 extern(C) nothrow @nogc:
 
-__gshared void* pxCurrentTCB;
-__gshared uint ulCriticalNesting;
+version (StockFreeRTOS) {}
+else
+{
+    __gshared void* pxCurrentTCB;
+    __gshared uint ulCriticalNesting;
+    void vTaskSwitchContext() {}
+}
 
 void bk_misc_check_start_type()
 {
@@ -167,9 +172,6 @@ void set_printf_port(ubyte)
 {
 }
 
-void vTaskSwitchContext()
-{
-}
 
 void wifi_get_mac_address(void*, ubyte)
 {

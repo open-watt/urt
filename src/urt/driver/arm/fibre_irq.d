@@ -1,6 +1,7 @@
 module urt.driver.arm.fibre_irq;
 
 version (Beken):
+version (BareMetal):
 
 import ldc.attributes : target;
 

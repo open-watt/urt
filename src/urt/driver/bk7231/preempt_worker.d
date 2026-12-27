@@ -1,6 +1,7 @@
 module urt.driver.bk7231.preempt_worker;
 
 version (Beken):
+version (BareMetal):
 
 import core.volatile;
 

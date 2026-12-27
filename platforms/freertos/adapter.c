@@ -17,9 +17,11 @@ void urt_init_tls(UrtTLS *block)
 
 int *urt_errno_location(void) { return &errno; }
 
+#ifndef BK7238
 // Kernel objects share the locked uRT TLSF pool.
 void *pvPortMalloc(size_t size) { return malloc(size); }
 void vPortFree(void *ptr) { free(ptr); }
+#endif
 
 _Static_assert(sizeof(TickType_t) == 4 && sizeof(BaseType_t) == 4, "uRT ABI");
 _Static_assert(configTASK_NOTIFICATION_ARRAY_ENTRIES >= 2, "reactor and fibre need separate slots");
@@ -37,13 +39,22 @@ BaseType_t urt_task_create(TaskFunction_t entry, const char *name, uint32_t byte
 
 void urt_yield_from_isr(void)
 {
+#ifdef BK7238
+    extern void bk_request_switch(void);
+    bk_request_switch();
+#else
     portYIELD_FROM_ISR(pdTRUE);
+#endif
 }
 
 static void halt(void)
 {
     taskDISABLE_INTERRUPTS();
+#ifdef BK7238
+    for (;;) portNOP();
+#else
     for (;;) __asm volatile ("wfi");
+#endif
 }
 
 void vApplicationStackOverflowHook(TaskHandle_t task, char *name)

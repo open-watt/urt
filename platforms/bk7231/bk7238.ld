@@ -16,3 +16,4 @@ _image_limit = ORIGIN(FLASH) + 0x10FFA0;
 REGION_ALIAS("CODE_RAM", ITCM);
 REGION_ALIAS("FAST_RAM", SRAM);
 INCLUDE bk7231_common.ld
+ASSERT(!DEFINED(__urt_task_tls_capacity) ? 1 : (_tbss_end - _tls_base <= __urt_task_tls_capacity && MAX(ALIGNOF(.tdata), ALIGNOF(.tbss)) <= 16), "FreeRTOS TLS capacity")

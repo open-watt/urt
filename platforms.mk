@@ -159,6 +159,9 @@ else ifeq ($(PLATFORM),bl618)
     PROCESSOR := e907
     OS = baremetal
 else ifneq ($(filter $(BK7231_PLATFORMS),$(PLATFORM)),)
+    ifeq ($(PLATFORM),bk7238)
+        RTOS_PORT_NAME := ARM7_LPC2000
+    endif
     # Beken ARM968E-S family (ARMv5TE)
     BUILDNAME := $(PLATFORM)
     PROCESSOR := arm968e-s
@@ -836,7 +839,9 @@ ifeq ($(COMPILER),ldc)
             DFLAGS := $(DFLAGS) -mcpu=$(MARCH)
         endif
     else ifeq ($(ARCH),arm)
-        ifeq ($(OS),baremetal)
+        ifneq ($(and $(filter bk7238,$(PLATFORM)),$(URT_STOCK_KERNEL)),)
+            DFLAGS := $(DFLAGS) -mtriple=thumbv5te-none-eabi -float-abi=soft
+        else ifeq ($(OS),baremetal)
           ifeq ($(MARCH),arm968e-s)
             # ARMv5TE has no atomic instructions -- single-thread model
             # makes LLVM lower atomics to plain loads/stores
@@ -941,7 +946,7 @@ ifeq ($(COMPILER),ldc)
         BAREMETAL_SRCS := start.S
       else ifneq ($(filter $(BK7231_PLATFORMS),$(PLATFORM)),)
         BAREMETAL_DIR  := $(URT_SRCDIR)/urt/driver/bk7231
-        BAREMETAL_SRCS := start.S boot_handlers.S $(if $(filter-out bk7238,$(PLATFORM)),portasm.s)
+        BAREMETAL_SRCS := start.S boot_handlers.S $(if $(filter-out bk7238,$(PLATFORM)),portasm.s,$(if $(URT_STOCK_KERNEL),kernel_irq.S atomic.c))
       else ifeq ($(PLATFORM),rtl8720)
         BAREMETAL_DIR  := $(URT_SRCDIR)/urt/driver/ameba
         BAREMETAL_SRCS := start.S

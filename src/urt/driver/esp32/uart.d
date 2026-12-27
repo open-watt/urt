@@ -42,7 +42,7 @@ bool uart_hw_open(uint id, ref const UartConfig cfg, UartRxCallback rx_cb, UartT
         return false;
     _fifo_len[id] = cast(ushort)urt_uart_fifo_len(id);
     ubyte full, timeout;
-    immutable UartRxTiming timing = rx_timing(id, cfg, full, timeout);
+    immutable UartRxTiming timing = rx_timing(_fifo_len[id], cfg, full, timeout);
     byte de = cfg.rs485.enabled && cfg.rs485.de_gpio != ubyte.max ? cast(byte)cfg.rs485.de_gpio : -1;
     _ports.start(id, rx_cb, tx_cb, timing);
     if (!urt_uart_open(id, cfg.baud_rate, cfg.data_bits, cast(ubyte)cfg.stop_bits, cast(ubyte)cfg.parity,
@@ -78,7 +78,7 @@ bool uart_hw_reconfigure(uint id, ref const UartConfig cfg)
     if (cfg.rs485.enabled && (cfg.rs485.de_assert_us || cfg.rs485.de_deassert_us || cfg.rs485.turnaround_us))
         return false;
     ubyte full, timeout;
-    immutable UartRxTiming timing = rx_timing(id, cfg, full, timeout);
+    immutable UartRxTiming timing = rx_timing(_fifo_len[id], cfg, full, timeout);
     if (!urt_uart_configure(id, cfg.baud_rate, cfg.data_bits, cast(ubyte)cfg.stop_bits, cast(ubyte)cfg.parity,
                             cfg.rs485.enabled, cfg.rs485.de_active_high, full, timeout))
         return false;
@@ -125,14 +125,14 @@ __gshared ushort[num_uarts] _fifo_len;
 
 // The RX interrupt fires at the deepest threshold within the RX latency, from two so it can leave the byte the
 // timeout needs, and never past half the FIFO; the timeout counts whole characters.
-UartRxTiming rx_timing(uint id, ref const UartConfig cfg, out ubyte full, out ubyte timeout)
+UartRxTiming rx_timing(uint fifo_len, ref const UartConfig cfg, out ubyte full, out ubyte timeout)
 {
-    immutable uint limit = _fifo_len[id] / 2;
+    immutable uint limit = fifo_len / 2;
     immutable uint chars = uart_rx_chars(cfg);
     full = cast(ubyte)(chars < 2 ? 2 : chars > limit ? limit : chars);
     immutable uint tenths = cfg.rx_gap < 10 ? 10 : cfg.rx_gap;
     timeout = cast(ubyte)((tenths + 9) / 10);
-    return UartRxTiming(uart_chars_us(cfg, full), cast(ubyte)(timeout * 10));
+    return UartRxTiming(uart_chars_us(cfg, full), cast(ushort)(timeout * 10));
 }
 
 // Caller holds interrupts off, or runs in the ISR.
@@ -211,3 +211,16 @@ extern(C) nothrow @nogc
     bool urt_uart_tx_idle(uint port);
     uint urt_uart_fifo_len(uint port);
 }
+
+static assert(() {
+    UartConfig cfg;
+    ubyte full, timeout;
+    foreach (gap; 250 .. 256)
+    {
+        cfg.rx_gap = cast(ubyte)gap;
+        immutable timing = rx_timing(128, cfg, full, timeout);
+        if (timeout != (gap == 250 ? 25 : 26) || timing.gap != timeout * 10)
+            return false;
+    }
+    return true;
+}());

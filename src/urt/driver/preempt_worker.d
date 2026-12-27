@@ -1,7 +1,9 @@
 module urt.driver.preempt_worker;
 
 version (Beken)
-    version = SlicedWorker;
+{
+    version (BareMetal) version = SlicedWorker;
+}
 else version (CortexMPreemptibleWorker)
     version = SlicedWorker;
 else version (BL618)

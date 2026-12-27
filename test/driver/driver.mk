@@ -8,7 +8,7 @@ ifneq ($(COMPILER),ldc)
 endif
 
 DRIVER_DIR := test/driver
-DRIVER_BACKENDS := stm32f4 stm32f7 stm32h7 rp2350 bl808_m0 bl808_d0 bl618 mt7621 bk7231
+DRIVER_BACKENDS := stm32f4 stm32f7 stm32h7 rp2350 bl808_m0 bl808_d0 bl618 mt7621 bk7231 bk7258 bk7239n
 
 DRIVER_COMMON := $(DRIVER_DIR)/contract.d $(DRIVER_DIR)/model/cpu.d $(DRIVER_DIR)/model/line.d \
     $(DRIVER_DIR)/model/volatile.d $(DRIVER_DIR)/model/alloc.d src/object.d src/core/atomic.d src/urt/package.d
@@ -24,6 +24,8 @@ driver_bl808_d0 := $(VERSION_FLAG)Bouffalo $(VERSION_FLAG)BL808 $(VERSION_FLAG)B
 driver_bl618 := $(VERSION_FLAG)Bouffalo $(VERSION_FLAG)BL618 $(DRIVER_DIR)/bouffalo/mcu_irq.d $(DRIVER_DIR)/bouffalo/fixture.d
 driver_mt7621 := $(VERSION_FLAG)MT7621 $(DRIVER_DIR)/mt7621/package.d $(DRIVER_DIR)/mt7621/irq.d $(DRIVER_DIR)/mt7621/netcon.d $(DRIVER_DIR)/mt7621/fixture.d
 driver_bk7231 := $(VERSION_FLAG)Beken $(VERSION_FLAG)BK7231 $(VERSION_FLAG)BK7231N $(DRIVER_DIR)/bk7231/alloc.d $(DRIVER_DIR)/bk7231/irq.d $(DRIVER_DIR)/bk7231/fixture.d
+driver_bk7258 := $(VERSION_FLAG)BK7258 $(DRIVER_DIR)/bk7258/package.d $(DRIVER_DIR)/bk7258/irq.d $(DRIVER_DIR)/bk7258/fixture.d
+driver_bk7239n := $(VERSION_FLAG)BK7239N $(driver_bk7258)
 
 .PHONY: driver-contract
 driver-contract:
@@ -40,6 +42,8 @@ driver-contract:
 	        bl618)    flags='$(driver_bl618)' ;; \
 	        mt7621)   flags='$(driver_mt7621)' ;; \
 	        bk7231)   flags='$(driver_bk7231)' ;; \
+	        bk7258)   flags='$(driver_bk7258)' ;; \
+	        bk7239n)  flags='$(driver_bk7239n)' ;; \
 	    esac; \
 	    "$(DC)" $(filter-out -unittest,$(DFLAGS)) -i $$flags $(DRIVER_COMMON) -of$(TARGETDIR)/contract-$$b$(if $(filter windows,$(OS)),.exe) -od$(OBJDIR)/contract-$$b; \
 	    ./$(TARGETDIR)/contract-$$b$(if $(filter windows,$(OS)),.exe); \

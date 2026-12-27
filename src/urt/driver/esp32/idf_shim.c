@@ -6,6 +6,9 @@
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#if configTASK_NOTIFICATION_ARRAY_ENTRIES < 2
+#error "uRT fibres need CONFIG_FREERTOS_TASK_NOTIFICATION_ARRAY_ENTRIES >= 2. Regenerate sdkconfig."
+#endif
 #include "driver/uart.h"
 #include "driver/ledc.h"
 #include "esp_timer.h"

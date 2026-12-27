@@ -142,7 +142,28 @@ alias Timer2Callback = void function() @nogc nothrow;
 
 // Timer1 is relative and repeats until disabled. The shared dispatcher
 // checks the absolute deadline after each interval, including long waits.
-void timer_compare_arm(ulong deadline)
+version (StockFreeRTOS)
+{
+    private __gshared ulong nextTick = ulong.max, alarm = ulong.max;
+    private enum tickPeriod = mtime_freq_hz / 1000;
+    private extern(C) void bk_tick();
+
+    extern(C) void bk_start_tick()
+    {
+        nextTick = mtime_read() + tickPeriod;
+        timer_compare_arm(alarm);
+    }
+
+    void timer_compare_arm(ulong deadline)
+    {
+        auto guard = irq_critical();
+        alarm = deadline;
+        program_timer(deadline < nextTick ? deadline : nextTick);
+    }
+}
+else alias timer_compare_arm = program_timer;
+
+void program_timer(ulong deadline)
 {
     auto guard = irq_critical();
     immutable ctl = reg_read(TIMER0_2_CTL) & ~(INT_FLAG_MASK | TIMER1_EN);
@@ -211,7 +232,24 @@ private void timer_isr(uint) nothrow @nogc
             ++timer_high;
     }
     if (pending & TIMER1_INT)
-        timer_compare_fired();
+    {
+        version (StockFreeRTOS)
+        {
+            const now = mtime_read();
+            while (now >= nextTick)
+            {
+                nextTick += tickPeriod;
+                bk_tick();
+            }
+            if (now >= alarm)
+            {
+                alarm = ulong.max;
+                timer_compare_fired();
+            }
+            timer_compare_arm(alarm);
+        }
+        else timer_compare_fired();
+    }
     if ((pending & TIMER2_INT) && timer2_callback)
         timer2_callback();
 

@@ -25,8 +25,11 @@ _image_vectors:
 
     b       .Lafter_signature
     .org    0x100
-    .word   0x32374b42
-    .word   0x00003133
+#ifdef BK7238
+    .ascii  "BK7238\0\0"
+#else
+    .ascii  "BK7231\0\0"
+#endif
 .Lafter_signature:
     b       Reset_Handler
 
@@ -84,9 +87,9 @@ Reset_Handler:
     b       .Lram_done
 
 .Lram_copy:
-    ldr     r0, =_tdata_start
-    ldr     r1, =_tdata_load
-    ldr     r2, =_data_end
+    ldr     r0, =_ram_image_start
+    ldr     r1, =_ram_image_load
+    ldr     r2, =_ram_image_end
 .Lram_copy_words:
     sub     r3, r2, r0
     cmp     r3, #4
@@ -124,7 +127,8 @@ Reset_Handler:
     cmp     r0, r2
     blo     .Litcm_copy
 
-    ldr     r0, =_bss_start
+    /* Both initializer paths share this reset of bootstrap TLS and BSS. */
+    ldr     r0, =_bootstrap_zero_start
     ldr     r2, =_bss_end
     mov     r3, #0
     b       .Lbss_check
@@ -150,7 +154,11 @@ Reset_Handler:
     mov     r0, #0
     mov     r1, #0
     mov     fp, #0
+#ifdef URT_FREERTOS
+    bl      urt_start_scheduler
+#else
     bl      main
+#endif
 
 .Lhalt:
     b       .Lhalt
@@ -159,6 +167,11 @@ Reset_Handler:
     .global __aeabi_read_tp
     .type __aeabi_read_tp, %function
 __aeabi_read_tp:
+#ifdef URT_FREERTOS
+    ldr     r0, =urt_thread_pointer
+    ldr     r0, [r0]
+#else
     ldr     r0, =_tls_base
+#endif
     bx      lr
     .size __aeabi_read_tp, . - __aeabi_read_tp

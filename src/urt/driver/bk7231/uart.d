@@ -1,4 +1,4 @@
-// BK7231N and BK7231T: UART1 (the console) and UART2, 128-byte FIFOs. Registers and init order follow the
+// BK7231N, BK7231T and BK7238: UART1 (the console) and UART2, 128-byte FIFOs. Registers and init order follow the
 // Beken SDK, platforms/bk7231n/bk7231n_os/beken378/driver/uart/uart.h and uart_bk.c.
 module urt.driver.bk7231.uart;
 
@@ -69,7 +69,7 @@ private enum : uint
     FIFO_TX_THRESHOLD_MASK = 0xFF,
     FIFO_RX_THRESHOLD_POS  = 8,       // 8 bits
     FIFO_RX_THRESHOLD_MASK = 0xFF << 8,
-    FIFO_RX_STOP_TIME_POS  = 16,      // 3 bits: 0=32, 1=64, 2=128, 3=256 clks
+    FIFO_RX_STOP_TIME_POS  = 16,      // 2 bits: 0=32, 1=64, 2=128, 3=256 clks
     FIFO_RX_STOP_TIME_MASK = 0x3 << 16,
 }
 
@@ -196,12 +196,13 @@ bool uart_hw_init(uint id, UartConfig cfg)
     icu_uart_clock_enable(id);
     if (!gpio_setup_uart_pins(id, cfg))
         return false;
-    reg_write(base + REG_CONFIG, 0);
+    version (BK7238) {}
+    else reg_write(base + REG_CONFIG, 0);
 
     // the idle-stop interrupt delivers any sub-threshold tail
     reg_write(base + REG_FIFO_CONFIG,
         (SDK_TX_FIFO_THRESHOLD << FIFO_TX_THRESHOLD_POS)
-      | (rx_threshold(cfg)     << FIFO_RX_THRESHOLD_POS)
+      | (rx_setting(cfg)       << FIFO_RX_THRESHOLD_POS)
       | (SDK_RX_STOP_DETECT    << FIFO_RX_STOP_TIME_POS));
 
     uint flow = 0;
@@ -223,6 +224,13 @@ bool uart_hw_init(uint id, UartConfig cfg)
     if (cfg.stop_bits == StopBits.two)
         config |= CFG_STOP_LEN_2;
     config |= (div - 1) << CFG_CLK_DIV_POS;
+    version (BK7238)
+    {
+        // A drive-mode change alone must not flush the active transmitter.
+        if (reg_read(base + REG_CONFIG) == config)
+            return true;
+        reg_write(base + REG_CONFIG, 0);
+    }
     reg_write(base + REG_CONFIG, config);
     return true;
 }
@@ -231,11 +239,20 @@ bool uart_hw_open(uint id, ref const UartConfig cfg, UartRxCallback rx_cb, UartT
 {
     if (!_ports.acquire(id, cfg))
         return false;
+    // The polled boot console can still be shifting its last log line.
+    if (id == 0 && (reg_read(uart_bases[id] + REG_CONFIG) & CFG_TX_ENABLE))
+    {
+        _char_ticks[id] = cast(uint)usecs(uart_chars_us(UartConfig.init, 1) + 1).ticks;
+        _fifo_empty[id] = false;
+        for (uint i; i < puts_stall_spins && !tx_idle(id); ++i)
+        {}
+    }
     if (!uart_hw_init(id, cfg))
     {
         _ports.release(id);
         return false;
     }
+    version (BK7238) use_dma[id] = cfg.drive_mode == DriveMode.auto_;
     _ports.start(id, rx_cb, tx_cb, line_timing(id, cfg));
     _fifo_empty[id] = false;
     irq_handler_set(uart_irq[id], &uart_isr);
@@ -245,6 +262,18 @@ bool uart_hw_open(uint id, ref const UartConfig cfg, UartRxCallback rx_cb, UartT
 }
 
 void uart_hw_close(uint id)
+{
+    version (BK7238)
+    {
+        auto guard = irq_critical();
+        cancel_tx(id);
+        close_port(id);
+    }
+    else
+        close_port(id);
+}
+
+private void close_port(uint id)
 {
     immutable uint base = uart_bases[id];
     reg_write(base + REG_INT_ENABLE, 0);
@@ -274,9 +303,10 @@ bool uart_hw_reconfigure(uint id, ref const UartConfig cfg)
         immutable uint enabled = reg_read(uart_bases[id] + REG_INT_ENABLE);
         if (!uart_hw_init(id, cfg))
             return false;
+        version (BK7238) use_dma[id] = cfg.drive_mode == DriveMode.auto_;
+        _ports.reconfigure(id, cfg, line_timing(id, cfg));
         reg_write(uart_bases[id] + REG_INT_ENABLE, enabled);
     }
-    _ports.reconfigure(id, cfg, line_timing(id, cfg));
     _ports.kick(id);
     return true;
 }
@@ -337,10 +367,87 @@ uint divisor(uint baud) pure
     return d >= 2 && d <= 0x2000 && uart_rate_close(baud, uart_clock_hz, d) ? cast(uint)d : 0;
 }
 
-uint rx_threshold(ref const UartConfig cfg)
+uint rx_threshold(ref const UartConfig cfg) pure
 {
     immutable uint chars = uart_rx_chars(cfg);
+    version (BK7238)
+        if (chars < 5)
+            return 5;
     return chars < FIFO_DEPTH / 2 ? chars : FIFO_DEPTH / 2;
+}
+
+uint rx_setting(ref const UartConfig cfg) pure
+{
+    // On BK7238 the RX interrupt asserts at the programmed count plus four bytes. Zero stalls the port on open.
+    version (BK7238)
+        return rx_threshold(cfg) - 4;
+    else
+        return rx_threshold(cfg);
+}
+
+version (BK7238)
+{
+    // Channels 0 and 1 serve UART1 and UART2. The page stays queued until
+    // completion, including while the UART is paused for reconfiguration.
+    enum uint gdma = 0x0080_9000;
+    enum uint dma_status = gdma + 0xE0;
+    enum uint dma_irq = 15;
+    __gshared uint[num_uarts] dma_length;
+    __gshared bool[num_uarts] use_dma;
+
+    bool start_tx(uint id, const(ubyte)[] bytes)
+    {
+        // Byte reads from SRAM advance by a full word on BK7238.
+        immutable address = cast(uint)bytes.ptr;
+        if (!use_dma[id] || bytes.length < FIFO_DEPTH || ((address | bytes.length) & 3) ||
+            address < 0x0040_0000 || address > 0x0044_0000 - bytes.length)
+            return false;
+        immutable channel = gdma + id * 32;
+        reg_write(ICU_PERI_CLK_PWD, reg_read(ICU_PERI_CLK_PWD) & ~(1u << 15));
+        irq_handler_set(dma_irq, &dma_isr);
+        irq_line_enable(dma_irq);
+        reg_write(dma_status, 1u << id);
+        reg_write(channel + 4, uart_bases[id] + REG_FIFO_PORT);
+        reg_write(channel + 8, address);
+        reg_write(channel + 28, (4 + id) << 4);
+        dma_length[id] = bytes.length;
+        _fifo_empty[id] = false;
+        enum uint word_reads = 2 << 4, increment_source = 1 << 8, finish_irq = 2, enable = 1;
+        reg_write(channel, ((bytes.length - 1) << 16) | word_reads | increment_source | finish_irq | enable);
+        return true;
+    }
+
+    void cancel_tx(uint id)
+    {
+        if (!dma_length[id])
+            return;
+        immutable channel = gdma + id * 32;
+        reg_write(channel, 0);
+        // Never return an active DMA source page to the allocator.
+        foreach (i; 0 .. 1024)
+            if (!(reg_read(channel) & 1))
+                break;
+        if (reg_read(channel) & 1)
+            assert(0, "BK7238 UART DMA did not stop");
+        reg_write(dma_status, 1u << id);
+        dma_length[id] = 0;
+    }
+
+    void dma_isr(uint)
+    {
+        immutable pending = reg_read(dma_status) & 3;
+        reg_write(dma_status, pending);
+        foreach (id; 0 .. num_uarts)
+        {
+            if ((pending & (1u << id)) && dma_length[id])
+            {
+                immutable n = dma_length[id];
+                dma_length[id] = 0;
+                _ports.tx_advance(id, n);
+                tx_fill(id);
+            }
+        }
+    }
 }
 
 // TX_FIFO_NEED_WRITE never fires on this part, as the vendor's busy-wait in uart_write_byte suggests, so Timer2
@@ -348,12 +455,18 @@ uint rx_threshold(ref const UartConfig cfg)
 // Caller holds interrupts off, or runs in the ISR.
 void tx_fill(uint id)
 {
+    version (BK7238)
+        if (dma_length[id])
+            return;
     immutable uint base = uart_bases[id];
     while (reg_read(base + REG_FIFO_STATUS) & STAT_FIFO_WR_READY)
     {
         const(ubyte)[] bytes = _ports.tx_bytes(id);
         if (!bytes.length)
             break;
+        version (BK7238)
+            if (start_tx(id, bytes))
+                break;
         size_t n;
         while (n < bytes.length && (reg_read(base + REG_FIFO_STATUS) & STAT_FIFO_WR_READY))
             reg_write(base + REG_FIFO_PORT, bytes[n++]);
@@ -369,6 +482,9 @@ void arm_refill()
     uint period = 0;
     foreach (i; 0 .. num_uarts)
     {
+        version (BK7238)
+            if (dma_length[i])
+                continue;
         if (_ports.tx_queued(i) && (!period || _refill_ticks[i] < period))
             period = _refill_ticks[i];
     }
@@ -436,6 +552,15 @@ void uart_isr(uint irq)
 
 unittest
 {
+    version (BK7238)
+    {
+        UartConfig cfg;
+        assert(rx_setting(cfg) == 1 && rx_threshold(cfg) == 5);
+        cfg.rx_latency_us = 1400;
+        assert(rx_setting(cfg) == 12 && rx_threshold(cfg) == 16);
+        cfg.rx_latency_us = 10_000;
+        assert(rx_setting(cfg) == 60 && rx_threshold(cfg) == 64);
+    }
     assert(divisor(115_200) == 226, "115200 from 26 MHz");
     assert(!divisor(1200) && divisor(3200) == 8125, "the 13-bit divisor floors the rate near 3.2 kbaud");
 }

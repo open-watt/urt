@@ -15,11 +15,15 @@ extern(C) bool unpack_ram()
 {
     import urt.zip : uncompress;
 
-    const(ubyte)* src = &_tdata_load;
-    size_t available = cast(size_t)&_flash_end - cast(size_t)src;
-    size_t length = cast(size_t)&_data_end - cast(size_t)&_tdata_start;
+    const(ubyte)* src = &_ram_image_load;
+    // Deflate may expand. Bound the source by the packed partition,
+    // independently of the destination size used by raw startup.
+    if (cast(size_t)src >= cast(size_t)&_image_limit)
+        return false;
+    size_t available = cast(size_t)&_image_limit - cast(size_t)src;
+    size_t length = cast(size_t)&_ram_image_end - cast(size_t)&_ram_image_start;
     size_t output_length = void;
-    return uncompress(src[0 .. available], (&_tdata_start)[0 .. length], output_length) && output_length == length;
+    return uncompress(src[0 .. available], (&_ram_image_start)[0 .. length], output_length) && output_length == length;
 }
 
 extern(C) void sys_init()
@@ -30,22 +34,26 @@ extern(C) void sys_init()
     __register_frame_info(&__eh_frame_start, &__eh_frame_object);
 
     uart_hw_init(0, UartConfig.init);
-    set_printf_port(1);
-
     page_pool_init();
-    bk_misc_init_start_type();
-    vendor_driver_init();
-    version (BK7231N)
-        bk_misc_check_start_type();
-    func_init_basic();
+    version (BekenNative)
+        icu_init();
+    else
+    {
+        set_printf_port(1);
+        bk_misc_init_start_type();
+        vendor_driver_init();
+        version (BK7231N)
+            bk_misc_check_start_type();
+        func_init_basic();
+    }
 
     timer_hw_init();
-    irq_global_enable();
+    version (StockFreeRTOS) {} else irq_global_enable();
 }
 
 private:
 
-extern(C) extern __gshared ubyte _tdata_load, _tdata_start, _data_end, _flash_end;
+extern(C) extern __gshared ubyte _ram_image_load, _ram_image_start, _ram_image_end, _image_limit;
 extern(C) extern const ubyte __eh_frame_start;
 
 align((void*).alignof) ubyte[48] __eh_frame_object;
@@ -97,4 +105,34 @@ void install_exception_vectors()
     slot[4] = &do_pabort;
     slot[5] = &do_dabort;
     slot[6] = &do_reserved;
+}
+
+version (BekenNative)
+{
+    extern(C) noreturn bk_trap_udef()
+    {
+        trap_reset();
+    }
+
+    extern(C) noreturn bk_trap_dabt()
+    {
+        trap_reset();
+    }
+
+    extern(C) noreturn bk_trap_pabt()
+    {
+        trap_reset();
+    }
+
+    extern(C) noreturn bk_trap_resv()
+    {
+        trap_reset();
+    }
+
+    noreturn trap_reset()
+    {
+        import urt.driver.reset : reset_record_crash, system_reset;
+        reset_record_crash();
+        system_reset();
+    }
 }

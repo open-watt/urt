@@ -236,7 +236,11 @@ boot_reserved:
     .type do_swi, %function
 do_swi:
     ldmfd   sp!, {r0-r1}
+#if defined(BK7238) && !defined(URT_FREERTOS)
+    b       bk_trap_resv
+#else
     b       vPortYieldProcessor
+#endif
     .size do_swi, . - do_swi
 
     .balign 32
@@ -283,8 +287,12 @@ arm_worker_irq_target:
     .type do_irq, %function
 do_irq:
     ldmfd   sp!, {r0-r1}
+#ifdef URT_FREERTOS
+    b       bk_port_irq
+#else
     sub     lr, lr, #4
     stmfd   sp!, {r0-r3, r12, lr}
+    mov     r0, lr
     bl      intc_irq
     @ The worker publishes a target only when preemption is pending.
     ldr     r0, =arm_worker_irq_target
@@ -292,6 +300,7 @@ do_irq:
     cmp     r0, #0
     bxne    r0
     ldmfd   sp!, {r0-r3, r12, pc}^
+#endif
     .size do_irq, . - do_irq
 
     .balign 32

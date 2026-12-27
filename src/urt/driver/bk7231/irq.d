@@ -63,50 +63,95 @@ bool irq_clear_enable(uint irq_num)
     return prev;
 }
 
+version (unittest) version = NativeDispatch;
+else version (BekenNative) version = NativeDispatch;
 
-
-// The vendor dispatcher registers Timer IRQ during bk_timer_init. Replace
-// that handler in place; registering the occupied IRQ again leaves it intact.
-void irq_hw_attach(uint irq)
+version (NativeDispatch)
 {
-    if (!_registered[irq])
+    // Standalone images have no SDK dispatcher.
+    extern(C) void icu_init()
     {
-        auto handler = cast(VendorIsr)_trampolines[irq];
-        if (irq == timer_irq_line)
-            intc_service_change_handler(cast(ubyte)irq, handler);
-        else
-            intc_service_register(cast(ubyte)irq, irq_priority[irq], handler);
-        _registered[irq] = true;
+        volatileStore(cast(uint*)(icu_base + icu_int_enable), 0u);
+        volatileStore(cast(uint*)(icu_base + icu_global_int), 3u);
+    }
+
+    package __gshared uint interrupted_pc;
+
+    extern(C) void intc_irq(uint pc)
+    {
+        interrupted_pc = pc;
+        dispatch_pending(0x0000_FFFF);
+    }
+
+    extern(C) void intc_fiq()
+    {
+        dispatch_pending(0xFFFF_0000);
+    }
+
+    private:
+
+    void dispatch_pending(uint mask)
+    {
+        import core.bitop : bsf;
+        import urt.driver.irq : irq_dispatch;
+
+        auto status = cast(uint*)(icu_base + icu_int_status);
+        uint pending = volatileLoad(status) & mask;
+        volatileStore(status, pending);
+        while (pending)
+        {
+            irq_dispatch(bsf(pending));
+            pending &= pending - 1;
+        }
     }
 }
-
-
-private:
-
-// driver/include/intc_pub.h PRI_IRQ_*; the vendor's intended service order.
-immutable ubyte[irq_max] irq_priority = [
-    26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11,
-     0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,
-];
-
-alias VendorIsr = extern(C) void function() nothrow @nogc;
-extern(C) void intc_service_register(ubyte int_num, ubyte int_pri, VendorIsr isr);
-extern(C) void intc_service_change_handler(ubyte int_num, VendorIsr isr);
-
-__gshared bool[irq_max] _registered;
-
-void irq_trampoline(uint irq)() nothrow @nogc
+else
 {
-    import urt.driver.irq : irq_dispatch;
-    irq_dispatch(irq);
+    // The vendor dispatcher registers Timer IRQ during bk_timer_init. Replace
+    // that handler in place; registering the occupied IRQ again leaves it intact.
+    void irq_hw_attach(uint irq)
+    {
+        if (!_registered[irq])
+        {
+            auto handler = cast(VendorIsr)_trampolines[irq];
+            if (irq == timer_irq_line)
+                intc_service_change_handler(cast(ubyte)irq, handler);
+            else
+                intc_service_register(cast(ubyte)irq, irq_priority[irq], handler);
+            _registered[irq] = true;
+        }
+    }
+
+
+    private:
+
+    // driver/include/intc_pub.h PRI_IRQ_*; the vendor's intended service order.
+    immutable ubyte[irq_max] irq_priority = [
+        26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11,
+         0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,
+    ];
+
+    alias VendorIsr = extern(C) void function() nothrow @nogc;
+    extern(C) void intc_service_register(ubyte int_num, ubyte int_pri, VendorIsr isr);
+    extern(C) void intc_service_change_handler(ubyte int_num, VendorIsr isr);
+
+    __gshared bool[irq_max] _registered;
+
+    void irq_trampoline(uint irq)() nothrow @nogc
+    {
+        import urt.driver.irq : irq_dispatch;
+        irq_dispatch(irq);
+    }
+
+    __gshared immutable typeof(&irq_trampoline!0)[irq_max] _trampolines = () {
+        typeof(&irq_trampoline!0)[irq_max] t;
+        static foreach (i; 0 .. irq_max)
+            t[i] = &irq_trampoline!i;
+        return t;
+    }();
 }
 
-__gshared immutable typeof(&irq_trampoline!0)[irq_max] _trampolines = () {
-    typeof(&irq_trampoline!0)[irq_max] t;
-    static foreach (i; 0 .. irq_max)
-        t[i] = &irq_trampoline!i;
-    return t;
-}();
+private:
 
 enum uint icu_base = 0x0080_2000;
 

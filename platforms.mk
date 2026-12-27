@@ -186,6 +186,10 @@ else ifeq ($(PLATFORM),bk7239n)
     MABI := soft
     STRICT_ALIGN := 0
     OS = baremetal
+else ifeq ($(PLATFORM),rp2040)
+    BUILDNAME := rp2040
+    PROCESSOR := cortex-m0plus
+    OS = baremetal
 else ifeq ($(PLATFORM),rp2350)
     # Raspberry Pi RP2350 -- dual Cortex-M33, 150MHz, 520KB SRAM, XIP QSPI flash
     BUILDNAME := rp2350
@@ -324,6 +328,12 @@ ifdef PROCESSOR
       ARCH = arm
       MARCH = arm968e-s
       MABI = soft
+      OS ?= baremetal
+  else ifeq ($(PROCESSOR),cortex-m0plus)
+      ARCH = thumb
+      MARCH = cortex-m0plus
+      MABI = soft
+      STRICT_ALIGN := 1
       OS ?= baremetal
   else ifeq ($(PROCESSOR),cortex-m33)
       ARCH = thumb
@@ -563,7 +573,9 @@ endif
 ifneq ($(filter bk7239n bk7258,$(PLATFORM)),)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/bk7258)
 endif
-ifeq ($(PLATFORM),rp2350)
+ifeq ($(PLATFORM),rp2040)
+    URT_SOURCES := $(URT_SOURCES) $(addprefix $(URT_SRCDIR)/urt/driver/rp2/,package.d uart.d irq.d timer.d gpio.d reset.d watchdog.d flash.d bootrom.d identity.d event.d pwm.d ws2812.d)
+else ifeq ($(PLATFORM),rp2350)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/rp2)
 endif
 ifeq ($(PLATFORM),ch32v307)
@@ -652,7 +664,7 @@ endif
 ifeq ($(PLATFORM),bl618)
     DFLAGS := $(DFLAGS) -d-version=BL618 -d-version=Bouffalo -d-version=CRuntime_Picolibc
 endif
-ifneq ($(filter bk7239n bk7258 rtl8720 rp2350,$(PLATFORM)),)
+ifneq ($(filter bk7239n bk7258 rtl8720 rp2040 rp2350,$(PLATFORM)),)
     DFLAGS := $(DFLAGS) -d-version=SingleSRAM -d-version=CRuntime_Picolibc
     TLSF_DEFINES := -DTLSF_FL_INDEX_MAX=20
 endif
@@ -665,8 +677,12 @@ endif
 ifeq ($(PLATFORM),bk7239n)
     DFLAGS := $(DFLAGS) -d-version=BK7258 -d-version=BK7239N
 endif
-ifeq ($(PLATFORM),rp2350)
+ifneq ($(filter rp2040 rp2350,$(PLATFORM)),)
     DFLAGS := $(DFLAGS) -d-version=RP2
+endif
+ifeq ($(PLATFORM),rp2040)
+    DFLAGS := $(DFLAGS) -d-version=RP2040 -L--defsym=__rp2040=1
+else ifeq ($(PLATFORM),rp2350)
     DFLAGS := $(DFLAGS) -d-version=RP2350
 endif
 ifeq ($(PLATFORM),mt7621)
@@ -839,7 +855,9 @@ ifeq ($(COMPILER),ldc)
             DFLAGS := $(DFLAGS) -gcc=aarch64-linux-gnu-gcc -static -L-static
         endif
     else ifeq ($(ARCH),thumb)
-        ifeq ($(MARCH),cortex-m33)
+        ifeq ($(MARCH),cortex-m0plus)
+            DFLAGS := $(DFLAGS) -mtriple=thumbv6m-none-eabi -gcc=arm-none-eabi-gcc
+        else ifeq ($(MARCH),cortex-m33)
             DFLAGS := $(DFLAGS) -mtriple=thumbv8m.main-none-$(if $(filter soft,$(MABI)),eabi,eabihf) -gcc=arm-none-eabi-gcc
         else
             DFLAGS := $(DFLAGS) -mtriple=thumbv7em-none-eabihf -gcc=arm-none-eabi-gcc
@@ -962,9 +980,12 @@ ifeq ($(COMPILER),ldc)
       else ifneq ($(filter bk7239n bk7258,$(PLATFORM)),)
         BAREMETAL_DIR  := $(URT_SRCDIR)/urt/driver/bk7258
         BAREMETAL_SRCS := start.S
-      else ifeq ($(PLATFORM),rp2350)
+      else ifneq ($(filter rp2040 rp2350,$(PLATFORM)),)
         BAREMETAL_DIR  := $(URT_SRCDIR)/urt/driver/rp2
         BAREMETAL_SRCS := start.S
+        ifeq ($(PLATFORM),rp2040)
+          BAREMETAL_SRCS += atomic.c
+        endif
       else ifeq ($(PLATFORM),ch32v307)
         BAREMETAL_DIR  := $(URT_SRCDIR)/urt/driver/ch32
         BAREMETAL_SRCS := start.S
@@ -991,7 +1012,9 @@ ifeq ($(COMPILER),ldc)
         else ifeq ($(ARCH),thumb)
           BAREMETAL_GCC    := arm-none-eabi-gcc
           BAREMETAL_NM     := arm-none-eabi-nm
-          ifeq ($(MABI),soft)
+          ifeq ($(MARCH),cortex-m0plus)
+            BAREMETAL_CFLAGS := -mcpu=$(MARCH) -mthumb -mfloat-abi=soft -ffunction-sections
+          else ifeq ($(MABI),soft)
             BAREMETAL_CFLAGS := -mcpu=$(MARCH)+nofp -mthumb -mfloat-abi=soft
           else
             MFPU ?= fpv5-sp-d16

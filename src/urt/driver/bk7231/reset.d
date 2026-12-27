@@ -38,22 +38,44 @@ version (BK7231N)
 
 ResetCause chip_reset_cause()
 {
-    // Both SDKs cache the boot reason in bk_misc_init_start_type.
-    switch (bk_misc_get_start_type())
+    version (BekenNative)
     {
-        case 0: return ResetCause.power;
-        case 1: return ResetCause.software;
-        case 2: return ResetCause.watchdog;
-        version (BK7231N)
+        import urt.driver.reset : reset_record_take;
+
+        // The BK7238 loader may consume the watchdog flag. CEN clears the retained
+        // record, while a watchdog reset preserves it. A running mark from this
+        // image means it reset before reaching a software reset or trap handler.
+        // Taking the record caches the previous mark for subsequent callers.
+        const flag = volatileLoad(cast(uint*)0x0080_0150) & (1 << 16);
+        final switch (reset_record_take())
         {
-            case 3: return ResetCause.gpio_wake;
-            case 4: return ResetCause.rtc_wake;
+            case ResetMark.deliberate: return ResetCause.software;
+            case ResetMark.suspected_oom:
+            case ResetMark.crashed:    return ResetCause.crash;
+            case ResetMark.running:    return ResetCause.watchdog;
+            case ResetMark.updated:
+            case ResetMark.none:       return flag ? ResetCause.watchdog : ResetCause.unknown;
         }
-        case 5, 9, 10: return ResetCause.crash;
-        case 6: return ResetCause.invalid_instruction;
-        case 7: return ResetCause.instruction_fault;
-        case 8: return ResetCause.data_fault;
-        default: return ResetCause.unknown;
+    }
+    else
+    {
+        // Both SDKs cache the boot reason in bk_misc_init_start_type.
+        switch (bk_misc_get_start_type())
+        {
+            case 0: return ResetCause.power;
+            case 1: return ResetCause.software;
+            case 2: return ResetCause.watchdog;
+            version (BK7231N)
+            {
+                case 3: return ResetCause.gpio_wake;
+                case 4: return ResetCause.rtc_wake;
+            }
+            case 5, 9, 10: return ResetCause.crash;
+            case 6: return ResetCause.invalid_instruction;
+            case 7: return ResetCause.instruction_fault;
+            case 8: return ResetCause.data_fault;
+            default: return ResetCause.unknown;
+        }
     }
 }
 

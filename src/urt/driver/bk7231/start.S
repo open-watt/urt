@@ -25,8 +25,11 @@ _image_vectors:
 
     b       .Lafter_signature
     .org    0x100
-    .word   0x32374b42
-    .word   0x00003133
+#ifdef BK7238
+    .ascii  "BK7238\0\0"
+#else
+    .ascii  "BK7231\0\0"
+#endif
 .Lafter_signature:
     b       Reset_Handler
 

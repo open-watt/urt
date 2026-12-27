@@ -28,8 +28,9 @@ ifeq ($(CONFIG),unittest)
     BAREMETAL_LD := platforms/bl808_d0/bl808_d0.ld
   else ifeq ($(PLATFORM),bl618)
     BAREMETAL_LD := platforms/bl618/bl618.ld
-  else ifneq ($(filter bk7231n bk7231t,$(PLATFORM)),)
+  else ifneq ($(filter $(BK7231_PLATFORMS),$(PLATFORM)),)
     BAREMETAL_LD := platforms/bk7231/$(PLATFORM).ld
+    DFLAGS := $(DFLAGS) -L--defsym=__test_stack_size=16384
   else ifeq ($(PLATFORM),rtl8720)
     BAREMETAL_LD := platforms/ameba/rtl8720.ld
     BAREMETAL_LD_DEPS := tools/pack_amebad.py

@@ -123,6 +123,7 @@ struct UartConfig
     uint rx_latency_us = 350;   // how long a continuous stream batches before the RX event; a pause delivers at rx_gap
     ubyte rx_gap = 35;          // quiet line that delivers what preceded it, in tenths of a character
     Rs485Config rs485;
+    ushort rx_headroom;         // bytes reserved before each RX payload, fixed at open
 }
 
 // Each backend declares a bit per setting it can run (uart_drive_modes, uart_data_bits by width, uart_parities,
@@ -367,7 +368,7 @@ Result uart_open(ref Uart uart, ubyte port, ref const UartConfig cfg, UartRxCall
         if (!uart_hw_open(port, cfg, rx_cb, tx_cb))
             return InternalResult.failed;
         _open_ports |= owned;
-        _pins[slot] = Pins(cfg);
+        _settings[slot] = OpenSettings(cfg);
         uart.port = port;
         return Result.success;
     }
@@ -375,6 +376,7 @@ Result uart_open(ref Uart uart, ubyte port, ref const UartConfig cfg, UartRxCall
 
 // Applies cfg at once. Bytes in the FIFOs or on the line may be corrupted. Queued TX uses the new settings.
 // An open RX frame continues until the next gap, timed at the new rate. Pins stay fixed while the port is open.
+// Changing rx_headroom fails without disturbing the port. Close and reopen to change it.
 Result uart_reconfigure(ref Uart uart, ref const UartConfig cfg)
 {
     static if (num_uarts == 0)
@@ -383,7 +385,7 @@ Result uart_reconfigure(ref Uart uart, ref const UartConfig cfg)
     {
         if (!is_open(uart))
             return InternalResult.invalid_parameter;
-        if (cfg.baud_rate == 0 || Pins(cfg) != _pins[uart_slot(uart.port)])
+        if (cfg.baud_rate == 0 || OpenSettings(cfg) != _settings[uart_slot(uart.port)])
             return InternalResult.invalid_parameter;
         if (!uart_config_supported(cfg))
             return InternalResult.unsupported;
@@ -571,6 +573,9 @@ unittest
             assert(r2, "uart_open failed");
             assert(port.is_open);
             assert(port.port == p);
+            UartConfig changed = cfg;
+            changed.rx_headroom = 1;
+            assert(!uart_reconfigure(port, changed));
 
             assert(uart_rx_take(port) is null && uart_tx_queued(port) == 0, "a fresh port holds nothing");
             assert(uart_check_errors(port) == UartError.none);
@@ -586,12 +591,14 @@ unittest
 
 private:
 
-struct Pins
+struct OpenSettings
 {
 nothrow @nogc:
+    ushort rx_headroom;
     ubyte tx, rx, rts, cts, de;
     this(ref const UartConfig cfg) pure
     {
+        rx_headroom = cfg.rx_headroom;
         tx = cfg.tx_gpio;
         rx = cfg.rx_gpio;
         rts = cfg.rts_gpio;
@@ -603,4 +610,9 @@ nothrow @nogc:
 __gshared ubyte _init_refcount;
 __gshared uint _open_ports;
 static if (num_uarts > 0)
-    __gshared Pins[num_uarts] _pins;
+    __gshared OpenSettings[num_uarts] _settings;
+
+static assert(() {
+    auto cfg = UartConfig(9600, 8, StopBits.one, Parity.none, FlowControl.none, DriveMode.auto_, 1, 2, 3, 4, 100);
+    return cfg.rx_latency_us == 100 && cfg.rx_gap == 35 && cfg.rx_headroom == 0;
+}());

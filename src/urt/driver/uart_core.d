@@ -15,11 +15,11 @@ nothrow @nogc:
 enum tx_drain_limit = 250.msecs;
 enum uint puts_stall_spins = 1_000_000;     // tens of milliseconds of register reads: no clock on a fault path
 
-// A received page holds its bytes from its start, and a tag per frame that ends on it from its end down, each
+// A received page holds bytes after the requested headroom, and a tag per frame that ends on it from its end down, each
 // (ticks << 16) | offset: when the frame's last stop bit ended, and where its bytes end. The gap interrupt comes a fixed
 // time after that stop bit, so the tag is its time less the gap. Each tag lowers the page's capacity, so its tailroom is
 // the room left; a page no frame ends on has none.
-enum uint rx_tag_size = 8;
+package(urt.driver) enum uint rx_tag_size = 8;
 
 // How full a received page must be, in percent, to call for larger pages; and how little of a small page a large page's
 // take must need to go back to small pages.
@@ -42,10 +42,10 @@ nothrow @nogc:
     // callbacks report.
     bool acquire(uint id, ref const UartConfig cfg, ubyte port = ubyte.max)
     {
-        if (!pool.page_pool_num_categories())
+        if (!pool.page_pool_num_categories() || cfg.rx_headroom + rx_tag_size >= rx_room(0))
             return false;
         immutable uint frame = uart_frame_bits(cfg);
-        immutable ubyte category = cfg.baud_rate / frame / 50 > rx_room(0) / 2 ? largest() : 0;
+        immutable ubyte category = cfg.baud_rate / frame / 50 > rx_room(0, cfg.rx_headroom) / 2 ? largest() : 0;
         {
             auto guard = section();
             Port* p = &_port[id];
@@ -55,6 +55,7 @@ nothrow @nogc:
             p.tx_starved = true;
             p.char_ticks = char_ticks(cfg);
             p.rx_category = category;
+            p.rx_headroom = cfg.rx_headroom;
         }
         pool.page_pool_reserve(category, rx_reserve_pages);
         return true;
@@ -321,6 +322,22 @@ nothrow @nogc:
         return true;
     }
 
+    // ISR side, for a part whose DMA fills the pages itself: the port takes the page as it is.
+    void receive_page(uint id, Page* page)
+    {
+        Port* p = &_port[id];
+        if (!p.open)
+        {
+            pool.page_free_isr(page);
+            return;
+        }
+        if (p.rx_page)
+            close_page(p);
+        p.rx_page = page;
+        p.rx_frame_open = true;
+        p.counters.rx_bytes += page.length;
+    }
+
     // ISR side, in the receive timeout's interrupt: the frame before it ended the gap time ago, and whether there was one,
     // for the consumer to hear of. With no room on the page, the tag opens the next one, at its start.
     bool gap(uint id)
@@ -370,6 +387,7 @@ private:
         uint latency_us;
         ushort tx_sent;             // into tx_queue's head, which may be shared and is never written
         ushort gap;
+        ushort rx_headroom;
         ubyte port;
         UartError errors;
         ubyte rx_category;
@@ -390,9 +408,8 @@ private:
     static ubyte largest()
         => cast(ubyte)(pool.page_pool_num_categories() - 1);
 
-    // the tailroom that fills a page of category
-    static size_t rx_room(ubyte category)
-        => pool.page_payload_size(category);
+    static size_t rx_room(ubyte category, ushort headroom = 0)
+        => pool.page_payload_size(category) - headroom;
 
     static void enqueue(Port* p, Page* chain, Page* last)
     {
@@ -426,7 +443,7 @@ private:
 
     static Page* open_page(Port* p)
     {
-        Page* page = pool.page_alloc_isr(0, 1, 0, rx_room(p.rx_category));
+        Page* page = pool.page_alloc_isr(0, 1, p.rx_headroom, rx_room(p.rx_category, p.rx_headroom));
         if (!page)
         {
             record(p, UartError.overrun);
@@ -472,13 +489,13 @@ private:
         ubyte category = p.rx_category;
         bool filled;
         for (Page* page = closed; page && page !is active; page = page.next)
-            filled |= rx_used(page) * 100 >= rx_room(pool.page_category(page)) * rx_fill_threshold;
+            filled |= rx_used(page) * 100 >= rx_room(pool.page_category(page), p.rx_headroom) * rx_fill_threshold;
         if (filled)
             category = large;
         else if (active)
         {
             immutable size_t used = rx_used(active);
-            if (used * 100 >= rx_room(category) * rx_fill_threshold)
+            if (used * 100 >= rx_room(category, p.rx_headroom) * rx_fill_threshold)
             {
                 p.rx_down = 0;
                 if (++p.rx_up >= rx_resize_takes)
@@ -487,7 +504,7 @@ private:
             else
             {
                 p.rx_up = 0;
-                if (category != 0 && used * 100 <= rx_room(0) * rx_fill_threshold && ++p.rx_down >= rx_resize_takes)
+                if (category != 0 && used * 100 <= rx_room(0, p.rx_headroom) * rx_fill_threshold && ++p.rx_down >= rx_resize_takes)
                     category = 0;
             }
         }
@@ -855,4 +872,28 @@ version (unittest) private void uart_ports_test(alias pool = urt.mem.pagepool.Po
     Model.stalled = false;
     ports.release(1);
     assert(in_use() == baseline && ports.rx_take(1) is null && ports.tx_pending(1) == 0, "a released port holds nothing");
+
+    cfg.rx_headroom = cast(ushort)(room - rx_tag_size);
+    assert(!ports.acquire(1, cfg));
+    cfg.rx_headroom = 80;
+    assert(ports.acquire(1, cfg));
+    ports.start(1, &Model.rx_cb, &Model.tx_cb, UartRxTiming(80, 35));
+    foreach (i; 0 .. 256)
+        assert(ports.receive(1, cast(ubyte)i));
+    ports.gap(1);
+    page = ports.rx_take(1);
+    assert(page && page.headroom == cfg.rx_headroom);
+    if (room >= cfg.rx_headroom + 256 + rx_tag_size)
+        assert(!page.next && page.length == 256 && rx_tags!pool(page) == 1);
+    got = bursts(page, count);
+    assert(count == 1 && got[0].length == 256 && got[0].end);
+    while (page)
+    {
+        Page* next = page.next;
+        assert(page.headroom == cfg.rx_headroom);
+        pool.page_free(page);
+        page = next;
+    }
+    ports.release(1);
+    assert(in_use() == baseline);
 }

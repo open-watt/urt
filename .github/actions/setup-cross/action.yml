@@ -1,0 +1,19 @@
+name: Set up cross toolchain
+description: Install the target compiler and libraries.
+inputs:
+  toolchain:
+    description: Target triple
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/apt-install
+      if: inputs.toolchain != 'aarch64-none-elf'
+      with:
+        key: ${{ inputs.toolchain }}
+        packages: gcc-${{ inputs.toolchain }} picolibc-${{ inputs.toolchain }}
+
+    - if: inputs.toolchain == 'aarch64-none-elf'
+      shell: bash
+      run: bash tools/install-aarch64-none-elf.sh

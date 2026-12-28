@@ -59,7 +59,30 @@ uint cfg_param_init()
     return 0;
 }
 
-void drv_model_init() {}
+version (BekenRadio)
+{
+    uint drv_model_init() => 0;
+    uint manual_cal_load_adc_cali_flash() => 0;
+    uint manual_cal_load_temp_tag_flash() => 0;
+    int power_save_dtim_disable() => 0;
+    int urt_rf_register(uint, uint) => 0;
+    bool urt_rw_ap_serves(const(ubyte)*) => false;
+    void bk_wlan_user_reset_rf_wakeup() {}
+    void bk_wlan_user_set_rf_wakeup() {}
+    void cal_init() {}
+    void mpb_init() {}
+    void power_save_keep_timer_real_handler() {}
+    void power_save_keep_timer_set() {}
+    void power_save_keep_timer_stop() {}
+    void power_save_rf_dtim_manual_do_wakeup() {}
+    void power_save_wait_timer_real_handler() {}
+    void power_save_wait_timer_start() {}
+    void ps_clear_mac_reset_prevent() {}
+    void ps_set_mac_reset_prevent() {}
+    void radio_icu_init() {}
+}
+else
+    void drv_model_init() {}
 void sctrl_init() {}
 void wdt_init() {}
 void gpio_init() {}

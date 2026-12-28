@@ -763,7 +763,7 @@ ifneq ($(filter $(BK7231_PLATFORMS),$(PLATFORM)),)
     BAREMETAL_LD_DEPS := $(BK7231_LD_DIR)/bk7231_common.ld
     DFLAGS := $(DFLAGS) -L-L$(BK7231_LD_DIR) -d-version=Beken -d-version=CRuntime_Picolibc
     ifeq ($(PLATFORM),bk7231n)
-        DFLAGS := $(DFLAGS) -d-version=BK7231N -L--wrap=ke_mgmt_packet_tx
+        DFLAGS := $(DFLAGS) -d-version=BK7231N -d-version=BekenNative -d-version=BekenRadio -L--wrap=ke_mgmt_packet_tx -L--wrap=me_check_rc -L--wrap=rc_update_counters -L--wrap=rxu_cntrl_frame_handle
     else ifeq ($(PLATFORM),bk7238)
         DFLAGS := $(DFLAGS) -d-version=BK7238 -d-version=BekenNative
         ifeq ($(BK7238_RADIO),1)
@@ -1008,7 +1008,7 @@ ifeq ($(COMPILER),ldc)
         BAREMETAL_SRCS := start.S
       else ifneq ($(filter $(BK7231_PLATFORMS),$(PLATFORM)),)
         BAREMETAL_DIR  := $(URT_SRCDIR)/urt/driver/bk7231
-        BAREMETAL_SRCS := start.S boot_handlers.S $(if $(filter-out bk7238,$(PLATFORM)),portasm.s)
+        BAREMETAL_SRCS := start.S boot_handlers.S $(if $(filter bk7231t,$(PLATFORM)),portasm.s)
       else ifeq ($(PLATFORM),rtl8720)
         BAREMETAL_DIR  := $(URT_SRCDIR)/urt/driver/ameba
         BAREMETAL_SRCS := start.S
@@ -1043,6 +1043,8 @@ ifeq ($(COMPILER),ldc)
           BAREMETAL_CFLAGS := -mcpu=$(MARCH) -marm -mfloat-abi=$(MABI) $(if $(filter 1,$(STRICT_ALIGN)),-mno-unaligned-access)
           ifeq ($(PLATFORM),bk7238)
             BAREMETAL_CFLAGS += -DBK7238 -DBEKEN_NATIVE
+          else ifeq ($(PLATFORM),bk7231n)
+            BAREMETAL_CFLAGS += -DBEKEN_NATIVE
           endif
         else ifeq ($(ARCH),thumb)
           BAREMETAL_GCC    := arm-none-eabi-gcc

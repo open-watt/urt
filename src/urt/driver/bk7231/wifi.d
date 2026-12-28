@@ -148,8 +148,6 @@ private void init_devices()
         mpb_init();
     }
     gpio_init();
-    version (BK7231N)
-        gdma_init();
     saradc_init();
     sctrl_sta_ps_init();
     version (BekenRadio)
@@ -1321,8 +1319,6 @@ extern(C) nothrow @nogc
     void gpio_init();
     void saradc_init();
     void sctrl_sta_ps_init();
-    version (BK7231N)
-        void gdma_init();
     void mr_kmsg_init();
 
     uint cfg_param_init();

@@ -22,11 +22,14 @@ enum { max_poll_misses = 2 };
 enum { ap_full, ap_add_pending, ap_sdk_rejected };
 extern void urt_rw_ap_warn(unsigned reason, unsigned detail);
 extern uint32_t urt_rw_ap_seconds(void);
+extern void urt_rw_ap_client(const uint8_t *mac, bool joined);
 struct ap_station
 {
     uint8_t mac[6];
     uint8_t index;
+    uint8_t response;
     bool removing;
+    bool joined;
 #if defined(BEKEN_NATIVE)
     bool rejoin;
     uint16_t sequence;
@@ -39,13 +42,12 @@ static struct ap_station stations[NX_REMOTE_STA_MAX];
 static struct ap_station *pending;
 static uint8_t station_limit;
 static uint8_t ap_mac[6];
-static uint8_t association_response;
 #if defined(BEKEN_NATIVE)
 static bool secured;
 static bool deletion_failed;
-extern void urt_ap_join(uint8_t vif, uint8_t index, const uint8_t *mac);
-extern void urt_ap_leave(void);
-extern bool urt_ap_handshaking(void);
+extern void urt_ap_join(uint8_t vif, uint8_t slot, uint8_t index, const uint8_t *mac);
+extern void urt_ap_leave(uint8_t slot);
+extern bool urt_ap_handshaking(uint8_t slot);
 extern bool urt_ap_accept(const uint8_t *ies, uint16_t length);
 #endif
 static uintptr_t probe_serial;
@@ -100,7 +102,10 @@ int urt_rw_ap_start(uint8_t vif, uint8_t channel, uint8_t *beacon, uint16_t size
     station_limit = max_clients;
     pending = NULL;
     for (uint8_t i = 0; i < station_limit; ++i)
+    {
         stations[i].index = no_station;
+        stations[i].joined = false;
+    }
     os_memcpy(ap_mac, beacon + 10, sizeof(ap_mac));
     ke_msg_send(req);
     return 0;
@@ -229,7 +234,7 @@ static void remove_station(struct ap_station *slot, uint32_t now)
         return;
 #if defined(BEKEN_NATIVE)
     if (secured)
-        urt_ap_leave();
+        urt_ap_leave(slot - stations);
 #endif
     if (rw_msg_send_me_sta_del(slot->index, false))
     {
@@ -242,6 +247,29 @@ static void remove_station(struct ap_station *slot, uint32_t now)
     slot->removing = true;
     slot->since = now;
 }
+
+void urt_rw_ap_joined(uint8_t slot)
+{
+    stations[slot].joined = true;
+    urt_rw_ap_client(stations[slot].mac, true);
+}
+
+#if defined(BEKEN_NATIVE)
+void urt_rw_ap_drop(uint8_t vif, uint8_t slot)
+{
+    struct ap_station *station = &stations[slot];
+    if (station->index >= pending_station || station->removing)
+        return;
+    reply(vif, 0xa0, station->mac, MAC_RS_4WAY_HANDSHAKE_TIMEOUT, 0);
+    remove_station(station, urt_rw_ap_seconds());
+}
+
+bool urt_rw_ap_serves(const uint8_t *mac)
+{
+    struct ap_station *slot = find_station(mac);
+    return slot && slot->index < pending_station && !slot->removing;
+}
+#endif
 
 void urt_rw_ap_note_rx(const uint8_t *station)
 {
@@ -291,8 +319,8 @@ static int add_station(uint8_t vif, struct ap_station *slot, uint8_t response)
     slot->poll_misses = 0;
     slot->probe = 0;
     slot->since = urt_rw_ap_seconds();
+    slot->response = response;
     pending = slot;
-    association_response = response;
     ke_msg_send(req);
     return 0;
 }
@@ -300,8 +328,11 @@ static int add_station(uint8_t vif, struct ap_station *slot, uint8_t response)
 #if defined(BEKEN_NATIVE)
 bool urt_rw_ap_rejoining(void)
 {
-    // A secured AP has just one station slot.
-    return secured && station_limit && stations[0].index < pending_station && stations[0].rejoin;
+    if (secured)
+        for (uint8_t i = 0; i < station_limit; ++i)
+            if (stations[i].index < pending_station && stations[i].rejoin)
+                return true;
+    return false;
 }
 #endif
 
@@ -329,15 +360,20 @@ int urt_rw_ap_poll(uint8_t vif)
         {
 #if defined(BEKEN_NATIVE)
             if (secured)
-                urt_ap_leave();
+                urt_ap_leave(i);
+            if (secured && slot->rejoin && pending)
+                continue;
 #endif
             slot->index = no_station;
+            if (slot->joined)
+                urt_rw_ap_client(slot->mac, false);
+            slot->joined = false;
 #if defined(BEKEN_NATIVE)
             // Wait for the firmware to release the old station and keys.
             if (secured && slot->rejoin)
             {
                 slot->rejoin = false;
-                if (add_station(vif, slot, association_response))
+                if (add_station(vif, slot, slot->response))
                     return -1;
                 active = true;
             }
@@ -407,17 +443,17 @@ int urt_rw_ap_manage(uint8_t vif, const uint8_t *frame, uint16_t length)
             if (slot->index == pending_station || slot->removing)
                 return 0;
 #if defined(BEKEN_NATIVE)
-            // A protected AP has one client. Only a retry of the current
-            // handshake may reuse its station and association response.
+            // Only a retry of the current handshake may reuse its station and
+            // association response.
             if (secured && !((frame[1] & 8) && sequence == slot->sequence &&
-                response == association_response && urt_ap_handshaking()))
+                response == slot->response && urt_ap_handshaking(slot - stations)))
             {
                 remove_station(slot, urt_rw_ap_seconds());
                 if (!slot->removing)
                     return -1;
                 slot->rejoin = true;
                 slot->sequence = sequence;
-                association_response = response;
+                slot->response = response;
                 return 0;
             }
 #endif
@@ -482,18 +518,21 @@ bool urt_rw_ap_station_message(uint8_t vif, const struct ke_msg *message)
 #if defined(BEKEN_NATIVE)
         if (!secured)
 #endif
+        {
             rw_msg_me_set_control_port_req(true, slot->index);
+            urt_rw_ap_joined(slot - stations);
+        }
     }
     else
         urt_rw_ap_warn(ap_sdk_rejected, confirmation->status);
-    int result = reply(vif, association_response, slot->mac, slot->index == no_station ? 17 : 0, station_aid(slot));
+    int result = reply(vif, slot->response, slot->mac, slot->index == no_station ? 17 : 0, station_aid(slot));
 #if defined(BEKEN_NATIVE)
     if (secured && slot->index != no_station)
     {
         if (result)
             remove_station(slot, urt_rw_ap_seconds());
         else
-            urt_ap_join(vif, slot->index, slot->mac);
+            urt_ap_join(vif, slot - stations, slot->index, slot->mac);
     }
 #else
     (void)result;

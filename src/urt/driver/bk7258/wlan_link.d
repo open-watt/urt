@@ -273,6 +273,7 @@ struct Interface
 {
     ubyte vif = no_vif;
     bool up;        // frames pass to and from the network stack
+    bool addressed; // the network stack has sent from an address of its own
     Frames logins;  // EAPOL, for the interface's own task
 }
 __gshared Interface[2] interfaces;  // indexed by WifiVif
@@ -284,6 +285,7 @@ void link_changed(WifiVif vif, bool up)
     if (interfaces[vif].up != up)
         discard_rx(vif);
     interfaces[vif].up = up;
+    interfaces[vif].addressed = false;
 }
 
 /// Sends a login frame, which needs no link yet.
@@ -368,6 +370,7 @@ bool send(WifiVif vif, const(ubyte)[] frame)
     if (!interfaces[vif].up || frame.length < 14 || frame.length > max_frame ||
         bk7258_wlan_send(interfaces[vif].vif, frame.ptr, cast(ushort)frame.length) != 0)
         return false;
+    interfaces[vif].addressed |= names_sender(frame);
     if (notify)
         notify();
     return true;
@@ -421,6 +424,18 @@ void await_scan()
 {
     while (scanning)
         task_sleep(10);
+}
+
+/// Whether a frame comes from an address that DHCP or the user has assigned. DHCP itself asks from 0.0.0.0.
+bool names_sender(const(ubyte)[] frame)
+{
+    const type = frame[12] << 8 | frame[13];
+    if (type == 0x0806 && frame.length >= 32)
+        return frame[28 .. 32] != (ubyte[4]).init;
+    if (type == 0x0800 && frame.length >= 30)
+        return frame[26 .. 30] != (ubyte[4]).init;
+    enum ubyte link_local = 0xfe;
+    return type == 0x86dd && frame.length >= 38 && frame[22] && frame[22] != link_local;
 }
 
 bool scan_ends_within(ulong ms)
@@ -546,6 +561,28 @@ unittest
     assert(ap_operating_channel(36, 149) == (has_5ghz ? 149 : 0));
     foreach (ubyte c; 52 .. 65)
         assert(!ap_operating_channel(c, 0) && !ap_operating_channel(36, c));
+}
+
+unittest
+{
+    ubyte[42] frame;
+    assert(!names_sender(frame[0 .. 14]));
+    frame[12] = 8;
+    assert(!names_sender(frame[]));     // DHCP discover
+    frame[26] = 192;
+    assert(names_sender(frame[]) && !names_sender(frame[0 .. 29]));
+    frame[13] = 6;
+    assert(!names_sender(frame[]));     // ARP probe
+    frame[28] = 192;
+    assert(names_sender(frame[]));
+    frame[12] = 0x86;
+    frame[13] = 0xdd;
+    frame[22] = 0;
+    assert(!names_sender(frame[]));
+    frame[22] = 0xfe;
+    assert(!names_sender(frame[]));
+    frame[22] = 0x20;
+    assert(names_sender(frame[]));
 }
 
 unittest

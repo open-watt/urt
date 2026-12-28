@@ -10,6 +10,8 @@ else version (Espressif)
     public import urt.driver.esp32.ble;
 else version (AmebaWlan)
     public import urt.driver.ameba.ble;
+else version (BK7258Wlan)
+    public import urt.driver.bk7258.ble;
 else
     enum uint num_ble = 0;
 

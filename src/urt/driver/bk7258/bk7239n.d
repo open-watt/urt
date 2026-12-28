@@ -45,6 +45,10 @@ void clock_init()
 
     enum uint core_divider = 0xf;
     sys_write(SysReg.clock_div1, (sys_read(SysReg.clock_div1) & ~core_divider) | (480_000_000 / cpu_hz - 1));
+
+    // The 32 kHz clock starts on the RC oscillator. Bluetooth sleeps by it between a link's events, and drops links there.
+    enum uint slow_clock = pmu_base + 0x41 * 4, source = 0x3, divided_crystal = 0;
+    reg_write(slow_clock, (reg_read(slow_clock) & ~source) | divided_crystal);
 }
 
 version (BK7258Wlan)

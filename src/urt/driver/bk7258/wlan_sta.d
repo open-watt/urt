@@ -4,6 +4,7 @@ module urt.driver.bk7258.wlan_sta;
 version (BK7258Wlan):
 
 import urt.driver.bk7258.wlan_link;
+import urt.driver.bk7258.wpan : wifi_may_sleep, wifi_uses_radio;
 import urt.driver.vendor_tasks : task_create, task_sleep;
 import urt.driver.wifi;
 import urt.driver.wpa : wpa2_psk_ccmp_rsn_ie;
@@ -84,6 +85,7 @@ enum Phase : ubyte { idle, starting, online, closing }
 enum Join : ubyte { none, asked, accepted, refused, left }
 
 enum ulong join_ms = 20_000, leave_ms = 2_000;
+enum ulong address_ms = 15_000;     // enough for three DHCP requests
 enum ushort leaving = 3;            // reason code
 enum uint derive_slice = 32;        // PBKDF2 iterations between yields
 
@@ -116,6 +118,7 @@ void leave()
     if (phase == Phase.idle || phase == Phase.closing)
         return;
     phase = Phase.closing;
+    wifi_may_sleep(false);
     link_changed(WifiVif.sta, false);
 }
 
@@ -258,12 +261,18 @@ void join()
     phase = Phase.online;
     link_changed(WifiVif.sta, true);
     publish(WifiEvent.sta_connected, null, 0);
+    const online = now_ms();
     while (phase == Phase.online)
     {
         if (link != Join.accepted)
             lose("Network lost", status);
         else if (!secured || service_login())
+        {
+            // Some networks never assign an address, and 802.15.4 hears nothing until the station sleeps.
+            if (interfaces[WifiVif.sta].addressed || now_ms() - online >= address_ms)
+                wifi_may_sleep(true);
             task_sleep(5);
+        }
     }
 }
 
@@ -286,6 +295,7 @@ void close()
 
 extern(C) void bk7258_sta_task(void*)
 {
+    wifi_uses_radio(true);
     for (;;)
     {
         join();
@@ -296,6 +306,7 @@ extern(C) void bk7258_sta_task(void*)
         wanted = false;
         phase = Phase.starting;
     }
+    wifi_uses_radio(false);
     phase = Phase.idle;
 }
 

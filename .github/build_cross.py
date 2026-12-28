@@ -35,6 +35,9 @@ def build(platform, log):
             run("python3", "tools/tests/rtl8720_wlan_symbols.py", wlan)
         elif platform in ("bk7239n", "bk7258"):
             run("python3", "tools/tests/bk7258_image.py", platform, image.with_suffix(".bin"))
+            wlan = Path("bin") / (platform + "_wlan") / "urt_test"
+            run("make", "PLATFORM=" + platform, "CONFIG=unittest", "BK7258_WLAN=1", f"OBJDIR=obj/{platform}_wlan", f"TARGETDIR={wlan.parent}")
+            run("python3", "tools/tests/bk7258_image.py", platform, wlan.with_suffix(".bin"))
         elif platform == "rp2040":
             raw = run("make", "-s", "-f", "platforms.mk", "-f", "-", "PLATFORM=cortex-m0plus",
                       "URT_NOBUILD_GOALS=flags", "flags", source='flags: ; @echo "$(DFLAGS)"\n')

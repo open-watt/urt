@@ -295,7 +295,11 @@ package void wifi_may_sleep(bool allow)
 {
     wifi_settled = allow;
     if (!allow)
+    {
         wifi_sleeps = false;
+        if (ps_cmd_get())
+            bmsg_ps_sender(PowerSave.disable);
+    }
     let_wifi_sleep();
 }
 
@@ -387,6 +391,12 @@ struct Slot
     WpanRxInfo info;
 }
 
+enum PowerSave : ubyte
+{
+    enable,
+    disable,
+}
+
 enum RfConfig : ushort
 {
     wifi_pll = 0x101,
@@ -396,7 +406,7 @@ enum RfConfig : ushort
 __gshared
 {
     WpanConfig config;
-    bool opened, up, failed, servicing, wifi_settled, wifi_sleeps, power_save;
+    bool opened, up, failed, servicing, wifi_settled, wifi_sleeps;
     ushort headroom;
     uint session;
     WpanRxCallback received;
@@ -435,6 +445,7 @@ extern(C) int __real_rwnx_cal_set_rfconfig_BTPLL();
 extern(C) void sys_hal_rf_ctrl(ubyte source);
 extern(C) void __real_rf_module_vote_ctrl(ubyte open, uint user);
 extern(C) void bmsg_ps_sender(ubyte what);
+extern(C) ubyte ps_cmd_get();
 extern(C) int rw_msg_dhcp_done_ind(ubyte vif);
 extern(C) void rfconfig_rf_switch_to_bt();
 extern(C) void rfconfig_rf_switch_to_thread();
@@ -547,21 +558,18 @@ void take_back(Borrower from)
         listen();
 }
 
-// An idle station then only wakes for beacons and its own traffic. An access point never sleeps. This stays on once
-// it is on.
+// An idle station then only wakes for beacons and its own traffic. An access point never sleeps.
 void let_wifi_sleep()
 {
-    enum ubyte enable = 0;
-    if (!opened || !wifi_settled || wifi_sleeps || !radio_started)
+    if (!opened || !wifi_settled || !radio_started)
         return;
-    wifi_sleeps = true;
-    if (!power_save)
-        bmsg_ps_sender(enable);
-    power_save = true;
+    // An earlier request to stay awake may still be waiting, so this can take another call.
+    if (!ps_cmd_get())
+        bmsg_ps_sender(PowerSave.enable);
     // Logging in to a network holds the radio awake, and this message is the library's only way to let go of it. Frames
     // still pass after it, so DHCP can finish later.
-    if (rw_msg_dhcp_done_ind(interfaces[WifiVif.sta].vif) != 0)
-        wifi_sleeps = false;
+    if (!wifi_sleeps)
+        wifi_sleeps = rw_msg_dhcp_done_ind(interfaces[WifiVif.sta].vif) == 0;
 }
 
 void start()

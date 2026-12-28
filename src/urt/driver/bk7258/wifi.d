@@ -1,10 +1,12 @@
-/// BK7258 WLAN service: one station and one access point on one channel, separately or together. The BK7239N adds 5 GHz.
+/// BK7258 WLAN service: one station, one access point and raw capture on one channel, separately or together. The BK7239N
+/// adds 5 GHz.
 module urt.driver.bk7258.wifi;
 
 version (BK7258Wlan):
 
 import urt.driver.bk7258.wlan_ap;
 import urt.driver.bk7258.wlan_link;
+import urt.driver.bk7258.wlan_monitor;
 import urt.driver.bk7258.wlan_sta;
 import urt.driver.bk7258.wpan : wifi_uses_radio;
 import urt.driver.vendor_tasks : service_tasks, task_create, task_sleep;
@@ -29,8 +31,10 @@ bool wifi_hw_open(ubyte port, ref const WifiConfig config)
         return false;
     home_channel = config.channel;
     fixed_band = config.band;
+    monitor_tune(config.channel ? config.channel : config.band == WifiBand._5ghz ? 36 : 1);
     opened = true;
     take_drops();
+    take_raw_drops();
     return true;
 }
 
@@ -49,7 +53,8 @@ bool wifi_hw_stop(ubyte port)
     set_modes(false, false);
     set_rx(null, null);
     rx = null;
-    return startup != Startup.pending && !ap_busy() && !sta_busy() && !scan_busy();
+    monitor_set(null);
+    return startup != Startup.pending && !ap_busy() && !sta_busy() && !scan_busy() && !monitor_busy();
 }
 
 void wifi_hw_close(ubyte port)
@@ -64,7 +69,7 @@ void wifi_hw_close(ubyte port)
 
 bool wifi_hw_set_mode(ubyte port, WifiMode mode)
 {
-    if (port || !opened || startup == Startup.failed || mode == WifiMode.monitor)
+    if (port || !opened || startup == Startup.failed)
         return false;
     set_modes(mode == WifiMode.sta || mode == WifiMode.apsta, mode == WifiMode.ap || mode == WifiMode.apsta);
     return true;
@@ -75,7 +80,8 @@ void wifi_hw_set_ready_callback(WifiReadyCallback cb)
     ready = cb;
     if (opened)
         set_rx(rx, ready);
-    if (startup == Startup.pending || events_used)
+    // Bluetooth may have started the radio, and a monitor has no event to begin the service with.
+    if (startup == Startup.pending || startup == Startup.done || events_used)
         signal();
 }
 
@@ -104,6 +110,8 @@ bool wifi_hw_service(ubyte port, size_t budget)
         return false;
     servicing = true;
     scope(exit) servicing = false;
+    if (startup == Startup.done)
+        monitor_service();
     service_tasks();
     while (events_used && budget)
     {
@@ -124,7 +132,7 @@ bool wifi_hw_service(ubyte port, size_t budget)
         if (event_handler)
             event_handler(Wifi(0), event, null);
     }
-    return events_used || scan_pending() || (opened && deliver_rx(budget));
+    return events_used || scan_pending() || (opened && deliver_rx(budget)) || (opened && deliver_raw(budget));
 }
 
 // The vendor's tasks also need polling while they wait on timers or interrupts.
@@ -251,14 +259,27 @@ size_t wifi_hw_scan_get_results(ubyte port, WifiScanResult[] results)
 
 bool wifi_hw_raw_tx(ubyte port, const(ubyte)[] frame)
     => false;
-void wifi_hw_set_raw_rx_callback(ubyte port, WifiRawRxCallback cb) {}
 
-/// The networks choose the channel.
+void wifi_hw_set_raw_rx_callback(ubyte port, WifiRawRxCallback cb)
+{
+    if (!port && opened)
+        monitor_set(cb);
+}
+
+uint wifi_hw_take_raw_rx_drops(ubyte port)
+    => port ? 0 : take_raw_drops();
+
+/// For the monitor. Networks choose their own channel.
 bool wifi_hw_set_channel(ubyte port, ubyte channel)
-    => false;
+{
+    if (port || !opened || want_sta || want_ap || !channel || !channel_usable(channel, fixed_band))
+        return false;
+    monitor_tune(channel);
+    return true;
+}
 
 ubyte wifi_hw_get_channel(ubyte port)
-    => port || !opened ? 0 : sta_channel() ? sta_channel() : ap_channel();
+    => port || !opened ? 0 : sta_channel() ? sta_channel() : ap_channel() ? ap_channel() : monitor_channel();
 
 byte wifi_hw_get_rssi(ubyte port)
     => port || !opened ? 0 : sta_rssi();
@@ -305,7 +326,10 @@ bool radio_started()
 bool radio_failed()
     => startup == Startup.failed;
 bool radio_idle()
-    => !ap_busy() && !sta_busy();
+    => !ap_busy() && !sta_busy() && !monitor_busy();
+
+bool scan_busy()
+    => request == Request.active || request == Request.cancelled;
 
 /// Begins to start the radio, or returns false once that has failed.
 bool start_radio()
@@ -368,9 +392,6 @@ extern(C) void bk7258_scan_task(void*)
     }
     finish_scan(success);
 }
-
-bool scan_busy()
-    => request == Request.active || request == Request.cancelled;
 
 bool scan_pending()
     => request == Request.complete || request == Request.failed;

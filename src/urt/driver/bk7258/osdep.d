@@ -518,7 +518,6 @@ ubyte bk_wifi_get_vendor_ie_oui_len() => 0;
 int bk_wifi_get_vendor_ie_cb_internal(void*, uint, ushort, ubyte) => ok;
 void bk_wifi_csi_info_cb(void*) {}
 void* wifi_monitor_get_cb() => null;
-int rx_mgmt_filter(ushort, void*, ushort, byte, void*) => 0;
 bool sta_check_user_is_11b_1mbps_supported() => false;
 uint bk_sta_cipher_is_open() => 0;
 void bk_wlan_ap_set_channel_config(ubyte) {}

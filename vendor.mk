@@ -79,7 +79,7 @@ ifneq ($(filter bk7239n:1 bk7258:1,$(PLATFORM):$(BK7258_WLAN)),)
           reset_reason saradc saradc/v1_2 spinlock sys_ctrl) \
       $(addprefix $(BK_IDK_LWIP)/,port src/include src/include/lwip) \
       $(addprefix $(BK_IDK_WPA)/,src/common bk_patch src/utils src src/drivers hostapd wpa_supplicant)
-  DFLAGS := $(DFLAGS) -d-version=BK7258Wlan $(if $(filter bk7239n,$(PLATFORM)),-J=$(BK_IDK_ROOT)/middleware/soc/bk7239n) $(addprefix -L,$(BK7258_WLAN_LIBS)) -L--wrap=me_strategy_mem_init \
+  DFLAGS := $(DFLAGS) -d-version=BK7258Wlan $(if $(filter bk7239n,$(PLATFORM)),-J=$(BK_IDK_ROOT)/middleware/soc/bk7239n) $(addprefix -L,$(BK7258_WLAN_LIBS)) $(addprefix -L--wrap=,me_strategy_mem_init rxu_cntrl_frame_handle) \
       $(if $(filter bk7239n,$(PLATFORM)),$(addprefix -L--wrap=,ble_request_rf_by_isr ble_release_rf_by_isr rf_module_vote_ctrl \
           rwnx_cal_set_rfconfig_WIFIPLL rwnx_cal_set_rfconfig_BTPLL))
 endif

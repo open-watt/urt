@@ -767,7 +767,7 @@ ifneq ($(filter $(BK7231_PLATFORMS),$(PLATFORM)),)
     else ifeq ($(PLATFORM),bk7238)
         DFLAGS := $(DFLAGS) -d-version=BK7238 -d-version=BekenNative
         ifeq ($(BK7238_RADIO),1)
-            DFLAGS += -d-version=BekenRadio -L--wrap=ke_mgmt_packet_tx -L--wrap=me_check_rc -L--wrap=rc_update_counters
+            DFLAGS += -d-version=BekenRadio -L--wrap=ke_mgmt_packet_tx -L--wrap=me_check_rc -L--wrap=rc_update_counters -L--wrap=rxu_cntrl_frame_handle
         endif
     else
         DFLAGS := $(DFLAGS) -d-version=BK7231T

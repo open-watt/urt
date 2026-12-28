@@ -27,7 +27,8 @@ enum ubyte wifi_max_ap_clients = native_ap ? remote_station_capacity : 0;
 enum ubyte wifi_default_ap_clients = wifi_max_ap_clients;
 enum bool wifi_supports_apsta = native_ap && wifi_max_ap_clients > 1;
 enum bool wifi_ap_follows_sta_channel = wifi_supports_apsta;
-enum remote_station_capacity = 1;
+version (BekenRadio) enum remote_station_capacity = ap_security.max_peers;
+else enum remote_station_capacity = 1;
 
 version (BK7231N) enum native_ap = true;
 else version (BekenRadio) enum native_ap = true;
@@ -747,6 +748,8 @@ bool wifi_hw_service(ubyte port, size_t budget)
                 disconnect_info.message = _sta_ops.status_message(event.status);
                 data = &disconnect_info;
             }
+            else if (event.event == WifiEvent.ap_sta_connected || event.event == WifiEvent.ap_sta_disconnected)
+                data = event.client.ptr;
             _event_cb(wifi, event.event, data);
             if (epoch != _service_epoch)
                 return _open && needs_service_wake();
@@ -839,7 +842,7 @@ static if (native_ap)
             return 0;
         return urt_rw_ap_probe_reply(_ap_vif, _ap_beacon.ptr, _ap_beacon_length, _ap_tim_offset, frame + 10, _ap_hidden_ssid.ptr, _ap_hidden_ssid_length);
     }
-    enum ApRejectReason : uint { full, add_pending, sdk_rejected }
+    enum ApRejectReason : uint { full, add_pending, sdk_rejected, login_failed }
 
     extern(C) void urt_rw_ap_warn(ApRejectReason reason, uint detail)
     {
@@ -861,8 +864,23 @@ static if (native_ap)
             case ApRejectReason.sdk_rejected:
                 writeWarning("BK7231 AP association refused by the SDK. Check radio logs. Status=", detail);
                 break;
+            case ApRejectReason.login_failed:
+                import urt.driver.wpa.fourway : wpa_handshake_reason_message;
+                writeWarning("BK7231 AP refused a client. ", wpa_handshake_reason_message(cast(ushort)detail));
+                break;
         }
     }
+
+    extern(C) void urt_rw_ap_client(const(ubyte)* mac, bool joined)
+    {
+        push_event(WifiEventRecord(joined ? WifiEvent.ap_sta_connected : WifiEvent.ap_sta_disconnected, StaStatus.init, 0, mac[0 .. 6]));
+    }
+
+    version (BekenRadio)
+        extern(C) void urt_rw_ap_login_failed(ushort reason)
+        {
+            urt_rw_ap_warn(ApRejectReason.login_failed, reason);
+        }
 
     extern(C) ubyte urt_rw_ap_peer_capacity();
     extern(C) int urt_rw_ap_start(ubyte vif, ubyte channel, ubyte* beacon, ushort length, ushort tim_offset, ubyte max_clients);
@@ -871,21 +889,19 @@ static if (native_ap)
     bool ap_message(KeMsg* m, OwRwMsg kind)
     {
         version (BekenRadio)
-            if (_ap_state == ApState.running && ap_security.secured && kind == OwRwMsg.control_port_cfm)
-            {
-                if (!ap_security.confirm_port())
-                    request_mac_reset();
-                return true;
-            }
-        version (BekenRadio)
-            if (_ap_state == ApState.running && ap_security.secured && kind == OwRwMsg.key_add_cfm)
+        {
+            if (kind == OwRwMsg.control_port_cfm)
+                return ap_security.confirm_port();
+            if (kind == OwRwMsg.key_add_cfm)
             {
                 ubyte status;
                 urt_rw_key_add_cfm(m, &status);
-                if (!ap_security.confirm_key(status))
+                immutable confirmed = ap_security.confirm_key(status);
+                if (confirmed == ap_security.Confirmed.failed)
                     request_mac_reset();
-                return true;
+                return confirmed != ap_security.Confirmed.uplink;
             }
+        }
         if (_ap_state == ApState.running && _ap_clients && urt_rw_ap_station_message(_ap_vif, m))
             return true;
         if (_ap_state == ApState.starting)
@@ -924,7 +940,10 @@ static if (native_ap)
     void ap_reset()
     {
         version (BekenRadio)
+        {
             ap_security.clear_security();
+            ap_security.clear_requests();
+        }
         _ap_deadline = MonoTime.init;
         if (_ap_state != ApState.idle)
         {
@@ -1147,6 +1166,7 @@ struct WifiEventRecord
     WifiEvent event;
     StaStatus status;
     ushort reason;
+    ubyte[6] client;
 }
 
 struct EventQueue
@@ -1320,6 +1340,8 @@ extern(C) nothrow @nogc
     int urt_rw_disconnect(ubyte vif_idx, ushort reason);
     int urt_rw_key_add_ccmp(ubyte vif_idx, ubyte sta_idx, ubyte key_idx, const(ubyte)* key, ubyte len, const(ubyte)* rsc);
     int urt_rw_control_port(ubyte sta_idx, int open);
+    static if (wifi_max_ap_clients > 1)
+        bool urt_rw_ap_serves(const(ubyte)* mac);
     int urt_rw_classify(const(KeMsg)* m);
     void urt_rw_add_if_cfm(const(KeMsg)* m, ubyte* status, ubyte* vif_idx);
     void urt_rw_scanu_start_cfm(const(KeMsg)* m, ubyte* status, ubyte* vif_idx);
@@ -1376,6 +1398,18 @@ void ethernet_input(uint iface, Page* pages)
                 return;
             }
         _ap_ops.note_rx(frame.ptr + 6);
+        static if (wifi_max_ap_clients > 1)
+        {
+            // The MAC leaves frames between two clients to the host.
+            immutable direct = urt_rw_ap_serves(frame.ptr);
+            if (direct || frame[0] & 1)
+                wifi_hw_tx(0, WifiVif.ap, frame);
+            if (direct)
+            {
+                page_free(frame_page);
+                return;
+            }
+        }
     }
     if (sta && frame[12] == 0x88 && frame[13] == 0x8E)
         _sta_ops.eapol(frame[14 .. $]);
@@ -1768,6 +1802,8 @@ bool sta_install_key(ubyte sta_idx, ubyte key_idx, const(ubyte)[] key, const(uby
 {
     if (key.length != 16 || rsc.length != 6 || urt_rw_key_add_ccmp(_sta_vif, sta_idx, key_idx, key.ptr, cast(ubyte)key.length, rsc.ptr) != 0)
         return false;
+    version (BekenRadio)
+        ap_security.expect_uplink_key();
     ++_key_pending;
     arm_deadline(2.seconds);
     return true;

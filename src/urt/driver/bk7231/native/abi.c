@@ -27,3 +27,16 @@ bool lv_ps_mode_get_en(void)
 {
     return CFG_LOW_VOLTAGE_PS != 0;
 }
+
+#if CFG_SOC_NAME == SOC_BK7231N
+// uRT never puts the MCU to sleep, so the MAC clock needs no catch-up ticks.
+UINT32 bk_unconditional_sleep_mode_get(void)
+{
+    return 0;
+}
+
+UINT32 fclk_update_tick(UINT32 tick)
+{
+    return 0;
+}
+#endif

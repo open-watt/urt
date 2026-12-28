@@ -1,6 +1,6 @@
 module urt.driver.bk7231.radio_flash;
 
-version (BK7238):
+version (BekenNative):
 
 import urt.driver.bk7231.native_flash : factory, read;
 
@@ -17,12 +17,18 @@ version (BekenRadio)
     bool register_calibration()
     {
         used = 0;
-        if (!read(factory, snapshot[]))
-            return false;
-        if (!valid_table(snapshot[]))
+        if (!read(factory, snapshot[]) || !valid_table(snapshot[]))
             return false;
         used = word(snapshot[4 .. 8]) + 8;
         return urt_rf_register(factory, used) != 0;
+    }
+
+    bool factory_mac(ref ubyte[6] mac)
+    {
+        if (!used && !(read(factory, snapshot[]) && valid_table(snapshot[])))
+            return false;
+        mac = table_mac(snapshot[])[0 .. 6];
+        return true;
     }
 
     extern(C) uint urt_rf_read(ubyte* output, uint length, uint address)
@@ -56,6 +62,9 @@ const(ubyte)[] field(const(ubyte)[] table, uint tag) pure
     return null;
 }
 
+const(ubyte)[] table_mac(const(ubyte)[] data) pure
+    => field(field(field(data, 0x00564c54), 0x11111100), 0x11111102);
+
 bool valid_table(const(ubyte)[] data) pure
 {
     if (data.length < 8 || word(data) != 0x00564c54)
@@ -63,7 +72,7 @@ bool valid_table(const(ubyte)[] data) pure
     auto records = field(data, 0x00564c54);
     auto common = field(records, 0x11111100);
     auto power = field(records, 0x22222200);
-    auto mac = field(common, 0x11111102);
+    auto mac = table_mac(data);
     if (mac.length != 6 || (mac[0] & 1) || !(mac[0] | mac[1] | mac[2] | mac[3] | mac[4] | mac[5]))
         return false;
     return field(common, 0x11111103).length == 4 &&

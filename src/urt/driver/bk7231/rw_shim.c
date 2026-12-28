@@ -171,7 +171,11 @@ uint8_t __real_me_check_rc(uint8_t sta_idx, bool *tx_ampdu);
  * failures of a bad one. */
 void __wrap_rc_update_counters(uint8_t sta_idx, uint32_t attempts, uint32_t failures, bool tx_ampdu, bool retry_required)
 {
+#if CFG_SOC_NAME == SOC_BK7238
     enum { sent = 8, counted = 2 };
+#else
+    enum { sent = 3, counted = 2 };
+#endif
     if (!tx_ampdu)
     {
         const uint32_t successes = attempts - failures;

@@ -1,6 +1,6 @@
 module urt.driver.bk7231.radio_scan;
 
-version (BK7238):
+version (BekenNative):
 
 import urt.driver.wifi : WifiAuth, WifiBand, WifiScanResult;
 

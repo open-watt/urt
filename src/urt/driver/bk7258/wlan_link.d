@@ -7,6 +7,7 @@ version (BK7258Wlan):
 import urt.driver.bk7231.pbuf : beken_ethernet_input_handler;
 import urt.driver.bk7258.identity : chip_unique_id;
 import urt.driver.bk7258.wlan_ap : ap_serves;
+import urt.driver.bk7258.wlan_monitor : await_monitor;
 import urt.driver.vendor_tasks : task_sleep;
 import urt.driver.wifi;
 import urt.mem : memcpy;
@@ -177,6 +178,7 @@ bool scan(const(char)[] name, ubyte channel, WifiBand band)
     enum ulong scan_ms = 5_000, cancel_ms = 6_000, stray_ms = 1_000;
     await_scan();
     scanning = true;
+    await_monitor();
     scope(exit) scanning = false;
 
     // The MAC scans on behalf of a station. Lend it one while there is none.
@@ -308,6 +310,7 @@ bool add_key(WifiVif vif, ubyte peer, ubyte index, const(ubyte)[] key)
 bool open_interface(WifiVif vif)
 {
     await_scan();
+    await_monitor();
     const mac = mac_address(vif);
     ubyte index = no_vif;
     if (bk7258_wlan_add(mac.ptr, vif == WifiVif.ap, &index) != 0)

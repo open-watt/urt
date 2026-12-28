@@ -4,6 +4,7 @@ module urt.driver.bk7258.wlan_sta;
 version (BK7258Wlan):
 
 import urt.driver.bk7258.wlan_link;
+import urt.driver.bk7258.wlan_monitor : monitor_busy;
 import urt.driver.bk7258.wpan : wifi_may_sleep, wifi_uses_radio;
 import urt.driver.vendor_tasks : task_create, task_sleep;
 import urt.driver.wifi;
@@ -269,8 +270,7 @@ void join()
         else if (!secured || service_login())
         {
             // Some networks never assign an address, and 802.15.4 hears nothing until the station sleeps.
-            if (interfaces[WifiVif.sta].addressed || now_ms() - online >= address_ms)
-                wifi_may_sleep(true);
+            wifi_may_sleep(!monitor_busy() && (interfaces[WifiVif.sta].addressed || now_ms() - online >= address_ms));
             task_sleep(5);
         }
     }

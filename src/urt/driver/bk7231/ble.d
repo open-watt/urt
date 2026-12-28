@@ -1,4 +1,4 @@
-/// BK7238 shares the RF front end with Wi-Fi. Use the controller's H4
+/// BK7238 and BK7231N share the RF front end with Wi-Fi. Use the controller's H4
 /// interface in memory and keep both physical UARTs on the uRT driver.
 module urt.driver.bk7231.ble;
 
@@ -206,7 +206,8 @@ extern(C)
     ubyte manual_cal_get_ble_pwr_idx(ubyte channel);
     void wifi_get_mac_address(char* mac, ubyte role);
     extern __gshared ubyte[6] common_default_bdaddr;
-    extern __gshared ubyte[0x1d68] ex_mem;
+    version (BK7238)
+        extern __gshared ubyte[0x1d68] ex_mem;
     extern __gshared ubyte tx_pwr_idx;
 }
 
@@ -259,9 +260,19 @@ extern(C) void appm_init()
         failed = true;
 }
 
-// prf_add_profile returns unsupported for a null interface. GATT is
-// managed by the external host.
-extern(C) const(void)* bk_ble_prf_itf_get() => null;
+version (BK7238)
+{
+    // prf_add_profile returns unsupported for a null interface. GATT is
+    // managed by the external host.
+    extern(C) const(void)* bk_ble_prf_itf_get() => null;
+}
+else
+{
+    // The controller needs only these two symbols from the vendor host.
+    // Defining them here keeps its GAP, GATT and L2CAP out of the image.
+    extern(C) void rwble_hl_init(ubyte type) {}
+    extern(C) ubyte gapc_get_conidx(ushort handle) => 0xff;
+}
 
 // Controller memory faults must reach the native reset recorder. The
 // vendor reboot implementation assumes ownership of the watchdog.
@@ -284,7 +295,10 @@ extern(C) void __wrap_ble_send_msg(uint message)
 // rwip_init in the pinned controller passes these four allocations directly
 // to the kernel without checking for null. Reserve all four before power-up.
 // Once claimed, each block belongs to rwip_dyn_heap_free.
-private enum size_t[4] heap_sizes = [4044, 3084, 8828, 668];
+version (BK7238)
+    private enum size_t[4] heap_sizes = [4044, 3084, 8828, 668];
+else
+    private enum size_t[4] heap_sizes = [1576, 3084, 13940, 668];
 private __gshared void*[heap_sizes.length] reserved;
 private __gshared size_t next_heap;
 
@@ -337,7 +351,8 @@ void controller_start()
     wifi_get_mac_address(cast(char*)mac.ptr, 2);
     foreach (i; 0 .. mac.length)
         common_default_bdaddr[i] = mac[$ - 1 - i];
-    ex_mem[] = 0;
+    version (BK7238)
+        ex_mem[] = 0;
     initializing = true;
     rwip_init(0);
     initializing = false;

@@ -1,4 +1,4 @@
-/// In-memory H4 transport for the BK7238 controller. Requests belong to
+/// In-memory H4 transport for the Beken controllers. Requests belong to
 /// the controller until their completion, including across partial reads.
 /// Only the service loop runs callbacks. Either callback may post again.
 module urt.driver.bk7231.h4;

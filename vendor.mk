@@ -57,7 +57,7 @@ ifneq ($(filter bk7239n:1 bk7258:1,$(PLATFORM):$(BK7258_WLAN)),)
   BK_IDK_WPA  := components/wpa_supplicant-2.10
   BK_IDK_LWIP := components/lwip_intf_v2_1/lwip-2.1.2
   BK7258_WLAN_LIBS := $(addprefix $(BK_IDK_ROOT)/components/bk_libs/$(PLATFORM)/libs/,libwifi.a libbk_phy.a libbluetooth_controller_controller_only.a \
-      $(if $(filter bk7239n,$(PLATFORM)),libbk_coex.a libproduct.a))
+      $(if $(filter bk7239n,$(PLATFORM)),libbk_coex.a libproduct.a libmac802154.a))
   BK7258_WLAN_SRCS := \
       components/bk_bluetooth/soc/$(if $(filter bk7239n,$(PLATFORM)),bk7239n,bk7236)/bluetooth.c components/bk_bluetooth/feat_config/bt_feature_config.c \
       $(addprefix $(BK_IDK_WIFI)/src/,bk_wifi_adapter.c rw_ieee80211.c rw_msg_rx.c rw_msg_tx.c rw_task.c rwm_proto.c \
@@ -79,7 +79,9 @@ ifneq ($(filter bk7239n:1 bk7258:1,$(PLATFORM):$(BK7258_WLAN)),)
           reset_reason saradc saradc/v1_2 spinlock sys_ctrl) \
       $(addprefix $(BK_IDK_LWIP)/,port src/include src/include/lwip) \
       $(addprefix $(BK_IDK_WPA)/,src/common bk_patch src/utils src src/drivers hostapd wpa_supplicant)
-  DFLAGS := $(DFLAGS) -d-version=BK7258Wlan $(if $(filter bk7239n,$(PLATFORM)),-J=$(BK_IDK_ROOT)/middleware/soc/bk7239n) $(addprefix -L,$(BK7258_WLAN_LIBS)) -L--wrap=me_strategy_mem_init
+  DFLAGS := $(DFLAGS) -d-version=BK7258Wlan $(if $(filter bk7239n,$(PLATFORM)),-J=$(BK_IDK_ROOT)/middleware/soc/bk7239n) $(addprefix -L,$(BK7258_WLAN_LIBS)) -L--wrap=me_strategy_mem_init \
+      $(if $(filter bk7239n,$(PLATFORM)),$(addprefix -L--wrap=,ble_request_rf_by_isr ble_release_rf_by_isr rf_module_vote_ctrl \
+          rwnx_cal_set_rfconfig_WIFIPLL rwnx_cal_set_rfconfig_BTPLL))
 endif
 
 # BAREMETAL_SPECS routes a bare cross-gcc to picolibc's hosted headers.

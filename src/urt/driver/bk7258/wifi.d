@@ -6,6 +6,7 @@ version (BK7258Wlan):
 import urt.driver.bk7258.wlan_ap;
 import urt.driver.bk7258.wlan_link;
 import urt.driver.bk7258.wlan_sta;
+import urt.driver.bk7258.wpan : wifi_uses_radio;
 import urt.driver.vendor_tasks : service_tasks, task_create, task_sleep;
 import urt.driver.wifi;
 import urt.log : log_error;
@@ -358,7 +359,13 @@ extern(C) void bk7258_start_task(void*)
 
 extern(C) void bk7258_scan_task(void*)
 {
-    const success = request == Request.active && scan(sought[0 .. sought_length], sought_channel, sought_band);
+    bool success;
+    if (request == Request.active)
+    {
+        wifi_uses_radio(true);
+        success = scan(sought[0 .. sought_length], sought_channel, sought_band);
+        wifi_uses_radio(false);
+    }
     finish_scan(success);
 }
 

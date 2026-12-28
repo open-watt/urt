@@ -16,6 +16,7 @@ import urt.driver.wifi : WifiStaConfig;
 import urt.driver.wpa.authenticator : WpaApAuthenticator;
 import urt.driver.wpa.fourway : WpaHandshakeReason, wpa_handshake_reason_message;
 import urt.driver.wpa.supplicant : WpaStaSupplicant, WpaSupplicantState;
+import urt.log : writeWarning;
 
 nothrow @nogc:
 package:
@@ -318,6 +319,7 @@ void ap_finished(const(ubyte)[6] peer, bool success, ushort reason)
     if (!success)
     {
         enum ushort mic_failure = 14, fourway_timeout = 15;
+        writeWarning("AP refused a client. ", wpa_handshake_reason_message(reason));
         auto a = adapter(1);
         if (a)
             issue_deauth(a, peer.ptr, reason == WpaHandshakeReason.mic_failed ? mic_failure : fourway_timeout);

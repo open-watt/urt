@@ -1232,8 +1232,9 @@ void urt_spi_close(void *context_ptr)
     spi_bus_free(context->host);
 }
 
-#if ESP_IDF_VERSION != ESP_IDF_VERSION_VAL(6, 1, 0)
-#error "urt_spi_rx_needs_bounce mirrors ESP-IDF v6.1.0's spicommon_dma_setup_priv_buffer: re-audit it against this IDF"
+// IDF 6.2 adds an alignment check for encrypted or ECC PSRAM. Our transfers never opt into PSRAM DMA.
+#if ESP_IDF_VERSION != ESP_IDF_VERSION_VAL(6, 1, 0) && ESP_IDF_VERSION != ESP_IDF_VERSION_VAL(6, 2, 0)
+#error "Re-audit urt_spi_rx_needs_bounce against this IDF's spicommon_dma_setup_priv_buffer"
 #endif
 
 // spicommon_dma_setup_priv_buffer's test for a receive buffer it must replace with one it allocates.

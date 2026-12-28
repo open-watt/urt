@@ -14,6 +14,7 @@ import urt.driver.wifi;
 import urt.driver.wpa : wpa2_psk_ccmp_rsn_ie;
 import urt.driver.wpa.authenticator : WpaApAuthenticatorFor;
 import urt.driver.wpa.beacon : beacon_extended_rates, beacon_rates, build_beacon_head, build_beacon_tail, matches_ap_probe;
+import urt.driver.wpa.fourway : wpa_handshake_reason_message;
 import urt.log;
 import urt.mem.pagepool : page_free;
 
@@ -215,6 +216,7 @@ void login_finished(const(ubyte)[6] peer, bool success, ushort reason)
         return;
     if (success)
         return admit(*c);
+    writeWarning("AP refused a client. ", wpa_handshake_reason_message(reason));
     host(*c).refuse(0xc0, peer, wrong_password);
     drop(*c);
 }

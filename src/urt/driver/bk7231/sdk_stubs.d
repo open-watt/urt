@@ -8,6 +8,16 @@ extern(C) nothrow @nogc:
 __gshared void* pxCurrentTCB;
 __gshared uint ulCriticalNesting;
 __gshared bool tapped;
+__gshared bool deliver_on_schedule;
+__gshared uint logins_queued;
+
+void urt_wifi_login_sent(bool delivered);
+
+void confirm_logins(bool delivered)
+{
+    for (; logins_queued; --logins_queued)
+        urt_wifi_login_sent(delivered);
+}
 
 void bk_misc_check_start_type()
 {
@@ -100,6 +110,9 @@ uint func_init_basic()
 
 void ke_evt_core_scheduler()
 {
+    if (deliver_on_schedule)
+        confirm_logins(true);
+    deliver_on_schedule = false;
 }
 
 void ke_evt_none_core_scheduler()
@@ -149,6 +162,7 @@ byte urt_rw_get_rssi()
 
 void urt_rw_mac_quiesce()
 {
+    confirm_logins(true);
 }
 
 void urt_rw_monitor_start(ubyte)
@@ -171,6 +185,22 @@ int urt_rw_scan(ubyte, void*, ubyte)
 }
 
 int urt_rw_transfer(ubyte, void*, uint)
+{
+    return 0;
+}
+
+int urt_rw_send_login(ubyte, void*, uint)
+{
+    ++logins_queued;
+    return 0;
+}
+
+int urt_rw_key_add_ccmp(ubyte, ubyte, ubyte, void*, ubyte, void*)
+{
+    return 0;
+}
+
+int urt_rw_control_port(ubyte, int)
 {
     return 0;
 }

@@ -32,6 +32,9 @@
 #include "txl_cntrl.h"
 #include "txl_buffer.h"
 #include "rxl_cntrl.h"
+#include "rx_swdesc.h"
+#include "hal_desc.h"
+#include "reg_mac_core.h"
 #include "mm.h"
 #include "rc.h"
 #include <stddef.h>
@@ -69,6 +72,8 @@ enum
 
 extern bool __real_txl_cntrl_push(struct txdesc *txdesc, uint8_t access_category);
 extern uint32_t __real_rwm_upload_data(RW_RXIFO_PTR rx_info);
+extern uint8_t __real_rxu_cntrl_frame_handle(struct rx_swdesc *frame);
+extern void urt_raw_rx_frame(const struct rx_pbd *first, uint32_t length, int8_t rssi);
 extern void ke_msg_send(void const *param_ptr);
 extern struct co_list rw_msg_rx_head;
 extern void rwnx_handle_recv_msg(struct ke_msg *msg);
@@ -549,6 +554,49 @@ void urt_rw_monitor_start(uint8_t channel)
     hal_machw_enter_monitor_mode();
     mm_active();
 }
+
+#if defined(BEKEN_NATIVE)
+static bool tapping;
+
+_Static_assert(sizeof(struct rx_pbd) == 20 && offsetof(struct rx_pbd, bufstatinfo) == 16 && NX_RX_PAYLOAD_LEN == 512, "librwnx receive buffer ABI");
+_Static_assert(RX_PD_LASTBUF == 1 && RX_PD_DONE == 2, "librwnx receive buffer status");
+
+/* The vendor's monitor mode takes received frames away from the network stack.
+ * Copying each one as it arrives leaves the access point and station working. */
+void urt_rw_tap(bool enable)
+{
+    enum { everything = NXMAC_ACCEPT_UNICAST_BIT | NXMAC_ACCEPT_OTHER_BSSID_BIT | NXMAC_ACCEPT_ALL_BEACON_BIT |
+        NXMAC_ACCEPT_PROBE_REQ_BIT | NXMAC_ACCEPT_PROBE_RESP_BIT | NXMAC_ACCEPT_DECRYPT_ERROR_FRAMES_BIT };
+    tapping = enable;
+    mm_rx_filter_app_set(enable ? everything : 0);
+}
+
+/* The MAC would have withheld other networks' traffic without the wider filter. */
+static bool is_ours(const struct mac_hdr *header, uint32_t status)
+{
+    const uint32_t decryption = status & RX_HD_DECRSTATUS;
+    if (decryption == RX_HD_DECR_ICVFAIL || decryption == RX_HD_DECR_CCMPFAIL)
+        return false;
+    const uint8_t *receiver = (const uint8_t *)&header->addr1;
+    if (receiver[0] & 1)
+        return (header->fctl & MAC_FCTRL_TYPE_MASK) == MAC_FCTRL_MGT_T || sta_mgmt_get_sta((const uint8_t *)&header->addr2);
+    return vif_get_entry_by_mac_addr((struct mac_addr *)&header->addr1) != NULL;
+}
+
+uint8_t __wrap_rxu_cntrl_frame_handle(struct rx_swdesc *frame)
+{
+    const struct rx_hd *descriptor = &frame->dma_hdrdesc->hd;
+    if (tapping && (descriptor->statinfo & RX_HD_SUCCESS))
+    {
+        const struct rx_pbd *part = (const struct rx_pbd *)descriptor->first_pbd_ptr;
+        urt_raw_rx_frame(part, descriptor->frmlen, (int8_t)(descriptor->recvec1c >> 24));
+        if (part && (part->bufstatinfo & RX_PD_DONE) && descriptor->frmlen >= offsetof(struct mac_hdr, addr3) &&
+            !is_ours((const struct mac_hdr *)part->datastartptr, descriptor->statinfo))
+            return 0;
+    }
+    return __real_rxu_cntrl_frame_handle(frame);
+}
+#endif
 
 int urt_rw_control_port(uint8_t sta_idx, int open)
 {

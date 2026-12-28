@@ -199,6 +199,7 @@ void wifi_hw_close(ubyte port)
         return;
 
     ++_service_epoch;
+    stop_tap();
     if (_mode == WifiMode.monitor)
     {
         bk_wlan_stop_monitor();
@@ -246,6 +247,7 @@ bool wifi_hw_set_mode(ubyte port, WifiMode mode)
         }
 
     ++_service_epoch;
+    stop_tap();
     if (_mode == WifiMode.monitor)
     {
         bk_wlan_stop_monitor();
@@ -299,6 +301,7 @@ bool wifi_hw_set_mode(ubyte port, WifiMode mode)
     }
 
     _mode = mode;
+    update_tap();
     return true;
 }
 
@@ -558,6 +561,7 @@ void wifi_hw_set_raw_rx_callback(ubyte port, WifiRawRxCallback cb)
     _raw_rx_cb = cb;
     if (!cb)
         discard_raw_rx();
+    update_tap();
 }
 
 uint wifi_hw_take_raw_rx_drops(ubyte port)
@@ -1280,6 +1284,7 @@ __gshared
     Page* _raw_rx_free;
     uint _raw_rx_epoch;
     uint _raw_rx_drops;
+    bool _tapping;
 }
 
 __gshared
@@ -1303,6 +1308,7 @@ extern(C) nothrow @nogc
     void bk_wlan_get_scan_ap_result(StaScanResult* table, ubyte count);
     int bk_wlan_set_channel(int channel);
     void urt_rw_monitor_start(ubyte channel);
+    void urt_rw_tap(bool enable);
     int bk_wlan_stop_monitor();
     void bk_wlan_register_monitor_cb(MonitorDataCallback fn);
     void wifi_get_mac_address(char* mac, ubyte role);
@@ -1524,30 +1530,109 @@ void release_raw_rx_pages()
     free_pages(pages);
 }
 
+// Monitor mode owns the radio, but raw frames can also be copied beside an access point or station.
+void update_tap()
+{
+    version (BekenNative)
+    {
+        immutable tap = _raw_rx_cb && (mode_has_sta(_mode) || mode_has_ap(_mode));
+        if (_mac_state != MacState.ready || tap == _tapping)
+            return;
+        if (!tap)
+            stop_tap();
+        else if (prepare_raw_rx_pages())
+        {
+            _tapping = true;
+            urt_rw_tap(true);
+        }
+        else
+            writeWarning("BK7231 cannot monitor. Free some memory, then set monitor again.");
+    }
+}
+
+void stop_tap()
+{
+    if (!_tapping)
+        return;
+    _tapping = false;
+    version (BekenNative)
+        urt_rw_tap(false);
+    release_raw_rx_pages();
+}
+
 extern(C) void monitor_callback(ubyte* data, int len, WifiLinkInfo* info)
 {
-    if (!_open || _mode != WifiMode.monitor || !_raw_rx_cb || !data || len <= 0 || len > max_raw_frame)
+    if (Page* page = raw_rx_page(data ? len : 0))
     {
-        ++_raw_rx_drops;
-        if (_ready_cb)
-            _ready_cb();
-        return;
+        (cast(ubyte[])page.data)[] = data[0 .. len];
+        queue_raw_rx(page, info ? info.rssi : 0);
+    }
+}
+
+version (BekenNative)
+{
+    // The vendor's rx_pbd
+    struct RxBuffer
+    {
+        enum length = 512;
+        enum ushort last = 1, done = 2;
+
+        uint pattern;
+        const(RxBuffer)* next;
+        const(ubyte)* data;
+        const(ubyte)* end;
+        ushort status;
+        ushort reserved;
     }
 
-    Page* page = take_raw_rx_page();
-    if (!page)
+    extern(C) void urt_raw_rx_frame(const(RxBuffer)* first, uint length, byte rssi)
+    {
+        Page* page = raw_rx_page(is_complete(first, length) ? length : 0);
+        if (!page)
+            return;
+        auto rest = cast(ubyte[])page.data;
+        for (; rest.length; first = first.next)
+        {
+            immutable used = rest.length < RxBuffer.length ? rest.length : RxBuffer.length;
+            rest[0 .. used] = first.data[0 .. used];
+            rest = rest[used .. $];
+        }
+        queue_raw_rx(page, rssi);
+    }
+
+    // Past a frame's last buffer, the chain goes on into the next frame.
+    bool is_complete(const(RxBuffer)* buffer, uint length)
+    {
+        for (uint held = RxBuffer.length; buffer && (buffer.status & RxBuffer.done) && held < max_raw_frame + RxBuffer.length; held += RxBuffer.length)
+        {
+            if (buffer.status & RxBuffer.last)
+                return length <= held;
+            buffer = buffer.next;
+        }
+        return false;
+    }
+}
+
+/// Null, counted as a drop, when the frame cannot be captured.
+Page* raw_rx_page(uint length)
+{
+    Page* page = _open && (_tapping || _mode == WifiMode.monitor) && _raw_rx_cb && length && length <= max_raw_frame ? take_raw_rx_page() : null;
+    if (page)
+        page.length = cast(ushort)length;
+    else
     {
         ++_raw_rx_drops;
         if (_ready_cb)
             _ready_cb();
-        return;
     }
-    memcpy(page.data.ptr, data, len);
+    return page;
+}
+
+void queue_raw_rx(Page* page, byte rssi)
+{
     RawRxInfo* rx_info = raw_rx_info(page);
-    rx_info.rssi = info ? info.rssi : 0;
+    rx_info.rssi = rssi;
     rx_info.channel = _channel;
-
-    page.length = cast(ushort)len;
     {
         auto guard = irq_critical();
         if (_raw_rx_tail)
@@ -1628,6 +1713,7 @@ void request_mac_reset()
 
 void mac_reset()
 {
+    stop_tap();
     version (BekenNative)
     {
         // Temperature sampling can gate the modem clock even with no
@@ -1949,6 +2035,7 @@ bool mac_confirmation(OwRwMsg kind)
             _deadline = MonoTime.init;
             if (mode_has_sta(_mode) && !_sta_ops.vif_up())
                 _sta_ops.start_failed();
+            update_tap();
         }
         else
             mac_submit_step();
@@ -2274,6 +2361,55 @@ unittest
     _sta_ops = &station;
     _mode = WifiMode.none;
     _open = true;
+    // Raw frames arrive beside a station, and stop when nobody listens or the MAC restarts.
+    static uint raw_frames;
+    static void raw_receive(Wifi wifi, const(ubyte)[] frame, byte rssi, ubyte channel) nothrow @nogc
+    {
+        assert(frame.length == 520 && frame[511] == 1 && frame[512] == 2 && frame[519] == 2 && rssi == -40);
+        ++raw_frames;
+    }
+    _mac_state = MacState.ready;
+    _mode = WifiMode.sta;
+    version (BekenNative)
+    {
+        import urt.driver.bk7231.sdk_stubs : tapped;
+        immutable ubyte[RxBuffer.length] first = 1, second = 2;
+        enum length = RxBuffer.length + 8;
+        RxBuffer[2] split;
+        split[0].next = &split[1];
+        split[0].data = first.ptr;
+        split[1].data = second.ptr;
+        void receive(ushort first_status, ushort second_status, uint length = length)
+        {
+            split[0].status = first_status;
+            split[1].status = second_status;
+            urt_raw_rx_frame(split.ptr, length, -40);
+        }
+        foreach (restart; [false, true])
+        {
+            _raw_rx_drops = 0;
+            receive(RxBuffer.done, RxBuffer.done | RxBuffer.last);
+            assert(!tapped);
+            wifi_hw_set_raw_rx_callback(0, &raw_receive);
+            receive(RxBuffer.done, RxBuffer.done | RxBuffer.last);
+            // No last buffer, an unfinished one, a last buffer too early, too long a frame, and no buffer at all
+            receive(RxBuffer.done, RxBuffer.done);
+            receive(RxBuffer.done, RxBuffer.last);
+            receive(0, RxBuffer.done | RxBuffer.last);
+            receive(RxBuffer.done | RxBuffer.last, RxBuffer.done | RxBuffer.last);
+            receive(RxBuffer.done, RxBuffer.done | RxBuffer.last, max_raw_frame + 1);
+            urt_raw_rx_frame(null, length, -40);
+            assert(tapped && wifi_hw_take_raw_rx_drops(0) == 7);
+            wifi_hw_service(0, 32);
+            assert(raw_frames == 1 + restart);
+            if (restart)
+                stop_tap();
+            wifi_hw_set_raw_rx_callback(0, null);
+            assert(!tapped && !_tapping && _raw_rx_free is null);
+        }
+    }
+    _raw_rx_drops = 0;
+    _mode = WifiMode.none;
     struct ReceiveGate
     {
         static uint packets;

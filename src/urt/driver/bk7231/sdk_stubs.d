@@ -7,6 +7,7 @@ extern(C) nothrow @nogc:
 
 __gshared void* pxCurrentTCB;
 __gshared uint ulCriticalNesting;
+__gshared bool tapped;
 __gshared bool deliver_on_schedule;
 __gshared uint logins_queued;
 
@@ -187,6 +188,11 @@ void urt_rw_mac_quiesce()
 
 void urt_rw_monitor_start(ubyte)
 {
+}
+
+void urt_rw_tap(bool enable)
+{
+    tapped = enable;
 }
 
 int urt_rw_mac_step(uint)

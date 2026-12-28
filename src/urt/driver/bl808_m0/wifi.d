@@ -7,6 +7,7 @@ import urt.driver.bl808_m0.wifi_lmac;
 import urt.driver.bl808_m0.wifi_pm;
 import urt.driver.bl808_m0.wifi_wpa;
 import urt.attribute : fast_data, section;
+import urt.driver.vendor_tasks : service_tasks, Task, task_create;
 import urt.driver.wifi;
 import urt.driver.wpa.eapol;
 
@@ -33,8 +34,6 @@ nothrow @nogc:
 // - Audit null-hwhdr RX VIF attribution in tcpip_stack_input.
 // - Rework event delivery so connect/disconnect bounces cannot be coalesced
 //   by the generic baremetal polling layer.
-// - Decide whether the blob timer shim needs real timer firing, not just
-//   recorded state.
 // - Confirm bl_ops allocation/free semantics under AllocTracking and blob DMA
 //   use.
 // - Revisit ISR/FPU save requirements for LDC-generated code.
@@ -77,7 +76,6 @@ private bool failed(const(char)[] step)
 
 bool wifi_hw_open(ubyte port, ref const WifiConfig cfg)
 {
-    import urt.driver.bl808_m0.bl_ops : bl_ops_task_create;
     import urt.driver.irq : irq_handler_set, irq_line_enable;
     import urt.driver.bl618.timer : mtime_freq_hz, mtime_read;
 
@@ -134,21 +132,21 @@ bool wifi_hw_open(ubyte port, ref const WifiConfig cfg)
 
     wifi_hosal_pm_init();
 
-    void* fw_handle;
-    if (bl_ops_task_create("fw".ptr, cast(void*)&wifi_main, 1536, null, 30, fw_handle) != 0)
+    // The LMAC task never exits, so it stays across close and reopen.
+    if (!_wifi_task)
+        _wifi_task = task_create(&wifi_main, "fw", 6 * 1024, null, 30);
+    if (!_wifi_task)
         return failed("spawn wifi_main");
 
+    // wifi_main configures the IPC as it starts, which would clear a trigger sent earlier.
+    foreach (_; 0 .. 32)
     {
-        import urt.driver.bl808_m0.bl_ops : wifi_fibre_pump, wifi_main_in_main_loop;
-        uint pumps;
-        while (!wifi_main_in_main_loop && pumps < 32)
-        {
-            wifi_fibre_pump();
-            ++pumps;
-        }
-        if (!wifi_main_in_main_loop)
-            return failed("wifi_main start");
+        if (_wifi_main_ready)
+            break;
+        service_tasks();
     }
+    if (!_wifi_main_ready)
+        return failed("wifi_main start");
 
     _bl_hw.mod_params = &bl_mod_params;
     _bl_hw.vifs.next = &_bl_hw.vifs;
@@ -158,11 +156,10 @@ bool wifi_hw_open(ubyte port, ref const WifiConfig cfg)
         return failed("bl_send_reset");
 
     {
-        import urt.driver.bl808_m0.bl_ops : wifi_fibre_pump;
         import urt.driver.bl618.timer : mtime_freq_hz, mtime_read;
         ulong start = mtime_read();
         while (mtime_read() - start < 5_000 * (mtime_freq_hz / 1_000_000))
-            wifi_fibre_pump();
+            service_tasks();
     }
 
     ubyte[128] version_cfm = 0;
@@ -648,7 +645,7 @@ bool wifi_hw_service(ubyte port, size_t budget)
     _servicing = true;
     if (_bl_hw.is_up && _bl_hw.ipc_env !is null)
         bl_irq_bottomhalf(&_bl_hw);
-    wifi_fibre_pump();
+    service_tasks();
     uint generation = _queue_generation;
     dispatch_queued_callbacks(budget, generation);
     if (generation == _queue_generation && _ap_ops)
@@ -702,6 +699,8 @@ __gshared uint _wifi_rx_drops;
 __gshared ubyte _service_cursor;
 __gshared bool _servicing;
 __gshared uint _queue_generation;
+__gshared Task* _wifi_task;
+__gshared bool _wifi_main_ready;
 
 @section(".sram_data.wifi") __gshared bl_hw _bl_hw;
 
@@ -839,12 +838,7 @@ extern(C) int  bl_supplicant_init(void* arg) { return 0; }
 
 extern(C) int  bl_sleep_check(void* arg)
 {
-    __gshared uint call_count;
-    if (++call_count == 1)
-    {
-        import urt.driver.bl808_m0.bl_ops : wifi_main_in_main_loop;
-        wifi_main_in_main_loop = true;
-    }
+    _wifi_main_ready = true;
     return 0;
 }
 

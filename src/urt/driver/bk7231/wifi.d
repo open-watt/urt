@@ -1131,6 +1131,7 @@ enum StaStatus : ubyte
     auth_failed,
     association_refused,
     association_failed,
+    login_failed,
     key_install_failed,
     control_port_failed,
     firmware_timeout,
@@ -1239,6 +1240,7 @@ immutable const(char)[][StaStatus.max + 1] sta_status_messages = [
     "auth failed",
     "association refused",
     "association failed",
+    "WPA2 login failed, check the password",
     "key install failed",
     "control port failed",
     "firmware timeout; recovering MAC",
@@ -1852,6 +1854,10 @@ void sta_join()
     arm_deadline(15.seconds);
 }
 
+// Networks answer a wrong password by dropping the station.
+StaStatus dropped_status()
+    => _sta_state == StaState.keying && _supp.profile.key_mgmt == WpaKeyMgmt.wpa2_psk ? StaStatus.login_failed : StaStatus.disconnected;
+
 void sta_failed(StaStatus status, ushort reason)
 {
     request_mac_reset();
@@ -2053,7 +2059,7 @@ void sta_message(KeMsg* m, OwRwMsg kind)
             ushort status;
             urt_rw_fail_ind(m, &status);
             if (_sta_state >= StaState.keying)
-                sta_failed(StaStatus.disconnected, status);
+                sta_failed(dropped_status(), status);
             break;
         }
         case OwRwMsg.connect_cfm:
@@ -2091,7 +2097,7 @@ void sta_message(KeMsg* m, OwRwMsg kind)
             urt_rw_disconnect_ind(m, &vif, &reason);
             writeDebug("wifi: sta disconnect ind reason=", reason);
             if (vif == _sta_vif && _sta_state >= StaState.associating)
-                sta_failed(StaStatus.disconnected, reason);
+                sta_failed(dropped_status(), reason);
             break;
         }
         case OwRwMsg.key_add_cfm:

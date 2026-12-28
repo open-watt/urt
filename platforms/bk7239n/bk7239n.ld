@@ -71,6 +71,7 @@ SECTIONS
     {
         . = ALIGN(8);
         *(.bss .bss.* COMMON)
+        *(.bt_spec_data) /* the Bluetooth controller's memory, all zero */
         . = ALIGN(8);
         _zero_end = .;
     } > SRAM

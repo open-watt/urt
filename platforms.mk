@@ -412,6 +412,10 @@ endif
 
 ifneq ($(filter bl808 bl808_d0 bl618,$(PLATFORM))$(filter qingke-v4f,$(PROCESSOR)),)
     MATTR := $(MATTR),+relax,+save-restore
+else ifneq ($(filter esp32-c5 esp32-c6 esp32-p4,$(PLATFORM)),)
+    ifeq ($(ESP_IDF_LLD),1)
+        MATTR := $(MATTR),+relax
+    endif
 endif
 
 ifndef BUILDNAME

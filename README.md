@@ -23,10 +23,6 @@ To use `urt` in your D project, simply add it as a dependency in your `dub.json`
 Targets that link against uRT in place of druntime must disable class invariants.
 Use -check=invariant=off with DMD or --enable-invariants=false with LDC in the consuming target.
 
-The ESP SPI driver supports ESP-IDF 6.1.0 and 6.2.0. For ESP32-C5, C6 and P4,
-set `ESP_IDF_LLD=1` before including `platforms.mk` to emit RISC-V relaxation
-records. Select LLD separately in the consuming ESP-IDF project.
-
 ## Durations
 
 `Duration` prints signed, nonzero unit terms from weeks down to seconds. Seconds

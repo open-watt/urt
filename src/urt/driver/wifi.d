@@ -13,6 +13,8 @@ else version (BL618WifiAdapter)
     public import urt.driver.bl618.wifi;
 else version (AmebaWlan)
     public import urt.driver.ameba.wifi;
+else version (BK7258Wlan)
+    public import urt.driver.bk7258.wifi;
 else
     enum uint num_wifi = 0;
 
@@ -135,6 +137,7 @@ enum WifiEvent : ubyte
     sta_started,
     sta_stopped,
     sta_start_failed,
+    scan_failed,
 }
 
 static assert(WifiEvent.sta_connected == 0);

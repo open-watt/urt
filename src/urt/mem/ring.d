@@ -77,6 +77,19 @@ struct RingBuffer(size_t _capacity = 0, Options options = Options.on_overflow_fa
     {
         return write_ring(buffer[], data, readCur, writeCur, capacity, options);
     }
+
+    bool try_prepend(const void[] data)
+    {
+        if (data.length > available())
+            return false;
+        size_t head = min(data.length, size_t(readCur));
+        size_t tail = data.length - head;
+        buffer[readCur - head .. readCur] = data[tail .. $];
+        if (tail)
+            buffer[capacity - tail .. capacity] = data[0 .. tail];
+        readCur = cast(uint)(tail ? capacity - tail : readCur - head);
+        return true;
+    }
 }
 
 

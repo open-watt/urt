@@ -27,13 +27,10 @@ ulong chip_unique_id()
         material[n .. n + mac_len] = mac[0 .. mac_len];
         n += mac_len;
     }
-    else static if (__traits(compiles, manual_cal_get_macaddr_from_flash(mac.ptr)))
+    else if (flash_mac(mac) && !blank(mac[]))
     {
-        if (manual_cal_get_macaddr_from_flash(mac.ptr) != 0 && !blank(mac[]))
-        {
-            material[n .. n + 6] = mac[];
-            n += 6;
-        }
+        material[n .. n + 6] = mac[];
+        n += 6;
     }
 
     if (n == 0)
@@ -72,6 +69,11 @@ version (BekenNative)
         }
         return -1;
     }
+
+    version (BekenRadio)
+        import urt.driver.bk7231.radio_flash : flash_mac = factory_mac;
+    else
+        bool flash_mac(ref ubyte[6]) => false;
 }
 else
 {
@@ -83,6 +85,7 @@ else
 
     // Returns zero on failure, per the vendor SDK's own callers.
     extern(C) int manual_cal_get_macaddr_from_flash(ubyte* mac);
+    bool flash_mac(ref ubyte[6] mac) => manual_cal_get_macaddr_from_flash(mac.ptr) != 0;
 }
 
 // An unprogrammed cell reads 0xFF, so all-ones is as blank as all-zeroes.

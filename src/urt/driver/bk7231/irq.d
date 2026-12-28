@@ -20,7 +20,7 @@ enum uint irq_max = 32;
 
 package(urt.driver):
 
-version (BK7238)
+version (BekenNative)
 {
     // A radio FIQ may preempt a regular IRQ. A boolean cannot represent
     // the interrupted handler's I=1, F=0 mask or an SDK FIQ-only guard.

@@ -682,8 +682,15 @@ bool wifi_hw_service(ubyte port, size_t budget)
     {
         if (_mac_state == MacState.retry)
             mac_start();
-        else
+        else if (_sta_state != StaState.confirming)
             firmware_timeout();
+        else
+        {
+            // The confirmation may be waiting to be delivered.
+            ke_evt_core_scheduler();
+            if (_sta_state == StaState.confirming)
+                _sta_ops.login_undelivered();
+        }
     }
     uint epoch = _service_epoch;
     size_t served;
@@ -1025,6 +1032,8 @@ struct StaOps
     void function(KeMsg* m, OwRwMsg kind) nothrow @nogc message;
     void function() nothrow @nogc stop;
     void function() nothrow @nogc derive;
+    void function() nothrow @nogc install_keys;
+    void function() nothrow @nogc login_undelivered;
     void function(const(ubyte)[] eapol) nothrow @nogc eapol;
     bool function() nothrow @nogc vif_up;
     void function() nothrow @nogc start_failed;
@@ -1043,7 +1052,7 @@ struct ApOps
     int function(ubyte* frame, int length, int vif) nothrow @nogc mgmt_tx;
 }
 
-immutable StaOps sta_ops = StaOps(&sta_message, &sta_stop, &sta_derive_slice, &sta_receive_eapol, &sta_vif_up, &sta_start_failed, &sta_status_message);
+immutable StaOps sta_ops = StaOps(&sta_message, &sta_stop, &sta_derive_slice, &sta_install_held_keys, &sta_login_undelivered, &sta_receive_eapol, &sta_vif_up, &sta_start_failed, &sta_status_message);
 
 bool mode_has_sta(WifiMode mode) pure
     => mode == WifiMode.sta || (wifi_supports_apsta && mode == WifiMode.apsta);
@@ -1089,9 +1098,17 @@ enum StaState : ubyte
     scanning,
     associating,
     keying,
+    confirming,
     installing,
     control_port,
     connected,
+}
+
+struct HeldKey
+{
+    ubyte sta_idx, key_idx;
+    ubyte[16] key;
+    ubyte[6] rsc;
 }
 
 enum MacState : ubyte
@@ -1124,6 +1141,7 @@ enum StaStatus : ubyte
     association_refused,
     association_failed,
     login_failed,
+    login_undelivered,
     key_install_failed,
     control_port_failed,
     firmware_timeout,
@@ -1233,6 +1251,7 @@ immutable const(char)[][StaStatus.max + 1] sta_status_messages = [
     "association refused",
     "association failed",
     "WPA2 login failed, check the password",
+    "last login message not delivered",
     "key install failed",
     "control port failed",
     "firmware timeout; recovering MAC",
@@ -1282,6 +1301,9 @@ __gshared
     WpaStaSupplicant _supp;
     ubyte _sta_ap_idx;
     ubyte _key_pending;
+    ubyte _logins_unsent;
+    ubyte _held_key_count;
+    HeldKey[2] _held_keys;
     ubyte[32] _sta_ssid_buf;
     ubyte _sta_ssid_len;
     ubyte[64] _sta_pass_buf;
@@ -1339,6 +1361,7 @@ extern(C) nothrow @nogc
     int urt_rw_add_if(const(ubyte)* mac);
     int urt_rw_scan(ubyte vif_idx, const(ubyte)* ssid, ubyte ssid_len);
     int urt_rw_transfer(ubyte vif_idx, ubyte* buf, uint len);
+    int urt_rw_send_login(ubyte vif_idx, ubyte* buf, uint len);
     byte urt_rw_get_rssi();
     int urt_rw_connect(ubyte vif_idx, const(ubyte)* ssid, ubyte ssid_len, const(ubyte)* bssid, const(ubyte)* ie, ushort ie_len, int psk, byte* rssi, ubyte* channel);
     int urt_rw_disconnect(ubyte vif_idx, ushort reason);
@@ -1767,7 +1790,7 @@ void stop_sta()
 void sta_stop()
 {
     _supp.disconnected(reason_deauth_leaving);
-    _key_pending = 0;
+    forget_keys();
 }
 
 void sta_receive_eapol(const(ubyte)[] eapol)
@@ -1823,7 +1846,7 @@ void sta_join()
     ubyte[6] mac = void;
     bool psk = _supp.profile.key_mgmt == WpaKeyMgmt.wpa2_psk;
     wifi_get_mac_address(cast(char*)mac.ptr, bk_role_sta);
-    _key_pending = 0;
+    forget_keys();
     _supp.begin_association(mac, psk ? wpa2_psk_ccmp_rsn_ie[] : null);
 
     bool any_bssid = true;
@@ -1853,7 +1876,7 @@ void sta_failed(StaStatus status, ushort reason)
     _supp.disconnected(reason);
     _sta_state = StaState.idle;
     _rssi = 0;
-    _key_pending = 0;
+    forget_keys();
     _sta_status = status;
     push_event(WifiEventRecord(WifiEvent.sta_disconnected, status, reason));
 }
@@ -1877,7 +1900,27 @@ bool sta_send_eapol(const(ubyte)[] eapol)
     frame[12] = 0x88;
     frame[13] = 0x8E;
     frame[14 .. 14 + eapol.length] = eapol[];
-    return urt_rw_transfer(_sta_vif, frame.ptr, cast(uint)(eapol.length + 14)) == 0;
+    if (urt_rw_send_login(_sta_vif, frame.ptr, cast(uint)(eapol.length + 14)) != 0)
+        return false;
+    ++_logins_unsent;
+    if (_sta_state == StaState.confirming)
+        arm_deadline(3.seconds);
+    return true;
+}
+
+extern(C) void urt_wifi_login_sent(bool delivered)
+{
+    // A MAC reset retires the messages of the association it ends.
+    if (!_logins_unsent)
+        return;
+    if (!--_logins_unsent && delivered && _sta_state == StaState.confirming)
+        _sta_ops.install_keys();
+}
+
+void sta_login_undelivered()
+{
+    urt_rw_disconnect(_sta_vif, reason_deauth_leaving);
+    sta_failed(StaStatus.login_undelivered, 0);
 }
 
 bool sta_install_pairwise(const(ubyte)[] tk, const(ubyte)[] rsc)
@@ -1886,9 +1929,46 @@ bool sta_install_pairwise(const(ubyte)[] tk, const(ubyte)[] rsc)
 bool sta_install_group(ubyte key_idx, const(ubyte)[] gtk, const(ubyte)[] rsc)
     => sta_install_key(no_vif, key_idx, gtk, rsc);
 
+// A frame is encrypted if the key is there when it leaves. The network cannot read an encrypted login message
+// until its own side is done, so the keys wait until the last one has been delivered.
 bool sta_install_key(ubyte sta_idx, ubyte key_idx, const(ubyte)[] key, const(ubyte)[] rsc)
 {
-    if (key.length != 16 || rsc.length != 6 || urt_rw_key_add_ccmp(_sta_vif, sta_idx, key_idx, key.ptr, cast(ubyte)key.length, rsc.ptr) != 0)
+    if (key.length != 16 || rsc.length != 6)
+        return false;
+    if (_sta_state != StaState.keying)
+        return sta_add_key(sta_idx, key_idx, key.ptr, rsc.ptr);
+    if (_held_key_count == _held_keys.length)
+        return false;
+    _held_keys[_held_key_count++] = HeldKey(sta_idx, key_idx, key[0 .. 16], rsc[0 .. 6]);
+    return true;
+}
+
+void sta_install_held_keys()
+{
+    _sta_state = StaState.installing;
+    foreach (ref k; _held_keys[0 .. _held_key_count])
+    {
+        if (sta_add_key(k.sta_idx, k.key_idx, k.key.ptr, k.rsc.ptr))
+            continue;
+        urt_rw_disconnect(_sta_vif, reason_deauth_leaving);
+        sta_failed(StaStatus.key_install_failed, 0);
+        return;
+    }
+    _held_keys = _held_keys.init;
+    _held_key_count = 0;
+}
+
+void forget_keys()
+{
+    _key_pending = 0;
+    _logins_unsent = 0;
+    _held_keys = _held_keys.init;
+    _held_key_count = 0;
+}
+
+bool sta_add_key(ubyte sta_idx, ubyte key_idx, const(ubyte)* key, const(ubyte)* rsc)
+{
+    if (urt_rw_key_add_ccmp(_sta_vif, sta_idx, key_idx, key, 16, rsc) != 0)
         return false;
     version (BekenRadio)
         ap_security.expect_uplink_key();
@@ -1906,9 +1986,11 @@ bool sta_auth_done(ushort reason)
         sta_failed(StaStatus.auth_failed, reason);
         return true;
     }
-    if (_key_pending)
+    if (_held_key_count)
     {
-        _sta_state = StaState.installing;
+        // The network asks again when the message was lost.
+        _sta_state = StaState.confirming;
+        arm_deadline(3.seconds);
         return true;
     }
     return sta_auth_complete();
@@ -2257,8 +2339,11 @@ unittest
     }
     auto saved_sta_ops = _sta_ops;
     scope (exit) _sta_ops = saved_sta_ops;
+
     static immutable StaOps station = {
         stop: &sta_stop,
+        install_keys: &sta_install_held_keys,
+        login_undelivered: &sta_login_undelivered,
         vif_up: &sta_vif_up,
         start_failed: &sta_start_failed,
     };
@@ -2411,10 +2496,63 @@ unittest
     assert(!wifi_hw_scan_start(0, scan));
     assert(_deadline == vif_deadline && !_scanning);
 
-    _sta_state = StaState.keying;
-    _key_pending = 2;
-    assert(sta_auth_done(0));
+    // Keys wait for the last login message to be delivered, however often it takes, and are never used without it.
+    import urt.driver.bk7231.sdk_stubs : confirm_logins, deliver_on_schedule, logins_queued;
+    ubyte[16] key;
+    ubyte[8] login;
+    void log_in() nothrow @nogc
+    {
+        mac_reset();
+        mac_start();
+        foreach (confirmation; OwRwMsg.reset_cfm .. OwRwMsg.start_cfm + 1)
+            mac_confirmation(cast(OwRwMsg)confirmation);
+        _sta_vif = 0;
+        _sta_state = StaState.keying;
+        assert(!_logins_unsent && !_held_key_count);
+        assert(sta_send_eapol(login[]) && sta_send_eapol(login[]));
+        assert(sta_install_pairwise(key[], key[0 .. 6]) && sta_install_group(1, key[], key[0 .. 6]) && sta_auth_done(0));
+        assert(_sta_state == StaState.confirming && !_key_pending);
+        _events.clear();
+    }
+
+    log_in();
+    urt_wifi_login_sent(true);
+    urt_wifi_login_sent(false);
+    assert(_sta_state == StaState.confirming && !_key_pending);
+    logins_queued = 0;
+    assert(sta_send_eapol(login[]));
+    confirm_logins(true);
     assert(_sta_state == StaState.installing && _key_pending == 2);
+
+    // A confirmation that waits at the deadline still counts. Without one, or after a failure, the station leaves.
+    foreach (outcome; 0 .. 3)
+    {
+        log_in();
+        if (outcome == 1)
+            confirm_logins(false);
+        _deadline = getTime();
+        if (outcome == 2)
+            deliver_on_schedule = true;
+        wifi_hw_service(0, 0);
+        if (outcome == 2)
+        {
+            assert(_sta_state == StaState.installing && _key_pending == 2);
+            continue;
+        }
+        assert(_sta_status == StaStatus.login_undelivered && !_key_pending && !_held_key_count);
+        assert(_events.pop().event == WifiEvent.sta_disconnected);
+        assert(!logins_queued);
+    }
+
+    // The reset between associations retires every message, so none can confirm the next login.
+    log_in();
+    stop_sta();
+    urt_wifi_login_sent(true);
+    assert(!_key_pending && !_logins_unsent);
+    mac_reset();
+    assert(!logins_queued && !_key_pending);
+    log_in();
+    logins_queued = 0;
     wifi_hw_close(0);
     assert(!wifi_hw_service_deadline(0));
     _initialized = false;

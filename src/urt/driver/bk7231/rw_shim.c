@@ -77,6 +77,7 @@ extern void ke_msg_send(void const *param_ptr);
 extern struct co_list rw_msg_rx_head;
 extern void rwnx_handle_recv_msg(struct ke_msg *msg);
 extern void urt_wifi_message(struct ke_msg *msg);
+extern void urt_wifi_login_sent(bool delivered);
 extern void rwm_flush_rx_list(void);
 extern void __real_sta_mgmt_add_key(const struct mm_key_add_req *req, uint8_t hw_key_idx);
 extern void __real_vif_mgmt_add_key(const struct mm_key_add_req *req, uint8_t hw_key_idx);
@@ -126,6 +127,7 @@ void __wrap_vif_mgmt_add_key(const struct mm_key_add_req *req, uint8_t hw_key_id
 
 static bool tx_tracking;
 static bool tx_admitted;
+static bool tx_confirming;
 static int8_t rx_rssi;
 
 int urt_rw_receive(void)
@@ -155,8 +157,19 @@ int urt_rw_receive(void)
     return 1;
 }
 
+static void login_sent(void *param)
+{
+    const struct txdesc *txdesc = param;
+    urt_wifi_login_sent((txdesc->lmac.hw_desc->thd.statinfo & FRAME_SUCCESSFUL_TX_BIT) != 0);
+}
+
 bool __wrap_txl_cntrl_push(struct txdesc *txdesc, uint8_t access_category)
 {
+    if (tx_confirming)
+    {
+        txdesc->host.callback = (mgmt_tx_cb_t)login_sent;
+        txdesc->host.param = txdesc;
+    }
     // The pinned SDK returns false even when the descriptor reaches the TX queue.
     if (tx_tracking)
         tx_admitted = true;
@@ -318,6 +331,14 @@ int urt_rw_transfer(uint8_t vif_idx, uint8_t *buf, uint32_t len)
     rwm_transfer(vif_idx, buf, len, 0, NULL);
     tx_tracking = false;
     return tx_admitted ? 0 : -1;
+}
+
+int urt_rw_send_login(uint8_t vif_idx, uint8_t *buf, uint32_t len)
+{
+    tx_confirming = true;
+    const int result = urt_rw_transfer(vif_idx, buf, len);
+    tx_confirming = false;
+    return result;
 }
 
 int8_t urt_rw_get_rssi(void)

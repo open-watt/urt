@@ -14,6 +14,7 @@
 #include "bk_wifi_types.h"
 #include "generated/lmac_msg.h"
 #include "generated/lmac_wifi_adapter.h"
+#include "reg_access.h"
 #include "rwnx_defs.h"
 #include "rwnx_intf.h"
 #include "rwnx_rx.h"
@@ -42,6 +43,9 @@ struct management
     uint8_t frame[];
 };
 
+struct payload;
+
+extern void bk7258_wlan_captured(const struct payload *payload, uint32_t length, int8_t rssi, uint8_t channel);
 extern void bk7258_wlan_scanned(void);
 extern void bk7258_wlan_joined(uint32_t status, const uint8_t *bssid, uint32_t peer);
 extern void bk7258_wlan_left(uint32_t reason);
@@ -308,6 +312,113 @@ int bk7258_wlan_send_management(uint8_t vif, const uint8_t *frame, uint16_t leng
     os_memcpy(request->frame, frame, length);
     bmsg_skt_tx_sender(request);
     return BK_OK;
+}
+
+
+/* The MAC takes a filter only between its own jobs, which a request waits for. The vendor's monitor mode turns data frames
+ * into Ethernet ones, so copy each frame as it arrives instead. */
+static bool tapping;
+
+int bk7258_wlan_tap(bool on)
+{
+    enum { everything = NXMAC_ACCEPT_UNICAST_BIT | NXMAC_ACCEPT_OTHER_BSSID_BIT | NXMAC_ACCEPT_ALL_BEACON_BIT |
+        NXMAC_ACCEPT_PROBE_REQ_BIT | NXMAC_ACCEPT_PROBE_RESP_BIT | NXMAC_ACCEPT_DECRYPT_ERROR_FRAMES_BIT };
+    if (on)
+        tapping = true;
+    int result = rw_msg_set_app_filter(on ? everything : 0);
+    if (!on && !result)
+        tapping = false;
+    return result;
+}
+
+/* Holds a channel without a network. Only while the MAC has no other interface. */
+static uint8_t monitor = 0xff;
+
+int bk7258_wlan_untune(void)
+{
+    int result = monitor == 0xff ? 0 : rw_msg_send_remove_if(monitor);
+    if (!result)
+        monitor = 0xff;
+    return result;
+}
+
+int bk7258_wlan_tune(const uint8_t *mac, uint8_t channel)
+{
+    struct mm_add_if_cfm added = {.status = 1};
+    struct me_config_monitor_cfm tuned = {.chan_index = 0xff};
+    struct mac_chan_op wanted = {
+        .band = channel > 14 ? PHY_BAND_5G : PHY_BAND_2G4, .type = PHY_CHNL_BW_20, .tx_power = VIF_UNDEF_POWER,
+    };
+    wanted.prim20_freq = wanted.center1_freq = rw_ieee80211_get_centre_frequency(channel);
+    int result = rw_msg_send_add_if(mac, NL80211_IFTYPE_MONITOR, false, &added);
+    if (result || added.status)
+        return result ? result : added.status;
+    monitor = added.inst_nbr;
+    result = rw_msg_send_config_monitor_req(&wanted, &tuned);
+    return result ? result : tuned.chan_index == 0xff;
+}
+
+/* The vendor's rxdesc, from its library's debug information. Both chips have the same. */
+struct received
+{
+    uint32_t upload[4], pattern, next;
+    const struct payload *payload;
+    uint32_t descriptor, first, last, control;
+    uint16_t length, aggregate;
+    uint32_t time[2], vector1[4], vector2[2], status;
+};
+_Static_assert(offsetof(struct received, length) == 44 && offsetof(struct received, status) == 80, "rxdesc");
+
+struct payload
+{
+    uint32_t pattern;
+    const struct payload *next;
+    const uint8_t *first, *last;
+};
+
+extern void *vif_get_entry_by_mac_addr(const uint8_t *mac);
+extern void *sta_mgmt_get_sta(const uint8_t *mac);
+extern struct received *rxl_rxdesc_get(void);
+extern void phy_get_channel(struct phy_channel_info *info, uint8_t index);
+extern bool __real_rxu_cntrl_frame_handle(struct received *frame);
+
+/* Where the radio is now, which during a scan is not the network's channel. The vendor's scan labels its results the same way. */
+static uint8_t current_channel(void)
+{
+    struct phy_channel_info info;
+    phy_get_channel(&info, 0);
+    const uint32_t mhz = info.info1 >> 16;
+    return (info.info1 & 0xff) == PHY_BAND_5G ? (mhz - 5000) / 5 : mhz == 2484 ? 14 : (mhz - 2407) / 5;
+}
+
+/* The vendor calls this for each frame, and only then drops beacons that have not changed. The header alone does not show where
+ * a frame wraps around the receive buffer, but its descriptor is still the next one to read. */
+int rx_mgmt_filter(uint16_t control, const void *header, uint16_t length, int8_t rssi, void *info)
+{
+    if (tapping)
+    {
+        const struct received *frame = rxl_rxdesc_get();
+        if (frame && frame->payload->first == header)
+            bk7258_wlan_captured(frame->payload, length, rssi, current_channel());
+    }
+    return 0;
+}
+
+/* The MAC would have withheld other networks' traffic without the wider filter. */
+static bool is_ours(const uint8_t *header)
+{
+    const bool is_management = !(header[0] & 0x0c);
+    const uint8_t *receiver = header + 4, *sender = header + 10;
+    return receiver[0] & 1 ? is_management || sta_mgmt_get_sta(sender) : vif_get_entry_by_mac_addr(receiver) != NULL;
+}
+
+bool __wrap_rxu_cntrl_frame_handle(struct received *frame)
+{
+    /* The vendor's code discards a frame it could not decrypt, which has no success bit. */
+    const uint32_t success = 1 << 13;
+    if (tapping && (frame->status & success) && frame->length >= 16 && !is_ours(frame->payload->first))
+        return false;
+    return __real_rxu_cntrl_frame_handle(frame);
 }
 
 

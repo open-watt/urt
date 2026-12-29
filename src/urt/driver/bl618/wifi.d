@@ -13,6 +13,7 @@ version (BL618WifiTrace)
 nothrow @nogc:
 
 enum uint num_wifi = 1;
+enum bool wifi_selects_country = true;
 enum bool wifi_supports_apsta = true;
 
 private bool has_ap(WifiMode value) => value == WifiMode.ap || value == WifiMode.apsta;
@@ -22,14 +23,13 @@ bool wifi_hw_open(ubyte port, ref const WifiConfig config)
 {
     if (opened || config.channel > 13 || config.tx_power != 0)
         return false;
-    set_radio_country(config.country);
     if (!start_radio())
         return false;
 
     const deadline = getTime() + 2.seconds;
     while (!radio_ready() && getTime() < deadline)
         service_radio_tasks();
-    if (!radio_ready())
+    if (!radio_ready() || !set_radio_country(config.country))
         return false;
 
     channel = config.channel ? config.channel : 6;
@@ -97,7 +97,7 @@ bool wifi_hw_ap_configure(ubyte port, ref const WifiApConfig config)
     else if (config.channel)
         channel = config.channel;
 
-    starting = rtos_task_create(&start_ap, "ap-start".ptr, 0, 2048, null, 10, null) == 0;
+    starting = rtos_task_create(&start_configured_ap, "ap-start".ptr, 0, 2048, null, 10, null) == 0;
     return starting;
 }
 
@@ -422,7 +422,7 @@ void notify_ready()
         ready_callback();
 }
 
-extern(C) void start_ap(void*)
+extern(C) void start_configured_ap(void*)
 {
     if (!opened || !has_ap(mode) || start_radio_ap(ssid.ptr, key[0] ? key.ptr : null,
         key[0] ? "WPA2".ptr : null, channel) != 0)

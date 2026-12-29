@@ -65,10 +65,37 @@ bool start_radio()
     return radio_started;
 }
 
-void set_radio_country(ubyte[2] country)
+// The vendor channel update can block, so run it on a radio fibre.
+private __gshared char[3] requested_country;
+private __gshared bool changing_country;
+private __gshared bool country_applied;
+
+private extern(C) void apply_country(void*)
 {
-    if (!attempted && country[0] && country[1])
-        conf.country = [cast(char)country[0], cast(char)country[1], '\0'];
+    country_applied = wifi_mgmr_set_country_code(requested_country.ptr) == 0;
+    if (country_applied)
+        conf.country = requested_country;
+    changing_country = false;
+}
+
+bool set_radio_country(ubyte[2] country)
+{
+    import urt.time : getTime, seconds;
+    if (changing_country)
+        return false;
+    if (!country[0] && !country[1])
+        requested_country = default_country;
+    else
+        requested_country = [cast(char)country[0], cast(char)country[1], '\0'];
+    if (requested_country == conf.country && country_applied)
+        return true;
+    if (rtos_task_create(&apply_country, "country".ptr, 0, 1536, null, 10, null))
+        return false;
+    changing_country = true;
+    const deadline = getTime() + 2.seconds;
+    while (changing_country && getTime() < deadline)
+        service_radio_tasks();
+    return !changing_country && country_applied;
 }
 
 bool radio_ready()
@@ -105,6 +132,7 @@ extern(C)
     void wifi_main(void*);
     void interrupt0_handler();
     int wifi_mgmr_init(WifiConf*);
+    int wifi_mgmr_set_country_code(char*);
     int wifi_mgmr_ap_start(const(ApParams)*);
 
     void platform_post_event(int category, int code, ...)
@@ -120,6 +148,7 @@ extern(C)
                 break;
             case 2:
                 uart0_hw_puts("BL618 Wi-Fi manager ready\r\n");
+                country_applied = true;
                 manager_ready = true;
                 version (BL618WifiTrace) trace_phase(TracePhase.manager_ready);
                 break;
@@ -163,4 +192,5 @@ version (BL618WifiTrace)
 __gshared bool attempted;
 __gshared bool radio_started;
 __gshared bool manager_ready;
-__gshared WifiConf conf = WifiConf(['A', 'U', '\0'], 0);
+private enum char[3] default_country = ['A', 'U', '\0'];
+__gshared WifiConf conf = WifiConf(default_country, 0);

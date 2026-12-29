@@ -264,7 +264,7 @@ _trap_exception:
     wfi
     j       .Lcrash_spin
 
-    .align  2
+    .align  6
 .Lcrash_spin2:
     wfi
     j       .Lcrash_spin2

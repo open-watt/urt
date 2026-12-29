@@ -114,7 +114,7 @@ else
 {
     enum ota_start = 0x12A000;
     enum ota_size = 0xA6000;
-    enum download_capacity = ota_size - 0x8000;
+    enum download_capacity = ota_size;
     enum application_capacity = 0x108700 - header_size;
 }
 

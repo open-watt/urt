@@ -41,7 +41,7 @@ unittest
 
 version (AmebaD):
 
-import core.volatile : volatileLoad, volatileStore;
+import urt.driver.ameba.watchdog : Count, watchdog_run;
 
 
 enum bool reports_watchdog_cause = true;
@@ -52,7 +52,10 @@ noreturn chip_reset()
 {
     asm nothrow @nogc { "cpsid i" ::: "memory"; }
     BKUP_Set(0, km4_system_reset);
-    watchdog_expire();
+    watchdog_run(Count._1, 166);     // the SDK's 5 ms
+    asm nothrow @nogc { "dsb sy" ::: "memory"; }
+    for (;;)
+    {}
 }
 
 ResetCause chip_reset_cause()
@@ -62,18 +65,6 @@ ResetCause chip_reset_cause()
 private:
 
 enum uint km4_system_reset = 1 << 3;
-
-noreturn watchdog_expire()
-{
-    // The SDK's 5 ms setting: divider 166 on the shortest count, reset mode, flags cleared.
-    enum uint watchdog = 0x4000_2800;
-    enum uint reset_mode = 1u << 30, clear_interrupt = 1u << 31, clear_count = 1u << 24, enable = 1u << 16;
-    volatileStore(cast(uint*)watchdog, 166u | clear_count | reset_mode | clear_interrupt);
-    volatileStore(cast(uint*)watchdog, volatileLoad(cast(uint*)watchdog) | enable);
-    asm nothrow @nogc { "dsb sy" ::: "memory"; }
-    for (;;)
-    {}
-}
 
 extern(C) void BKUP_Set(uint index, uint mask);
 extern(C) uint BOOT_Reason();

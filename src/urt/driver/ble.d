@@ -12,6 +12,8 @@ else version (AmebaWlan)
     public import urt.driver.ameba.ble;
 else version (BK7258Wlan)
     public import urt.driver.bk7258.ble;
+else version (BL618Ble)
+    public import urt.driver.bl618.ble;
 else
     enum uint num_ble = 0;
 

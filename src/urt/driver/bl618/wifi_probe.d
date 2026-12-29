@@ -47,7 +47,9 @@ bool start_radio()
     volatileStore(reset, value | wifi_reset);
     volatileStore(reset, value);
     auto sram_config = cast(uint*)0x2000060C;
-    volatileStore(sram_config, volatileLoad(sram_config) & ~0xFU);
+    version (BL618Ble) enum uint exchange_memory = 3; // 128 KiB Wi-Fi + 32 KiB BLE
+    else enum uint exchange_memory = 0;
+    volatileStore(sram_config, (volatileLoad(sram_config) & ~0xFU) | exchange_memory);
 
     version (BL618WifiTrace) trace_phase(TracePhase.calibration);
     uart0_hw_puts("BL618 Wi-Fi RF init\r\n");
@@ -65,7 +67,8 @@ bool start_radio()
     return radio_started;
 }
 
-// The vendor channel update can block, so run it on a radio fibre.
+// BLE can start the manager before Wi-Fi has a configured country. The
+// vendor channel update can block, so run it on a radio fibre.
 private __gshared char[3] requested_country;
 private __gshared bool changing_country;
 private __gshared bool country_applied;

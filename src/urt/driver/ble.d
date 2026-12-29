@@ -14,6 +14,8 @@ else version (BekenNative)
     public import urt.driver.bk7231.ble;
 else version (BK7258)
     public import urt.driver.bk7258.ble;
+else version (BL618Ble)
+    public import urt.driver.bl618.ble;
 else
     enum uint num_ble = 0;
 

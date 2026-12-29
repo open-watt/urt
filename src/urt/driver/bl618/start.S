@@ -206,15 +206,14 @@ _start:
  *
  * mtvec.base in CLIC mode lands here for exceptions only (IRQs go through
  * mtvt[id] above). Snapshot all GPRs into a stack frame matching the
- * regs[] layout expected by bl_common.exception._crash_handler, then dump
- * and spin. mtvec is redirected to a no-op so a double-fault here doesn't
- * recurse. */
+ * regs[] layout expected by riscv.exception._crash_handler, then dump and
+ * reset. A fault on the way goes straight to the reset. */
     .section .text.early_trap, "ax"
     .align  6
     .global _trap_exception
     .type   _trap_exception, @function
 _trap_exception:
-    la      t0, .Lcrash_spin2
+    la      t0, .Lcrash_reset
     csrw    mtvec, t0
 
     addi    sp, sp, -128
@@ -260,13 +259,10 @@ _trap_exception:
 
     call    _crash_handler
 
-.Lcrash_spin:
-    wfi
-    j       .Lcrash_spin
-
-    .align  2
-.Lcrash_spin2:
-    wfi
-    j       .Lcrash_spin2
+    .align  6
+.Lcrash_reset:
+    la      sp, _irq_stack_top
+    li      a0, 1
+    call    _exit
 
     .size   _trap_exception, . - _trap_exception

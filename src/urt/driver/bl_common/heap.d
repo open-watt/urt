@@ -48,7 +48,17 @@ else version (BL618)
     // to the uncached window. E907 traps unaligned words there.
     immutable HeapRegion[1] heap_regions = [HeapRegion(&__ocram_heap_start, &__ocram_heap_end, "SRAM")];
     immutable ubyte[8] pool_by_flags;
+    // Reclaimed memory can be too scattered for the radio library, which asks for up to 3.5 KB at once.
+    enum size_t slow_reserve = 32 * 1024;
     private extern(C) extern immutable(ubyte) __ocram_heap_start, __ocram_heap_end;
+
+    /// Reclaiming is unsafe inside an interrupt handler, which always runs with interrupts masked.
+    bool c_may_reclaim()
+    {
+        size_t status;
+        asm nothrow @nogc { "csrr %0, mstatus" : "=r" (status); }
+        return (status & 0x8) != 0;
+    }
 
     enum dma_granule = 32;
     private enum cache_bit = 1u << 30;

@@ -1,5 +1,6 @@
 // Each platform's topology supplies heap_regions, pool_by_flags, tlsf_control_bytes and
-// c_heap_flags, and optionally page_flags and report_oom; C's malloc family is overridden onto the same pools.
+// c_heap_flags, and optionally page_flags, report_oom, c_may_reclaim and slow_reserve; C's malloc family
+// is overridden onto the same pools.
 module urt.driver.baremetal.heap;
 
 version (Bouffalo)       { static import urt.driver.bl_common.heap; alias topology = urt.driver.bl_common.heap; }
@@ -14,7 +15,7 @@ else version (BareMetal) static assert(false, "No heap topology for this bare-me
 version (BareMetal):
 
 import urt.attribute : fast_data;
-import urt.mem.alloc : MemFlags, default_alignment;
+import urt.mem.alloc : MemFlags, default_alignment, mem_speed;
 import urt.mem.pressure : MaxUsagePools, note_pool_usage;
 import urt.sync.critical : Critical;
 
@@ -117,7 +118,7 @@ void query_pool_stats(size_t idx, out PoolStats stats)
 
 extern(C) void* malloc(size_t size)
 {
-    return alloc_impl(size, default_alignment, c_heap_flags).ptr;
+    return c_realloc(null, size);
 }
 
 extern(C) void free(void* ptr)
@@ -131,7 +132,7 @@ extern(C) void* calloc(size_t count, size_t size)
     if (size && count > size_t.max / size)
         return null;
     size_t total = count * size;
-    void* p = alloc_impl(total, default_alignment, c_heap_flags).ptr;
+    void* p = malloc(total);
     if (p)
         (cast(ubyte*)p)[0 .. total] = 0;
     return p;
@@ -139,7 +140,7 @@ extern(C) void* calloc(size_t count, size_t size)
 
 extern(C) void* realloc(void* ptr, size_t size)
 {
-    return realloc_impl(ptr ? ptr[0 .. memsize_impl(ptr)] : null, size, default_alignment, c_heap_flags).ptr;
+    return c_realloc(ptr ? ptr[0 .. memsize_impl(ptr)] : null, size);
 }
 
 pragma(mangle, "__malloc_malloc")
@@ -150,6 +151,33 @@ extern(C) void free_internal(void* ptr) { free(ptr); }
 
 
 private:
+
+void* c_realloc(void[] mem, size_t size)
+{
+    void* p = realloc_impl(mem, size, default_alignment, c_heap_flags).ptr;
+    static if (__traits(hasMember, topology, "c_may_reclaim"))
+    {
+        if (!p && size && topology.c_may_reclaim())
+        {
+            import urt.mem.reclaim : reclaim_memory;
+
+            struct Retry
+            {
+                void[] mem;
+                size_t size;
+                void* result;
+            }
+            auto retry = Retry(mem, size);
+            reclaim_memory(size, (void* context) {
+                auto r = cast(Retry*)context;
+                r.result = realloc_impl(r.mem, r.size, default_alignment, c_heap_flags).ptr;
+                return r.result !is null;
+            }, &retry);
+            p = retry.result;
+        }
+    }
+    return p;
+}
 
 alias tlsf_t = void*;
 alias pool_t = void*;
@@ -195,6 +223,9 @@ void[] alloc_impl(size_t size, size_t alignment, MemFlags flags)
         auto guard = _heap_lock.acquire();
         init_pools();
 
+        if (!leaves_reserve(size, flags))
+            return null;
+
         static if (dynamic_dma)
             if (flags & MemFlags.dma)
                 return alloc_dma(size, alignment);
@@ -236,6 +267,8 @@ void[] realloc_impl(void[] mem, size_t new_size, size_t alignment, MemFlags flag
 
     {
         auto guard = _heap_lock.acquire();
+        if (new_size > mem.length && !leaves_reserve(new_size - mem.length, flags))
+            return null;
         bool may_resize = true;
         static if (dynamic_dma)
         {
@@ -308,6 +341,21 @@ size_t memsize_impl(void* ptr)
         if (is_dma(ptr))
             return dma_capacity(ptr);
     return pool_of(ptr) ? tlsf_block_size(ptr) : 0;
+}
+
+// Slow memory holds caches. Where it shares a pool with everything else, they stop growing about
+// slow_reserve bytes short of full. The limit is approximate: it ignores TLSF's own overhead and
+// promises no contiguous block.
+bool leaves_reserve(size_t size, MemFlags flags)
+{
+    static if (__traits(hasMember, topology, "slow_reserve"))
+    {
+        const unused = _pools[0].size - _pools[0].used;
+        return mem_speed(flags) != MemFlags.slow ||
+            unused >= topology.slow_reserve && size <= unused - topology.slow_reserve;
+    }
+    else
+        return true;
 }
 
 void* allocate(ref Pool pool, size_t size, size_t alignment)

@@ -165,12 +165,7 @@ _start:
 
     /* -- 4. Caches ------------------------------------------------- */
 
-    /* TODO: D-cache and branch prediction OFF -- we set only IE (bit 0).
-     * Vendor enables MHCR=0x103F (DE | WB | WA | RS | BPE | L0BTB) and
-     * MHINT=0x0C for D$ prefetch. Pure perf cost (~10x slower data on
-     * OCRAM/PSRAM, branches stall), visible under real traffic. Before
-     * flipping, configure SYSMAP CSRs so MMIO / DMA regions are
-     * uncacheable -- otherwise stale IPC reads / invisible DMA writes. */
+    /* The boot ROM leaves the write-back D-cache and branch prediction on. */
     li      t0, (1 << 0)        /* I-cache enable */
     csrs    CSR_MHCR, t0
 

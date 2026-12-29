@@ -41,16 +41,33 @@ else version (BL808)
 }
 else version (BL618)
 {
-    enum ubyte ocram = 0, dma = 1;
-
-    static immutable HeapRegion[2] heap_regions = [
-        HeapRegion(&__ocram_heap_start, &__ocram_heap_end, "SRAM"),
-        HeapRegion(&__dma_heap_start, &__dma_heap_end, "DMA"),
-    ];
-
-    // DMA comes from the non-cache alias; PSRAM is not a pool until bl_psram_init is wired.
-    static immutable ubyte[8] pool_by_flags = [ocram, ocram, ocram, ocram, dma, dma, dma, dma];
-
+    // General allocations (including fibre stacks) must never fall back
+    // to the uncached window. E907 traps unaligned words there.
+    immutable HeapRegion[1] heap_regions = [HeapRegion(&__ocram_heap_start, &__ocram_heap_end, "SRAM")];
+    immutable ubyte[8] pool_by_flags;
     private extern(C) extern immutable(ubyte) __ocram_heap_start, __ocram_heap_end;
-    private extern(C) extern immutable(ubyte) __dma_heap_start, __dma_heap_end;
+
+    enum dma_granule = 32;
+    private enum cache_bit = 1u << 30;
+
+    bool is_uncached(const void* p)
+        => cast(size_t)p - (cast(size_t)&__ocram_heap_start & ~cache_bit) <
+           &__ocram_heap_end - &__ocram_heap_start;
+    void* cached_alias(void* p) => cast(void*)(cast(size_t)p | cache_bit);
+
+    void* dma_map(void* ptr, size_t size)
+    {
+        // th.dcache.cipa a0 on each complete cache line, as in the BL616 SDK.
+        asm nothrow @nogc { "fence rw, rw" ::: "memory"; }
+        for (size_t offset = 0; offset < size; offset += dma_granule)
+            asm nothrow @nogc { ".word 0x02b5000b" :: "{a0}" (ptr + offset) : "memory"; }
+        asm nothrow @nogc { "fence rw, rw" ::: "memory"; }
+        return cast(void*)(cast(size_t)ptr & ~cache_bit);
+    }
+
+    void* dma_unmap(void* ptr, size_t size)
+    {
+        asm nothrow @nogc { "fence rw, rw" ::: "memory"; }
+        return cached_alias(ptr);
+    }
 }

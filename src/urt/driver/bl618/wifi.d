@@ -4,7 +4,10 @@ version (BL618WifiAdapter):
 
 import urt.driver.bl618.wifi_probe : radio_ready, set_radio_country, start_radio, start_radio_ap;
 import urt.driver.bl618.wifi_rtos : rtos_task_create, service_radio_tasks;
+import urt.driver.vendor_tasks : task_sleep;
 import urt.driver.wifi;
+import urt.log : log_error;
+import urt.mem.alloc : alloc, free;
 import urt.time;
 
 version (BL618WifiTrace)
@@ -43,20 +46,23 @@ void wifi_hw_close(ubyte port)
         return;
     // Nothing runs the radio tasks once Wi-Fi is closed, and an AP stop that is paused times out half done.
     const deadline = getTime() + 3.seconds;
-    while ((!wifi_hw_set_mode(port, WifiMode.none) || starting || stopping || disconnecting) && getTime() < deadline)
+    while ((!wifi_hw_set_mode(port, WifiMode.none) || starting || stopping || disconnecting || tuning || monitored_channel) && getTime() < deadline)
         wifi_hw_service(port, 0);
+    if (tuning || monitored_channel)
+        log_error("wifi", "monitor mode has not stopped; the next open will retry");
     bl618_set_frame_receiver(null);
     opened = false;
     read_index = write_index;
     event_read = event_write;
+    while (raw_read != raw_write)
+        free(raw_frames[raw_read++ % raw_frames.length].data);
+    raw_callback = null;
     rx_callback = null;
     event_callback = null;
 }
 
 bool wifi_hw_set_mode(ubyte port, WifiMode requested)
 {
-    if (requested != WifiMode.none && !has_ap(requested) && !has_sta(requested))
-        return false;
     if (requested == mode)
         return true;
     if (has_ap(mode) && !has_ap(requested) && (ap_running || starting) &&
@@ -177,6 +183,8 @@ bool wifi_hw_service(ubyte port, size_t budget)
     version (BL618WifiTrace)
         const previous = trace_checkpoint(0x0301);
     service_radio_tasks();
+    if (opened && !tuning && monitored_channel != wanted_monitor_channel())
+        tuning = rtos_task_create(&tune_monitor, "monitor".ptr, 0, 1536, null, 10, null) == 0;
     while (opened && budget && event_read != event_write)
     {
         const event = events[event_read++ % events.length];
@@ -193,8 +201,16 @@ bool wifi_hw_service(ubyte port, size_t budget)
             rx_callback(Wifi(port), frame.vif, frame.bytes[0 .. frame.length]);
         --budget;
     }
+    while (raw_read != raw_write && budget)
+    {
+        auto frame = raw_frames[raw_read++ % raw_frames.length];
+        scope(exit) free(frame.data);
+        if (raw_callback)
+            raw_callback(Wifi(port), frame.data, frame.rssi, frame.channel);
+        --budget;
+    }
     version (BL618WifiTrace) trace_restore(previous);
-    return opened && (event_read != event_write || read_index != write_index);
+    return opened && (event_read != event_write || read_index != write_index || raw_read != raw_write);
 }
 
 MonoTime wifi_hw_service_deadline(ubyte port) => getTime() + 2.msecs;
@@ -203,6 +219,13 @@ uint wifi_hw_take_rx_drops(ubyte port)
 {
     const result = rx_drops;
     rx_drops = 0;
+    return result;
+}
+
+uint wifi_hw_take_raw_rx_drops(ubyte port)
+{
+    const result = raw_drops;
+    raw_drops = 0;
     return result;
 }
 
@@ -355,7 +378,7 @@ byte wifi_hw_get_rssi(ubyte port)
 
 bool wifi_hw_scan_start(ubyte port, ref const WifiScanConfig config)
 {
-    if (!opened || scan_busy || config.passive || config.ssid.length > 32 || config.channel > 13 ||
+    if (!opened || mode == WifiMode.monitor || scan_busy || config.passive || config.ssid.length > 32 || config.channel > 13 ||
         (config.band != WifiBand.any && config.band != WifiBand._2_4ghz))
         return false;
     scan = ScanParams.init;
@@ -382,7 +405,9 @@ size_t wifi_hw_scan_get_results(ubyte port, WifiScanResult[] results)
     return output.used;
 }
 bool wifi_hw_raw_tx(ubyte port, const(ubyte)[] frame) => false;
-void wifi_hw_set_raw_rx_callback(ubyte port, WifiRawRxCallback callback) {}
+
+/// Frames are captured in monitor mode only, since the library turns its station interface over to it.
+void wifi_hw_set_raw_rx_callback(ubyte port, WifiRawRxCallback callback) { raw_callback = callback; }
 
 private:
 
@@ -391,6 +416,13 @@ struct Frame
     ubyte[1518] bytes;
     ushort length;
     WifiVif vif;
+}
+
+struct RawFrame
+{
+    ubyte[] data;
+    byte rssi;
+    ubyte channel;
 }
 
 struct VendorStation
@@ -408,6 +440,11 @@ __gshared uint read_index, write_index, event_read, event_write, rx_drops, event
 __gshared WifiReadyCallback ready_callback;
 __gshared WifiRxCallback rx_callback;
 __gshared WifiEventCallback event_callback;
+__gshared WifiRawRxCallback raw_callback;
+__gshared RawFrame[8] raw_frames;
+__gshared uint raw_read, raw_write, raw_drops;
+__gshared ubyte monitored_channel;
+__gshared bool tuning;
 __gshared WifiMode mode;
 __gshared bool opened, ap_running, starting;
 __gshared ubyte channel;
@@ -421,9 +458,57 @@ void notify_ready()
         ready_callback();
 }
 
+ubyte wanted_monitor_channel()
+    => mode == WifiMode.monitor && raw_callback && !ap_running && !starting && !disconnecting && !scan_busy
+        ? channel : 0;
+
+extern(C) void tune_monitor(void*)
+{
+    enum int retry_ms = 1000;
+    const wanted = wanted_monitor_channel();
+    const frequency = cast(ushort)(2407 + 5 * wanted);
+    auto capture = Capture("wl0".ptr, 0, frequency, frequency, 0, &receive_raw, null);
+    enum { ap_interface = 1, unused = 5 };
+    // A stopped access point stays registered, and the library won't capture beside it.
+    if (wanted)
+        fhost_set_vif_type(cntrl_link, ap_interface, unused, false);
+    if ((wanted ? wifi_mgmr_sniffer_enable(capture) : wifi_mgmr_sniffer_disable(capture)) == 0)
+        monitored_channel = wanted;
+    else
+        task_sleep(retry_ms);
+    tuning = false;
+}
+
+// The station interface is ours again once the capture has stopped. A refused stop is retried from
+// wifi_hw_service, so a caller that gives up here can succeed later.
+bool await_monitor_stop()
+{
+    const deadline = getTime() + 3.seconds;
+    while ((tuning || monitored_channel) && getTime() < deadline)
+        task_sleep(5);
+    return !tuning && !monitored_channel;
+}
+
+extern(C) void receive_raw(const(RawInfo)* info, void*)
+{
+    enum uint receive_buffer = 1524;
+    if (!raw_callback || !info.payload || info.length < 10)
+        return;
+    const length = info.length < receive_buffer ? info.length : receive_buffer;
+    ubyte[] copy = raw_write - raw_read < raw_frames.length ? cast(ubyte[])alloc(length) : null;
+    if (!copy.ptr)
+    {
+        ++raw_drops;
+        return;
+    }
+    copy[] = info.payload[0 .. length];
+    raw_frames[raw_write++ % raw_frames.length] = RawFrame(copy, info.rssi, cast(ubyte)((info.frequency - 2407) / 5));
+    notify_ready();
+}
+
 extern(C) void start_configured_ap(void*)
 {
-    if (!opened || !has_ap(mode) || start_radio_ap(ssid.ptr, key[0] ? key.ptr : null,
+    if (!await_monitor_stop() || !opened || !has_ap(mode) || start_radio_ap(ssid.ptr, key[0] ? key.ptr : null,
         key[0] ? "WPA2".ptr : null, channel) != 0)
         wifi_vendor_event(12);
 }
@@ -495,6 +580,22 @@ struct ScanItem
     byte ppm_abs, ppm_rel;
     ubyte auth, cipher, used, wps;
 }
+extern(C) alias RawReceiver = void function(const(RawInfo)*, void*) nothrow @nogc;
+struct Capture
+{
+    const(char)* itf;
+    ubyte bandwidth;
+    ushort primary, center1, center2;
+    RawReceiver callback;
+    void* context;
+}
+struct RawInfo
+{
+    int vif;
+    ushort length, frequency;
+    byte rssi;
+    const(ubyte)* payload;
+}
 struct ScanOutput { WifiScanResult[] rows; size_t used; }
 __gshared StationParams station;
 __gshared ScanParams scan;
@@ -503,6 +604,11 @@ __gshared bool sta_requested, sta_connected, disconnecting, scan_pending, scan_b
 
 extern(C) void connect_sta(void*)
 {
+    if (!await_monitor_stop())
+    {
+        wifi_vendor_event(5);
+        return;
+    }
     version (BL618WifiTrace)
     {
         if (!survey_done && !scan_busy && sta_requested)
@@ -548,7 +654,7 @@ extern(C) void disconnect_sta(void*)
 
 extern(C) void start_scan(void*)
 {
-    if (wifi_mgmr_sta_scan(&scan) != 0)
+    if (!await_monitor_stop() || wifi_mgmr_sta_scan(&scan) != 0)
         wifi_vendor_event(9);
 }
 
@@ -586,6 +692,10 @@ extern(C)
     int wifi_mgmr_sta_get_bssid(ubyte*);
     int wifi_mgmr_sta_channel_get(int*);
     int wifi_mgmr_sta_rssi_get(int*);
+    int wifi_mgmr_sniffer_enable(Capture);
+    int fhost_set_vif_type(void* link, int index, int type, bool p2p);
+    extern __gshared void* cntrl_link;
+    int wifi_mgmr_sniffer_disable(Capture);
     int wifi_mgmr_sta_scan(const(ScanParams)*);
     int wifi_mgmr_scan_ap_all(void*, void*, typeof(&scan_item));
 }

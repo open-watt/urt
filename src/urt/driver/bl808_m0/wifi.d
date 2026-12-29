@@ -292,6 +292,7 @@ bool wifi_hw_sta_configure(ubyte port, ref const WifiStaConfig cfg)
     _sta_cfg_pmf  = cfg.pmf_required;
     if (!same_psk)
     {
+        _sta_deriving = false;
         _sta_pending_pmk_hex_len = 0;
         _sta_candidate_channel = 0;
     }
@@ -312,54 +313,21 @@ bool wifi_hw_sta_connect(ubyte port)
     if (!ensure_vif_sta())
         return false;
 
-    if (_sta_pending_pmk_hex_len == 0)
+    if (_sta_pending_pmk_hex_len == 0 && _sta_ops.derive_pmk())
     {
-        _sta_pending_pmk[] = 0;
-        _sta_pending_pmk_hex[] = 0;
+        wifi_signal_ready();
+        return true;
     }
-    if (_sta_cfg_pw_len >= 8 && _sta_pending_pmk_hex_len == 0)
-    {
-        import urt.crypto.pbkdf2 : wpa2_psk_to_pmk;
-        auto pw = cast(const(char)[])_sta_cfg_pw_buf[0 .. _sta_cfg_pw_len];
-        auto ss = cast(const(char)[])_sta_cfg_ssid_buf[0 .. _sta_cfg_ssid_len];
-        if (wpa2_psk_to_pmk(pw, ss, _sta_pending_pmk).succeeded)
-        {
-            static immutable string hexdig = "0123456789abcdef";
-            foreach (i; 0 .. 32)
-            {
-                _sta_pending_pmk_hex[i*2 + 0] = cast(ubyte)hexdig[_sta_pending_pmk[i] >> 4];
-                _sta_pending_pmk_hex[i*2 + 1] = cast(ubyte)hexdig[_sta_pending_pmk[i] & 0xF];
-            }
-            _sta_pending_pmk_hex_len = 64;
-        }
-    }
-
-    ubyte* bssid;
-    foreach (b; _sta_cfg_bssid)
-    {
-        if (b) { bssid = _sta_cfg_bssid.ptr; break; }
-    }
-    ushort freq = 0;
-    enum NL80211_AUTHTYPE_AUTOMATIC = 8;
-
-    int r = bl_shim_sta_connect(
-        &_bl_hw,
-        _sta_cfg_ssid_buf.ptr, _sta_cfg_ssid_len,
-        bssid,
-        cast(char*)_sta_cfg_pw_buf.ptr, _sta_cfg_pw_len,
-        _sta_pending_pmk_hex.ptr, _sta_pending_pmk_hex_len,
-        NL80211_AUTHTYPE_AUTOMATIC, freq,
-    );
-    if (r != 0)
-    {
-        queue_event(WifiEvent.sta_disconnected, null);
-        return false;
-    }
-    return true;
+    return sta_connect();
 }
 
 bool wifi_hw_sta_disconnect(ubyte port)
 {
+    if (_sta_deriving)
+    {
+        _sta_deriving = false;
+        return true;
+    }
     return bl_send_sm_disconnect_req(&_bl_hw) == 0;
 }
 
@@ -372,43 +340,25 @@ bool wifi_hw_ap_configure(ubyte port, ref const WifiApConfig cfg)
         return false;
     if (cfg.password.length >= _ap_pw_buf.length)
         return false;
+    ap_auth_reset();
+    if (cfg.max_clients != 0 && !wifi_hw_ap_set_max_clients(port, cfg.max_clients))
+        return false;
+
+    _ap_channel = cfg.channel == 0 ? 4 : cfg.channel;
+    _ap_hidden = cfg.hidden;
     _ap_ssid_buf[0 .. cfg.ssid.length] = cast(ubyte[])cfg.ssid;
     _ap_ssid_buf[cfg.ssid.length] = 0;
-    bool ap_open = cfg.auth == WifiAuth.open || cfg.password.length == 0;
-    if (ap_open)
+    if (cfg.auth == WifiAuth.open || cfg.password.length == 0)
     {
         _ap_pw_buf[0] = 0;
-        ap_auth_reset();
-    }
-    else
-    {
-        _ap_pw_buf[0 .. cfg.password.length] = cast(ubyte[])cfg.password;
-        _ap_pw_buf[cfg.password.length] = 0;
-        if (!ap_auth_configure())
-            return false;
+        return ap_start();
     }
 
-    apm_start_cfm cfm;
-    ubyte ap_max_clients = cfg.max_clients;
-    if (ap_max_clients != 0 && !wifi_hw_ap_set_max_clients(port, ap_max_clients))
+    _ap_pw_buf[0 .. cfg.password.length] = cast(ubyte[])cfg.password;
+    _ap_pw_buf[cfg.password.length] = 0;
+    if (!ap_auth_configure())
         return false;
-
-    int r = bl_send_apm_start_req(
-        &_bl_hw, &cfm,
-        cast(char*)_ap_ssid_buf.ptr,
-        cast(char*)_ap_pw_buf.ptr,
-        cfg.channel == 0 ? 4 : cfg.channel,
-        cast(ubyte)_bl_hw.vif_index_ap,
-        cfg.hidden ? 1 : 0,
-        100,
-    );
-    if (r != 0 || cfm.status != 0)
-        return false;
-    _bl_hw.ap_bcmc_idx = cfm.bcmc_idx;
-    if (cfm.vif_idx < _bl_hw.vif_table.length)
-        _bl_hw.vif_table[cfm.vif_idx].variant.ap.bcmc_index = cfm.bcmc_idx;
-
-    queue_event(WifiEvent.ap_started, null);
+    wifi_signal_ready();
     return true;
 }
 
@@ -646,6 +596,8 @@ bool wifi_hw_service(ubyte port, size_t budget)
     if (_bl_hw.is_up && _bl_hw.ipc_env !is null)
         bl_irq_bottomhalf(&_bl_hw);
     service_tasks();
+    if (_sta_deriving)
+        _sta_ops.derive_slice();
     uint generation = _queue_generation;
     dispatch_queued_callbacks(budget, generation);
     if (generation == _queue_generation && _ap_ops)
@@ -716,6 +668,7 @@ __gshared ubyte     _sta_cfg_pw_len;
 __gshared ubyte[6]  _sta_cfg_bssid;
 __gshared WifiBand  _sta_cfg_band;
 __gshared bool      _sta_cfg_pmf;
+__gshared bool      _sta_deriving;
 __gshared ubyte     _sta_ap_idx = ubyte.max;
 __gshared ubyte     _sta_candidate_channel;
 __gshared ubyte     _configured_channel;
@@ -741,6 +694,9 @@ __gshared const(char)[] _sta_status_message;
 
 __gshared ubyte[33] _ap_ssid_buf;
 __gshared ubyte[65] _ap_pw_buf;
+__gshared ubyte     _ap_channel;
+__gshared bool      _ap_hidden;
+__gshared bool      _ap_deriving;
 
 __gshared bool _scan_in_progress;
 __gshared WifiScanResult[16] _scan_results;
@@ -752,6 +708,8 @@ __gshared ubyte _current_channel;
 struct StaOps
 {
     void function() nothrow @nogc reset;
+    bool function() nothrow @nogc derive_pmk;
+    void function() nothrow @nogc derive_slice;
     bool function(WifiVif rx_vif, const(ubyte)* eth, uint eth_len) nothrow @nogc receive_eapol;
     void function() nothrow @nogc eapol_sent;
     const(char)[] function() nothrow @nogc status_message;
@@ -768,16 +726,66 @@ struct ApOps
 __gshared const(StaOps)* _sta_ops;
 __gshared const(ApOps)* _ap_ops;
 
-immutable StaOps sta_ops = StaOps(&sta_reset, &sta_receive_eapol, &sta_flush_pending_auth, &sta_status_message, &sta_scan_result);
+immutable StaOps sta_ops = StaOps(&sta_reset, &sta_derive_pmk, &sta_derive_slice, &sta_receive_eapol, &sta_flush_pending_auth, &sta_status_message, &sta_scan_result);
 immutable ApOps ap_ops = ApOps(&ap_auth_reset, &ap_auth_tick, &ap_stop);
 
 void ap_stop(ubyte vif)
 {
+    _ap_deriving = false;
     bl_send_apm_stop_req(&_bl_hw, vif);
+}
+
+bool ap_start()
+{
+    apm_start_cfm cfm;
+    int r = bl_send_apm_start_req(
+        &_bl_hw, &cfm,
+        cast(char*)_ap_ssid_buf.ptr,
+        cast(char*)_ap_pw_buf.ptr,
+        _ap_channel,
+        cast(ubyte)_bl_hw.vif_index_ap,
+        _ap_hidden,
+        100,
+    );
+    if (r != 0 || cfm.status != 0)
+        return false;
+    _bl_hw.ap_bcmc_idx = cfm.bcmc_idx;
+    if (cfm.vif_idx < _bl_hw.vif_table.length)
+        _bl_hw.vif_table[cfm.vif_idx].variant.ap.bcmc_index = cfm.bcmc_idx;
+
+    queue_event(WifiEvent.ap_started, null);
+    return true;
+}
+
+bool sta_connect()
+{
+    ubyte* bssid;
+    foreach (b; _sta_cfg_bssid)
+    {
+        if (b) { bssid = _sta_cfg_bssid.ptr; break; }
+    }
+    ushort freq = 0;
+    enum NL80211_AUTHTYPE_AUTOMATIC = 8;
+
+    int r = bl_shim_sta_connect(
+        &_bl_hw,
+        _sta_cfg_ssid_buf.ptr, _sta_cfg_ssid_len,
+        bssid,
+        cast(char*)_sta_cfg_pw_buf.ptr, _sta_cfg_pw_len,
+        _sta_pending_pmk_hex.ptr, _sta_pending_pmk_hex_len,
+        NL80211_AUTHTYPE_AUTOMATIC, freq,
+    );
+    if (r != 0)
+    {
+        queue_event(WifiEvent.sta_disconnected, null);
+        return false;
+    }
+    return true;
 }
 
 void sta_reset()
 {
+    _sta_deriving = false;
     _sta_candidate_channel = 0;
     _sta_pending_pmk[] = 0;
     _sta_pending_pmk_hex[] = 0;
@@ -1025,7 +1033,8 @@ private void reset_queues()
 private bool queues_pending()
 {
     return _wifi_evt_head != _wifi_evt_tail ||
-           _wifi_rx_head != _wifi_rx_tail;
+           _wifi_rx_head != _wifi_rx_tail ||
+           _sta_deriving || _ap_deriving;
 }
 
 private void queue_rx(WifiVif vif, const(ubyte)[] frame)
@@ -1363,6 +1372,7 @@ private bool tear_down_vif_sta()
         return true;
     bl_send_remove_if(&_bl_hw, cast(ubyte)_bl_hw.vif_index_sta);
     _bl_hw.vif_index_sta = -1;
+    _sta_deriving = false;
     queue_event(WifiEvent.sta_stopped, null);
     return true;
 }

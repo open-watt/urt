@@ -42,7 +42,10 @@ void wifi_hw_close(ubyte port)
 {
     if (!opened)
         return;
-    wifi_hw_set_mode(port, WifiMode.none);
+    // Nothing runs the radio tasks once Wi-Fi is closed, and an AP stop that is paused times out half done.
+    const deadline = getTime() + 3.seconds;
+    while ((!wifi_hw_set_mode(port, WifiMode.none) || starting || stopping || disconnecting) && getTime() < deadline)
+        wifi_hw_service(port, 0);
     bl618_set_frame_receiver(null);
     opened = false;
     read_index = write_index;

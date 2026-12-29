@@ -8,6 +8,8 @@ version (Windows)
     public import urt.driver.windows.ble;
 else version (Espressif)
     public import urt.driver.esp32.ble;
+else version (BL618Ble)
+    public import urt.driver.bl618.ble;
 else
     enum uint num_ble = 0;
 

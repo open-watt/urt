@@ -14,9 +14,32 @@ The Wi-Fi headers come from `components/wireless/wifi6/inc` and
 `components/wireless/wifi6/bl6_os_adapter/include`. The RF headers come from
 `drivers/soc/bl616/rf/inc`. Keep these headers and archives on the same revision.
 
-Compile the matching lwIP sources and the frame adapter with the SDK's
-`-fshort-enums`. The radio's station authentication code accesses the
-`netconn` receive mailbox at byte 16 and its event callback at byte 44.
-The frame adapter asserts both offsets. It sends EAPOL frames through
-`net_eth_receive` on the TCP/IP thread for the vendor supplicant, while
-OpenWatt handles ordinary Ethernet traffic and DHCP.
+The radio adapter requires no lwIP sources or headers. Compile both
+`frame_io.c` and `supplicant.c` with the SDK's `-fshort-enums`. Pass
+`--wrap` to the linker for `net_l2_socket_create`, `net_l2_socket_delete`,
+`net_quick_dhcp_restore` and `net_quick_dhcp_stop`. These replace the
+vendor's private socket mailbox and cached DHCP state.
+
+`frame_io.c` implements the packet and interface layouts used by the
+archive. TX headroom comes from the blob. TX frames live in the radio
+RAM left after `.wifibss`, because transmit DMA from OCRAM never
+completes. RX buffers return to the radio via its release callback. Ethernet frames go to the application
+except EAPOL, which goes to the matching interface's supplicant queue.
+
+Pass `--wrap` for `rxu_cntrl_frame_handle` too. The archive delivers and
+forwards data from a client that has associated but not logged in, encrypted or
+not. `frame_io.c` drops it until the client's port opens, except for EAPOL
+addressed to the access point. A build without the option can still link, but
+lets that data in. When updating the archive, recheck the descriptor offsets 28
+and 84, and the 560-byte station records with the port state at 52, where 2
+means open.
+
+The archive was built with the SDK's `lwipopts.h` and `LWIP_DHCP` set to 1.
+That adds one client pointer to `struct netif`. The offsets asserted in both
+files match the SDK's lwIP headers compiled with those options for RV32.
+
+The archive calls `lwip_*` entry points for loopback datagrams between
+its own tasks. `supplicant.c` implements those calls as local queues.
+The queues share the radio fibre scheduler and never emit IP packets.
+When updating the archive, recheck the layouts and test WPA association,
+DHCP, reconnects and simultaneous AP and STA traffic.

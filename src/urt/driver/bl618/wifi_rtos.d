@@ -4,7 +4,6 @@ version (BL618):
 
 import urt.driver.baremetal.heap : free_c = free, malloc;
 import urt.driver.bl618.timer : mtime_freq_hz, mtime_read;
-import urt.driver.irq : irq_global_disable, irq_global_set;
 import urt.driver.vendor_tasks;
 import urt.mem.alloc : alloc, free;
 import urt.system : get_sysinfo;
@@ -131,98 +130,9 @@ extern(C)
 
     Task* rtos_mutex_get_holder(Mutex* mutex) => mutex.owner;
 
-    void bl618_lwip_sys_init() {}
-    uint sys_now() => rtos_now(false);
-    uint sys_jiffies() => sys_now();
-    uint sys_arch_protect() => irq_global_disable();
-    void sys_arch_unprotect(uint enabled) { irq_global_set(enabled != 0); }
-
-    Task* sys_thread_new(const(char)* name, TaskEntry entry, void* context, int stack_words, int priority)
+    // The supplicant waits on multiple local control queues in one fibre.
+    int bl618_wait(int timeout, int function(void*) nothrow @nogc ready, void* context)
     {
-        if (stack_words <= 0 || stack_words > ushort.max || priority < 0)
-            return null;
-        Task* task;
-        rtos_task_create(entry, name, 0, cast(ushort)stack_words, context, cast(uint)priority, &task);
-        return task;
+        return wait_for(timeout, () => ready(context) != 0);
     }
-
-    byte sys_mbox_new(Queue** mailbox, int depth)
-        => rtos_queue_create((void*).sizeof, depth, mailbox) == 0 ? 0 : -1;
-
-    void sys_mbox_free(Queue** mailbox)
-    {
-        rtos_queue_delete(*mailbox);
-        *mailbox = null;
-    }
-
-    void sys_mbox_post(Queue** mailbox, void* message)
-    {
-        const result = rtos_queue_write(*mailbox, &message, -1, false);
-        assert(result == 0);
-    }
-
-    byte sys_mbox_trypost(Queue** mailbox, void* message)
-        => rtos_queue_write(*mailbox, &message, 0, false) == 0 ? 0 : -1;
-
-    byte sys_mbox_trypost_fromisr(Queue** mailbox, void* message)
-        => rtos_queue_write(*mailbox, &message, 0, true) == 0 ? 0 : -1;
-
-    uint sys_arch_mbox_fetch(Queue** mailbox, void** message, uint milliseconds)
-    {
-        void* discarded;
-        immutable start = sys_now();
-        if (rtos_queue_read(*mailbox, message ? message : &discarded, lwip_timeout(milliseconds), false))
-            return uint.max;
-        return sys_now() - start;
-    }
-
-    uint sys_arch_mbox_tryfetch(Queue** mailbox, void** message)
-    {
-        void* discarded;
-        return rtos_queue_read(*mailbox, message ? message : &discarded, 0, false) ? uint.max : 0;
-    }
-
-    int sys_mbox_valid(Queue** mailbox) => mailbox && *mailbox;
-    void sys_mbox_set_invalid(Queue** mailbox) { *mailbox = null; }
-
-    byte sys_sem_new(Semaphore** sem, ubyte initial)
-        => rtos_semaphore_create(sem, 1, initial) == 0 ? 0 : -1;
-
-    void sys_sem_free(Semaphore** sem)
-    {
-        rtos_semaphore_delete(*sem);
-        *sem = null;
-    }
-
-    void sys_sem_signal(Semaphore** sem) { rtos_semaphore_signal(*sem, false); }
-
-    uint sys_arch_sem_wait(Semaphore** sem, uint milliseconds)
-    {
-        immutable start = sys_now();
-        if (rtos_semaphore_wait(*sem, lwip_timeout(milliseconds)))
-            return uint.max;
-        return sys_now() - start;
-    }
-
-    int sys_sem_valid(Semaphore** sem) => sem && *sem;
-    void sys_sem_set_invalid(Semaphore** sem) { *sem = null; }
-
-    byte sys_mutex_new(Mutex** mutex) => rtos_mutex_create(mutex) == 0 ? 0 : -1;
-    void sys_mutex_lock(Mutex** mutex) { rtos_mutex_lock(*mutex); }
-    void sys_mutex_unlock(Mutex** mutex) { rtos_mutex_unlock(*mutex); }
-
-    void sys_mutex_free(Mutex** mutex)
-    {
-        rtos_mutex_delete(*mutex);
-        *mutex = null;
-    }
-
-    int sys_mutex_valid(Mutex** mutex) => mutex && *mutex;
-    void sys_mutex_set_invalid(Mutex** mutex) { *mutex = null; }
 }
-
-
-private:
-
-int lwip_timeout(uint milliseconds)
-    => milliseconds == 0 ? -1 : (milliseconds > int.max ? int.max : cast(int)milliseconds);

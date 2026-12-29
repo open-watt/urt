@@ -62,7 +62,6 @@ bool start_radio()
     }
     version (BL618WifiTrace) trace_phase(TracePhase.booting);
     uart0_hw_puts("BL618 Wi-Fi RF init complete\r\n");
-    tcpip_init(null, null);
     irq_handler_set(70, &wifi_irq);
     irq_line_enable(70);
     radio_started = rtos_task_create(&wifi_main, "fw".ptr, 0, 1536, null, 16, null) == 0;
@@ -106,7 +105,6 @@ struct ApParams
 extern(C)
 {
     int rfparam_init(uint base, void* parameters, uint apply);
-    void tcpip_init(void function(void*) nothrow @nogc done, void* context);
     void wifi_main(void*);
     void interrupt0_handler();
     int wifi_mgmr_init(WifiConf*);

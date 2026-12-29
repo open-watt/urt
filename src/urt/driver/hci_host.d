@@ -308,8 +308,7 @@ void host_scan_limit(ushort interval_ms, ushort window_ms)
 
 bool host_adv_start(ref const BLEAdvConfig cfg)
 {
-    // Directed advertising names its peer, which the configuration cannot.
-    if (cfg.adv_type == BLEAdvType.connectable_direct || cfg.adv_data.length > 31 || cfg.scan_rsp.length > 31)
+    if (!can_advertise(cfg.adv_type, conns_max) || cfg.adv_data.length > 31 || cfg.scan_rsp.length > 31)
         return false;
     _adv_type = cfg.adv_type;
     _adv_interval = units(cfg.interval_ms < 20 ? 20 : cfg.interval_ms, 625);
@@ -469,7 +468,19 @@ byte host_rssi(BLEConn conn)
 private:
 
 enum ushort mtu_max = 247;
-enum uint attempts_max = 5, conns_max = 4, commands_max = 12, acl_max = 24, ops_max = 9, services_max = 32, chars_max = 64;
+enum uint attempts_max = 5, commands_max = 12, acl_max = 24, ops_max = 9, services_max = 32, chars_max = 64;
+
+// The BK7231N's controller can only scan. It cannot start a connection, and it stops scanning when it advertises.
+version (unittest)
+    enum uint conns_max = 4;
+else version (BK7231N)
+    enum uint conns_max = 0;
+else
+    enum uint conns_max = 4;
+
+// Directed advertising names its peer, which the configuration cannot.
+bool can_advertise(BLEAdvType type, uint conns) pure
+    => conns && type != BLEAdvType.connectable_direct;
 
 enum State : ubyte { stopped, starting, ready, failed }
 
@@ -2076,6 +2087,9 @@ unittest
     const count = sent_used;
     adv.adv_type = BLEAdvType.connectable_direct;
     assert(!host_adv_start(adv) && sent_used == count);
+
+    // A controller that only scans refuses them all.
+    assert(!can_advertise(BLEAdvType.connectable, 0) && !can_advertise(BLEAdvType.nonconnectable, 0));
 
     join_test();
     host_callbacks.notify = (BLE, BLEConn, ushort, const(ubyte)[]) { host_stop(); };

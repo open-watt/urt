@@ -60,7 +60,7 @@ variant of the same die, the tool only knows the bl616 family identifier.
 Console
 -------
 
-UART0 on the default pins (GPIO14 TX, GPIO15 RX on the M0P Dock, exposed
+UART0 on the default pins (GPIO23 TX, GPIO22 RX on the M0P Dock, exposed
 on the onboard USB-serial bridge). 2 Mbaud, 8N1. The unittest harness
 prints test results to stdout, then halts; tap RESET to re-run.
 

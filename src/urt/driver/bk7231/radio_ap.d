@@ -7,7 +7,8 @@ version (RadioAp):
 import urt.crypto.pbkdf2 : Pbkdf2Sha1;
 import urt.driver.bk7231.timer : mtime_freq_hz;
 import urt.driver.wifi : WifiApConfig, WifiAuth;
-import urt.driver.wpa : WpaApAuthenticator, wpa2_psk_ccmp_rsn_ie, wpa_max_eapol_len;
+import urt.driver.wpa.authenticator : WpaApAuthenticatorFor;
+import urt.driver.wpa : wpa2_psk_ccmp_rsn_ie, wpa_max_eapol_len;
 import urt.time : MonoTime, getTime, msecs, seconds;
 
 nothrow @nogc:
@@ -49,39 +50,45 @@ private struct Client
 {
     ubyte[6] mac;
     ubyte station = invalid;
+    ubyte ap;
     ubyte keys;
     bool authorized;
 }
 
 private enum invalid = ubyte.max;
 private enum uplink = invalid - 1;
-private __gshared
+
+private struct Security
 {
-    WpaApAuthenticator auth;
+    WpaApAuthenticatorFor!max_peers auth;
     Pbkdf2Sha1 kdf;
     ubyte[63] password;
     ubyte[32] ssid;
     ubyte[6] address;
-    ubyte vif = invalid;
-    Client[max_peers] clients;
-    Requests key_requests, port_requests;
-    bool group_loaded, failed;
-    MonoTime confirm_by, tick_at;
+    bool secured, deriving, group_loaded;
+    MonoTime tick_at;
 }
 
-package enum max_peers = 2;
-package __gshared bool secured, deriving;
-
-void clear_security()
+private __gshared
 {
-    auth = WpaApAuthenticator.init;
-    kdf = Pbkdf2Sha1.init;
-    password[] = 0;
-    ssid[] = 0;
-    vif = invalid;
-    clients[] = Client.init;
-    secured = deriving = group_loaded = failed = false;
-    tick_at = MonoTime.init;
+    Security[max_aps] aps;
+    ubyte[max_aps] vifs = invalid;
+    Client[max_peers] clients;
+    Requests key_requests, port_requests;
+    bool failed;
+    MonoTime confirm_by;
+}
+
+package enum max_aps = 2;
+package enum max_peers = 2;  // shared by all access points
+
+void clear_security(ubyte ap)
+{
+    aps[ap] = Security.init;
+    vifs[ap] = invalid;
+    foreach (ref c; clients)
+        if (c.ap == ap)
+            c = Client.init;
 }
 
 /// Follows a MAC reset, which discards every outstanding request.
@@ -89,37 +96,44 @@ void clear_requests()
 {
     key_requests.count = port_requests.count = 0;
     confirm_by = MonoTime.init;
+    failed = false;
 }
 
-bool prepare_security(ref const WifiApConfig cfg, const(ubyte)[6] mac)
+bool prepare_security(ubyte ap, ref const WifiApConfig cfg, const(ubyte)[6] mac)
 {
-    clear_security();
+    clear_security(ap);
     if (cfg.auth == WifiAuth.open)
         return true;
-    if (cfg.auth != WifiAuth.wpa2_psk || cfg.password.length < 8 || cfg.password.length > password.length ||
-        !cfg.ssid.length || cfg.ssid.length > ssid.length || cfg.max_clients > max_peers)
-        return false;
-    password[0 .. cfg.password.length] = cast(const(ubyte)[])cfg.password;
-    ssid[0 .. cfg.ssid.length] = cast(const(ubyte)[])cfg.ssid;
-    address = mac;
-    auth.hooks.send_eapol = &send;
-    auth.hooks.install_pairwise_key = &pairwise;
-    auth.hooks.install_group_key = &group;
-    auth.hooks.handshake_complete = &complete;
-    secured = deriving = kdf.begin(password[0 .. cfg.password.length], ssid[0 .. cfg.ssid.length], 4096, auth.pmk[]).succeeded;
-    return secured;
+    with (aps[ap])
+    {
+        if (cfg.auth != WifiAuth.wpa2_psk || cfg.password.length < 8 || cfg.password.length > password.length ||
+            !cfg.ssid.length || cfg.ssid.length > ssid.length || cfg.max_clients > max_peers)
+            return false;
+        password[0 .. cfg.password.length] = cast(const(ubyte)[])cfg.password;
+        ssid[0 .. cfg.ssid.length] = cast(const(ubyte)[])cfg.ssid;
+        address = mac;
+        auth.hooks.send_eapol = &send;
+        auth.hooks.install_pairwise_key = &pairwise;
+        auth.hooks.install_group_key = &group;
+        auth.hooks.handshake_complete = &complete;
+        secured = deriving = kdf.begin(password[0 .. cfg.password.length], ssid[0 .. cfg.ssid.length], 4096, auth.pmk[]).succeeded;
+        return secured;
+    }
 }
 
-bool derive_slice()
+bool deriving(ubyte ap)
+    => aps[ap].deriving;
+
+bool derive_slice(ubyte ap)
 {
     immutable until = getTime() + msecs(4);
     do
     {
-        if (kdf.step(8))
+        if (aps[ap].kdf.step(8))
         {
-            password[] = 0;
-            kdf = Pbkdf2Sha1.init;
-            deriving = false;
+            aps[ap].password[] = 0;
+            aps[ap].kdf = Pbkdf2Sha1.init;
+            aps[ap].deriving = false;
             return true;
         }
     }
@@ -127,46 +141,60 @@ bool derive_slice()
     return false;
 }
 
+/// The MAC has given the access point its interface.
+void set_interface(ubyte ap, ubyte vif)
+{
+    vifs[ap] = vif;
+}
+
 MonoTime security_deadline()
-    => !confirm_by || (tick_at && tick_at < confirm_by) ? tick_at : confirm_by;
+{
+    MonoTime next = confirm_by;
+    foreach (ref a; aps)
+        if (a.tick_at && (!next || a.tick_at < next))
+            next = a.tick_at;
+    return next;
+}
 
 bool security_tick(MonoTime now)
 {
     if (confirm_by && now >= confirm_by)
         return false;
-    if (tick_at && now >= tick_at)
+    foreach (ref a; aps)
     {
-        auth.tick(now.ticks / (mtime_freq_hz / 1_000_000));
-        tick_at = auth.needs_tick() ? now + msecs(100) : MonoTime.init;
+        if (!a.tick_at || now < a.tick_at)
+            continue;
+        a.auth.tick(now.ticks / (mtime_freq_hz / 1_000_000));
+        a.tick_at = a.auth.needs_tick() ? now + msecs(100) : MonoTime.init;
     }
     return !failed;
 }
 
-bool permit_tx(const(ubyte)[] frame)
+bool permit_tx(ubyte ap, const(ubyte)[] frame)
 {
-    if (!secured)
+    if (!aps[ap].secured)
         return true;
     if (!(frame[0] & 1))
     {
         auto c = find(frame[0 .. 6]);
-        return c && c.authorized;
+        return c && c.ap == ap && c.authorized;
     }
     foreach (ref c; clients)
-        if (c.authorized)
+        if (c.ap == ap && c.authorized)
             return true;
     return false;
 }
 
-bool permit_rx(const(ubyte)[] frame)
+bool permit_rx(ubyte ap, const(ubyte)[] frame)
 {
-    if (!secured)
+    if (!aps[ap].secured)
         return true;
     auto c = find(frame[6 .. 12]);
-    if (!c)
+    if (!c || c.ap != ap)
         return false;
     if (frame[12] != 0x88 || frame[13] != 0x8e)
         return c.authorized;
-    auth.handle_eapol(c.mac, frame[14 .. $]);
+    aps[ap].auth.handle_eapol(c.mac, frame[14 .. $]);
     return false;
 }
 
@@ -223,33 +251,38 @@ extern(C) bool urt_ap_handshaking(ubyte slot)
 
 extern(C) void urt_ap_join(ubyte id, ubyte slot, ubyte station, const(ubyte)* mac)
 {
-    if (failed || !secured || deriving)
+    ubyte ap = 0;
+    while (ap < max_aps && vifs[ap] != id)
+        ++ap;
+    if (failed || ap == max_aps || !aps[ap].secured || aps[ap].deriving)
     {
         failed = true;
         return;
     }
     bool alone = true;
     foreach (ref c; clients)
-        alone &= c.station == invalid;
-    vif = id;
-    clients[slot] = Client(mac[0 .. 6], station);
-    // Nobody holds the group key once the last client has gone.
-    if (alone)
+        alone &= c.station == invalid || c.ap != ap;
+    clients[slot] = Client(mac[0 .. 6], station, ap);
+    with (aps[ap])
     {
-        group_loaded = false;
-        if (!auth.configure_pmk(auth.pmk, address, wpa2_psk_ccmp_rsn_ie[]).succeeded)
+        // Nobody holds the group key once the last client has gone.
+        if (alone)
+        {
+            group_loaded = false;
+            if (!auth.configure_pmk(auth.pmk, address, wpa2_psk_ccmp_rsn_ie[]).succeeded)
+                failed = true;
+        }
+        if (!auth.station_join(clients[slot].mac))
             failed = true;
+        tick_at = getTime() + msecs(100);
     }
-    if (!auth.station_join(clients[slot].mac))
-        failed = true;
-    tick_at = getTime() + msecs(100);
 }
 
 extern(C) void urt_ap_leave(ubyte slot)
 {
     if (clients[slot].station == invalid)
         return;
-    auth.station_leave(clients[slot].mac);
+    aps[clients[slot].ap].auth.station_leave(clients[slot].mac);
     key_requests.forget(slot);
     port_requests.forget(slot);
     clients[slot] = Client.init;
@@ -262,7 +295,7 @@ version (BekenRadio) extern(C)
     int urt_rw_transfer(ubyte, ubyte*, uint);
     int urt_rw_key_add_ccmp(ubyte, ubyte, ubyte, const(ubyte)*, ubyte, const(ubyte)*);
     int urt_rw_control_port(ubyte, int);
-    void urt_rw_ap_drop(ubyte, ubyte);
+    void urt_rw_ap_drop(ubyte);
     void urt_rw_ap_joined(ubyte);
     void urt_rw_ap_login_failed(ushort);
 }
@@ -282,15 +315,16 @@ void await_confirmation()
 
 bool send(const(ubyte)[6] mac, const(ubyte)[] payload)
 {
-    if (payload.length > wpa_max_eapol_len)
+    auto c = find(mac);
+    if (!c || payload.length > wpa_max_eapol_len)
         return false;
     ubyte[14 + wpa_max_eapol_len] frame = void;
     frame[0 .. 6] = mac[];
-    frame[6 .. 12] = address[];
+    frame[6 .. 12] = aps[c.ap].address[];
     frame[12] = 0x88;
     frame[13] = 0x8e;
     frame[14 .. 14 + payload.length] = payload;
-    return !urt_rw_transfer(vif, frame.ptr, cast(uint)(14 + payload.length));
+    return !urt_rw_transfer(vifs[c.ap], frame.ptr, cast(uint)(14 + payload.length));
 }
 
 bool pairwise(const(ubyte)[6] mac, const(ubyte)[] tk)
@@ -302,18 +336,18 @@ bool pairwise(const(ubyte)[6] mac, const(ubyte)[] tk)
 
 bool group(const(ubyte)[6] mac, ubyte index, const(ubyte)[] gtk, const(ubyte)[] rsc)
 {
-    // The key is common to all clients. Loading it again would restart its packet numbers.
-    if (group_loaded)
-        return true;
     auto c = find(mac);
-    return group_loaded = c && install(*c, invalid, index, gtk, rsc);
+    // The key is common to an access point's clients. Loading it again would restart its packet numbers.
+    if (c && !aps[c.ap].group_loaded)
+        aps[c.ap].group_loaded = install(*c, invalid, index, gtk, rsc);
+    return c && aps[c.ap].group_loaded;
 }
 
 bool install(ref Client c, ubyte index, ubyte id, const(ubyte)[] key, const(ubyte)[] rsc)
 {
     if (key.length != 16 || rsc.length < 6 || !key_requests.push(cast(ubyte)(&c - clients.ptr)))
         return false;
-    if (urt_rw_key_add_ccmp(vif, index, id, key.ptr, 16, rsc.ptr))
+    if (urt_rw_key_add_ccmp(vifs[c.ap], index, id, key.ptr, 16, rsc.ptr))
     {
         --key_requests.count;
         return false;
@@ -329,7 +363,7 @@ void complete(const(ubyte)[6] mac, bool success, ushort reason)
         return;
     urt_rw_ap_login_failed(reason);
     if (auto c = find(mac))
-        urt_rw_ap_drop(vif, cast(ubyte)(c - clients.ptr));
+        urt_rw_ap_drop(cast(ubyte)(c - clients.ptr));
 }
 
 version (BekenRadio) {}
@@ -337,38 +371,43 @@ else unittest
 {
     import urt.driver.wpa.fourway : FourwayContext, FourwayState, WpaHandshakeReason;
 
-    immutable ubyte[6] ap = [2, 0, 0, 0, 0, 1];
+    immutable ubyte[6] ap = [2, 0, 0, 0, 0, 1], other = [2, 0, 0, 0, 0, 9];
     WifiApConfig cfg;
     cfg.ssid = "fixture";
     cfg.auth = WifiAuth.wpa2_psk;
     cfg.max_clients = max_peers;
-    assert(!prepare_security(cfg, ap));
+    assert(!prepare_security(0, cfg, ap));
     cfg.password = "test-only";
-    assert(prepare_security(cfg, ap));
-    scope (exit) clear_security();
-    while (!derive_slice()) {}
+    foreach (ubyte i; 0 .. max_aps)
+    {
+        assert(prepare_security(i, cfg, i ? other : ap));
+        while (!derive_slice(i)) {}
+        set_interface(i, i);
+    }
+    scope (exit) foreach (ubyte i; 0 .. max_aps) clear_security(i);
 
     static struct Station
     {
     nothrow @nogc:
         ubyte[6] mac;
+        ubyte ap;
         FourwayContext sta;
         ubyte[14 + wpa_max_eapol_len] response;
         size_t length;
 
         void associate(ubyte slot)
         {
-            sta.configure(auth.pmk, mac, address, wpa2_psk_ccmp_rsn_ie[]);
+            sta.configure(aps[ap].auth.pmk, mac, aps[ap].address, wpa2_psk_ccmp_rsn_ie[]);
             sta.hooks.send_eapol = &reply;
             sta.hooks.install_pairwise_key = (tk) => tk.length == 16;
             sta.hooks.install_group_key = (id, gtk, rsc) => id == 1 && gtk.length == 16;
             sta.begin_association();
-            urt_ap_join(0, slot, cast(ubyte)(slot + 3), mac.ptr);
+            urt_ap_join(ap, slot, cast(ubyte)(slot + 3), mac.ptr);
         }
 
         bool reply(const(ubyte)[] payload)
         {
-            response[0 .. 6] = address[];
+            response[0 .. 6] = aps[ap].address[];
             response[6 .. 12] = mac[];
             response[12] = 0x88;
             response[13] = 0x8e;
@@ -379,12 +418,12 @@ else unittest
 
         void exchange()
         {
-            assert(outgoing > 14 && packet[0 .. 6] == mac[] && packet[6 .. 12] == address[]);
+            assert(outgoing > 14 && packet[0 .. 6] == mac[] && packet[6 .. 12] == aps[ap].address[] && sent_on == ap);
             assert(packet[12] == 0x88 && packet[13] == 0x8e);
             length = 0;
             assert(sta.handle_eapol(packet[14 .. outgoing]));
             outgoing = 0;
-            assert(length > 14 && !permit_rx(response[0 .. length]));
+            assert(length > 14 && !permit_rx(ap, response[0 .. length]));
         }
 
         bool passes()
@@ -393,14 +432,14 @@ else unittest
             data[0 .. 6] = mac[];
             data[6 .. 12] = mac[];
             data[12] = 8;
-            immutable tx = permit_tx(data[]);
-            assert(tx == permit_rx(data[]));
+            immutable tx = permit_tx(ap, data[]);
+            assert(tx == permit_rx(ap, data[]));
             return tx;
         }
     }
     Station a = Station([2, 0, 0, 0, 0, 2]), b = Station([2, 0, 0, 0, 0, 3]);
     immutable ubyte[14] broadcast = 0xff;
-    assert(!a.passes && !permit_tx(broadcast[]));
+    assert(!a.passes && !permit_tx(0, broadcast[]));
 
     // A client can reconnect before the old station ages out.
     foreach (attempt; 0 .. 2)
@@ -416,7 +455,7 @@ else unittest
         expect_uplink_key();
         assert(confirm_key(0) == Confirmed.client && opened == 3 && !a.passes);
         assert(confirm_key(0) == Confirmed.uplink && confirm_key(0) == Confirmed.uplink);
-        assert(confirm_port() && a.passes && !confirm_port() && permit_tx(broadcast[]));
+        assert(confirm_port() && a.passes && !confirm_port() && permit_tx(0, broadcast[]));
         assert(!confirm_by && !urt_ap_handshaking(0));
 
         // The second client gets its own pairwise key, and the group key stays.
@@ -446,7 +485,7 @@ else unittest
         assert(confirm_port() && !b.passes && !joined && !confirm_by && !failed);
 
         urt_ap_leave(0);
-        assert(!a.passes && !permit_tx(broadcast[]));
+        assert(!a.passes && !permit_tx(0, broadcast[]));
     }
 
     // A wrong password is refused at the first reply, and a silent client after the last retry.
@@ -457,9 +496,9 @@ else unittest
         confirm_key(0);
     confirm_port();
     b.associate(1);
-    ubyte[32] wrong = auth.pmk;
+    ubyte[32] wrong = aps[0].auth.pmk;
     wrong[0] ^= 1;
-    b.sta.configure(wrong, b.mac, address, wpa2_psk_ccmp_rsn_ie[]);
+    b.sta.configure(wrong, b.mac, aps[0].address, wpa2_psk_ccmp_rsn_ie[]);
     b.sta.begin_association();
     b.exchange();
     assert(dropped == 1 && refusal == WpaHandshakeReason.mic_failed && a.passes && !b.passes && !failed);
@@ -467,8 +506,24 @@ else unittest
     b.associate(1);
     outgoing = 0;
     foreach (i; 1 .. 20)
-        auth.tick(i * 2_000_000UL), outgoing = 0;
+        aps[0].auth.tick(i * 2_000_000UL), outgoing = 0;
     assert(dropped == 1 && refusal == WpaHandshakeReason.timeout && a.passes && !failed);
+
+    // Each access point has its own group key, and passes only its own clients.
+    installs = joined = 0;
+    Station c = Station([2, 0, 0, 0, 0, 4], 1);
+    c.associate(1);
+    c.exchange();
+    c.exchange();
+    assert(installs == 2 && a.passes && !c.passes && !permit_tx(1, broadcast[]));
+    foreach (i; 0 .. 2)
+        confirm_key(0);
+    assert(confirm_port() && c.passes && a.passes && joined == 2 && permit_tx(1, broadcast[]));
+    c.ap = 0;
+    assert(!c.passes);
+    c.ap = 1;
+    clear_security(1);
+    assert(a.passes && clients[1].station == invalid && !failed);
 
     a.associate(0);
     a.exchange();
@@ -483,12 +538,13 @@ else
 {
     __gshared ubyte[14 + wpa_max_eapol_len] packet;
     __gshared uint outgoing, installs;
-    __gshared ubyte opened, dropped, joined;
+    __gshared ubyte opened, dropped, joined, sent_on;
     __gshared ushort refusal;
 
     int urt_rw_transfer(ubyte id, ubyte* data, uint len)
     {
-        assert(id == 0 && len <= packet.length && !outgoing);
+        assert(len <= packet.length && !outgoing);
+        sent_on = id;
         packet[0 .. len] = data[0 .. len];
         outgoing = len;
         return 0;
@@ -496,7 +552,7 @@ else
 
     int urt_rw_key_add_ccmp(ubyte id, ubyte index, ubyte key, const(ubyte)*, ubyte len, const(ubyte)*)
     {
-        assert(!id && len == 16 && (index == invalid ? key == 1 : key == 0));
+        assert(len == 16 && (index == invalid ? key == 1 : key == 0));
         ++installs;
         return 0;
     }
@@ -518,7 +574,7 @@ else
         refusal = reason;
     }
 
-    void urt_rw_ap_drop(ubyte, ubyte slot)
+    void urt_rw_ap_drop(ubyte slot)
     {
         dropped = slot;
         urt_ap_leave(slot);

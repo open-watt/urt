@@ -68,6 +68,10 @@ size_t build_beacon_tail(ubyte[] dst, bool secured, ubyte channel = 1)
     return p;
 }
 
+// A management frame names its receiver and a network. Either can be everyone.
+bool is_for_ap(scope const(ubyte)[] frame, ref const ubyte[6] mac) pure
+    => frame.length >= 24 && (frame[4] & 1 || frame[4 .. 10] == mac[]) && (frame[16] & 1 || frame[16 .. 22] == mac[]);
+
 bool matches_ap_probe(scope const(ubyte)[] frame, scope const(char)[] ssid, bool hidden) pure
 {
     // A probe request starts its information elements with the SSID.
@@ -102,4 +106,12 @@ unittest
     assert(matches_ap_probe(probe[], "AP", true));
     assert(!matches_ap_probe(probe[], "other", true));
     assert(!matches_ap_probe(probe[0 .. 27], "AP", true));
+
+    const ubyte[6] other = [ 0x02, 1, 2, 3, 4, 6 ];
+    probe[4 .. 10] = probe[16 .. 22] = 0xff;
+    assert(is_for_ap(probe[], mac) && is_for_ap(probe[], other) && !is_for_ap(probe[0 .. 23], mac));
+    probe[16 .. 22] = mac[];
+    assert(is_for_ap(probe[], mac) && !is_for_ap(probe[], other));
+    probe[4 .. 10] = other[];
+    assert(!is_for_ap(probe[], mac) && !is_for_ap(probe[], other));
 }

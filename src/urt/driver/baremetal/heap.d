@@ -1,5 +1,5 @@
 // Each platform's topology supplies heap_regions, pool_by_flags, tlsf_control_bytes and
-// c_heap_flags, and optionally report_oom; C's malloc family is overridden onto the same pools.
+// c_heap_flags, and optionally page_flags and report_oom; C's malloc family is overridden onto the same pools.
 module urt.driver.baremetal.heap;
 
 version (Bouffalo)       { static import urt.driver.bl_common.heap; alias topology = urt.driver.bl_common.heap; }
@@ -24,6 +24,8 @@ private alias tlsf_control_bytes = topology.tlsf_control_bytes;
 private alias c_heap_flags = topology.c_heap_flags;
 private alias heap_regions = topology.heap_regions;
 private alias pool_by_flags = topology.pool_by_flags;
+static if (__traits(hasMember, topology, "page_flags"))
+    alias page_flags = topology.page_flags;
 static assert(MemFlags.max < pool_by_flags.length, "pool_by_flags is indexed by the whole MemFlags");
 
 @nogc nothrow:

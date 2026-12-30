@@ -763,11 +763,11 @@ ifneq ($(filter $(BK7231_PLATFORMS),$(PLATFORM)),)
     BAREMETAL_LD_DEPS := $(BK7231_LD_DIR)/bk7231_common.ld
     DFLAGS := $(DFLAGS) -L-L$(BK7231_LD_DIR) -d-version=Beken -d-version=CRuntime_Picolibc
     ifeq ($(PLATFORM),bk7231n)
-        DFLAGS := $(DFLAGS) -d-version=BK7231N -d-version=BekenNative -d-version=BekenRadio -L--wrap=ke_mgmt_packet_tx -L--wrap=me_check_rc -L--wrap=rc_update_counters -L--wrap=rxu_cntrl_frame_handle
+        DFLAGS := $(DFLAGS) -d-version=BK7231N -d-version=BekenNative -d-version=BekenRadio -L--wrap=ke_mgmt_packet_tx -L--wrap=me_check_rc -L--wrap=rc_update_counters -L--wrap=rxu_cntrl_frame_handle -L--wrap=vif_mgmt_unregister
     else ifeq ($(PLATFORM),bk7238)
         DFLAGS := $(DFLAGS) -d-version=BK7238 -d-version=BekenNative
         ifeq ($(BK7238_RADIO),1)
-            DFLAGS += -d-version=BekenRadio -L--wrap=ke_mgmt_packet_tx -L--wrap=me_check_rc -L--wrap=rc_update_counters -L--wrap=rxu_cntrl_frame_handle
+            DFLAGS += -d-version=BekenRadio -L--wrap=ke_mgmt_packet_tx -L--wrap=me_check_rc -L--wrap=rc_update_counters -L--wrap=rxu_cntrl_frame_handle -L--wrap=vif_mgmt_unregister
         endif
     else
         DFLAGS := $(DFLAGS) -d-version=BK7231T

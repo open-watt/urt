@@ -21,6 +21,9 @@ version (BL808_M0)
     // The E907 has no TCM; OCRAM is its fastest memory, and PSRAM is not DMA-clean.
     static immutable ubyte[8] pool_by_flags = [psram, ocram, psram, ocram, ocram, ocram, ocram, ocram];
 
+    // The CPU copies every page here, to a UART FIFO or a WiFi descriptor, so pages take PSRAM first and OCRAM when it is full.
+    enum MemFlags page_flags = MemFlags.none;
+
     private extern(C) extern immutable(ubyte) __ocram_heap_start, __ocram_heap_end;
     private extern(C) extern immutable(ubyte) __psram_heap_start, __psram_heap_end;
 }

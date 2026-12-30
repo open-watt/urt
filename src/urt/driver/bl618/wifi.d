@@ -532,6 +532,20 @@ extern(C) void stop_ap(void*)
     stopping = false;
 }
 
+// The library marks an interface's beacon window open and counts the open windows. A main loop that stalls
+// past a beacon opens the same window again, which counts it twice but closes it once, and scans then wait
+// forever for the count to reach zero.
+extern(C) bool __wrap_chan_tbtt_start(void* vif, uint time)
+{
+    enum { window_flags = 85, window_open = 2, open_windows = 92 }
+    const reopened = (cast(ubyte*)vif)[window_flags] & window_open;
+    const count = chan_env[open_windows];
+    const result = __real_chan_tbtt_start(vif, time);
+    if (reopened && chan_env[open_windows] > count)
+        chan_env[open_windows] = count;
+    return result;
+}
+
 extern(C) void receive_frame(const(ubyte)* address, const(void)* packet, ushort length)
 {
     const ap = ap_running && address[0 .. 6] == ap_mac[];
@@ -697,6 +711,8 @@ extern(C)
     int fhost_set_vif_type(void* link, int index, int type, bool p2p);
     extern __gshared void* cntrl_link;
     int wifi_mgmr_sniffer_disable(Capture);
+    extern __gshared ubyte[96] chan_env;
+    bool __real_chan_tbtt_start(void* vif, uint time);
     int wifi_mgmr_sta_scan(const(ScanParams)*);
     int wifi_mgmr_scan_ap_all(void*, void*, typeof(&scan_item));
 }

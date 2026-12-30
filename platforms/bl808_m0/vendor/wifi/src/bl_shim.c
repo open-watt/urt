@@ -13,6 +13,8 @@
 #include "bl_cmds.h"
 #include "bl_os_private.h"
 
+#include <stddef.h>
+
 // IPC callbacks live in D (urt.driver.bl808.wifi) with C linkage so the
 // vendor cb table can point at them directly.
 extern uint8_t  bl_radarind(void *pthis, void *hostid);
@@ -21,6 +23,17 @@ extern uint8_t  bl_dbgind(void *pthis, void *hostid);
 extern int      bl_txdatacfm(void *pthis, void *host_id);
 extern void     bl_prim_tbtt_ind(void *pthis);
 extern void     bl_sec_tbtt_ind(void *pthis);
+
+// The start of the firmware's own IPC state.
+extern struct { uint32_t reserved[6]; volatile uint32_t txdesc_idx; } ipc_emb_env;
+
+// The start of the firmware's kernel state, with its list of pending task timers. The library has no call that
+// empties the list. The layout is from ke_init, ke_timer_set and ke_timer_clear in this libwifi.a, which take
+// the 12 byte nodes from _malloc and give them back to _free.
+struct ke_timer { struct ke_timer *next; uint16_t id; uint8_t task; uint32_t time; };
+extern struct { uint32_t reserved[5]; struct ke_timer *first_timer, *last_timer; } ke_env;
+_Static_assert(sizeof(struct ke_timer) == 12, "libwifi.a ke_timer layout");
+_Static_assert(offsetof(__typeof__(ke_env), first_timer) == 0x14, "libwifi.a ke_env layout");
 
 // Ported from vendor's bl_utils.c. Allocates the host-side IPC env via
 // the OS adapter (-> D's urt heap), wires the cb table, hands both to
@@ -38,11 +51,30 @@ int bl_shim_ipc_init(struct bl_hw *bl_hw, struct ipc_shared_env_tag *shared_mem)
         .sec_tbtt_ind    = bl_sec_tbtt_ind,
     };
 
-    bl_hw->ipc_env = bl_os_malloc(sizeof(struct ipc_host_env_tag));
+    // The firmware keeps counting messages and transmit descriptors across a close, so the host must too.
+    uint8_t msg_count = 0;
+    if (bl_hw->ipc_env)
+    {
+        msg_count = bl_hw->ipc_env->msga2e_cnt;
+
+        // The radio's clock restarts, and a timer left more than 300 s ahead of it holds up every new one.
+        // Only the firmware's task uses the list. It is parked here, and interrupts only set event bits.
+        while (ke_env.first_timer)
+        {
+            struct ke_timer *timer = ke_env.first_timer;
+            ke_env.first_timer = timer->next;
+            bl_os_free(timer);
+        }
+        ke_env.last_timer = NULL;
+    }
+    else
+        bl_hw->ipc_env = bl_os_malloc(sizeof(struct ipc_host_env_tag));
     if (!bl_hw->ipc_env)
         return -1;
 
     ipc_host_init(bl_hw->ipc_env, &cb, shared_mem, bl_hw);
+    bl_hw->ipc_env->msga2e_cnt = msg_count;
+    bl_hw->ipc_env->txdesc_free_idx = bl_hw->ipc_env->txdesc_used_idx = ipc_emb_env.txdesc_idx;
     bl_cmd_mgr_init(&bl_hw->cmd_mgr);
     return 0;
 }

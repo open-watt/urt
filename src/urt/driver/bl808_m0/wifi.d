@@ -100,6 +100,8 @@ bool wifi_hw_open(ubyte port, ref const WifiConfig cfg)
 
     install_msg_hdlrs();
 
+    foreach (ref slot; _tx_slots)
+        slot.used = false;
     if (bl_shim_ipc_init(&_bl_hw, &ipc_shared_env) != 0)
         return failed("ipc_init");
     ipc_emb2app_ack_clear(0xFFFFFFFF);
@@ -209,11 +211,6 @@ void wifi_hw_close(ubyte port)
     irq_handler_set(79, null);
     ipc_emb2app_unmask_set(0);
     ipc_emb2app_ack_clear(0xFFFFFFFF);
-    if (_bl_hw.ipc_env !is null)
-    {
-        bl_ops_free(_bl_hw.ipc_env);
-        _bl_hw.ipc_env = null;
-    }
     wifi_hosal_pm_deinit();
     if (_ap_ops)
         _ap_ops.reset();
@@ -429,7 +426,7 @@ size_t wifi_hw_scan_get_results(ubyte port, WifiScanResult[] buf)
 
 bool wifi_hw_tx(ubyte port, WifiVif vif, const(ubyte)[] data)
 {
-    if (port != 0 || data.length < 14 || data.length > 1614 || _bl_hw.ipc_env is null)
+    if (port != 0 || data.length < 14 || data.length > 1614 || !_bl_hw.is_up)
         return false;
 
     int fw_vif = fw_vif_index(vif);
@@ -593,7 +590,7 @@ bool wifi_hw_service(ubyte port, size_t budget)
         return queues_pending();
 
     _servicing = true;
-    if (_bl_hw.is_up && _bl_hw.ipc_env !is null)
+    if (_bl_hw.is_up)
         bl_irq_bottomhalf(&_bl_hw);
     service_tasks();
     if (_sta_deriving)

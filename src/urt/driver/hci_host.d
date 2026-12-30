@@ -179,11 +179,13 @@ bool is_acl_for(const(ubyte)[] packet, ushort handle)
 
 /// Starts the host on a controller that has just been reset. `vendor` gets the events only its driver understands.
 /// A driver that queues what it sends drops the data of a connection in `forget`, as its handle may be used again.
-void host_start(HciSend send, HciVendorEvent vendor = null, HciForget forget = null)
+/// `limit_events` is for a controller that starts with every LE event on. It turns off those the host does not handle.
+void host_start(HciSend send, HciVendorEvent vendor = null, HciForget forget = null, bool limit_events = false)
 {
     _send = send;
     _forget = forget;
     _vendor = vendor;
+    _limit_events = limit_events;
     _credits = 1;
     _address[] = 0;
     _acl_size = 0;
@@ -480,6 +482,7 @@ enum Op : ushort
     read_buffer_size = 0x1005,
     read_address = 0x1009,
     read_rssi = 0x1405,
+    le_set_event_mask = 0x2001,
     le_read_buffer_size = 0x2002,
     le_adv_parameters = 0x2006,
     le_adv_data = 0x2008,
@@ -601,6 +604,7 @@ __gshared HciForget _forget;
 __gshared MonoTime _command_at;
 __gshared State _state;
 __gshared Op _setup;
+__gshared bool _limit_events;
 __gshared HciReader _reader;
 __gshared uint _generation, _drops;
 __gshared ubyte[6] _address;
@@ -992,6 +996,15 @@ bool setup_complete(const(ubyte)[] p)
     switch (_setup)
     {
         case Op.set_event_mask:
+            if (_limit_events)
+            {
+                // Only what le_event handles. A controller waits for the host to answer some of the others, and the link dies.
+                static immutable ubyte[8] le_events = [0x13, 0, 0, 0, 0, 0, 0, 0];
+                _setup = Op.le_set_event_mask;
+                return command(_setup, le_events);
+            }
+            goto case;
+        case Op.le_set_event_mask:
             _setup = Op.read_address;
             break;
 
@@ -1945,6 +1958,25 @@ unittest
     _conns[0].sent_at -= 41.seconds;
     host_service();
     assert(host_failed);
+    host_stop();
+}
+
+unittest
+{
+    // A controller that refuses the LE event mask has failed, even if it answers the rest.
+    static immutable ubyte[12] mask = [1, 1, 0x20, 8, 0x13, 0, 0, 0, 0, 0, 0, 0];
+    foreach (refused; 0 .. 2)
+    {
+        host_stop();
+        sent_used = 0;
+        host_start(&test_send, null, null, true);
+        complete(Op.set_event_mask, 0);
+        assert(last_sent == mask);
+        complete(Op.le_set_event_mask, refused ? 0x12 : 0);
+        complete(Op.read_address, 0, 6, 5, 4, 3, 2, 1);
+        complete(Op.le_read_buffer_size, 0, 27, 0, 4);
+        assert(host_ready == !refused && host_failed == !!refused);
+    }
     host_stop();
 }
 

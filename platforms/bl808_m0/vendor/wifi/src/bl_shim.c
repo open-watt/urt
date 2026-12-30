@@ -13,7 +13,9 @@
 #include "bl_cmds.h"
 #include "bl_os_private.h"
 
+#include <stdarg.h>
 #include <stddef.h>
+#include <stdio.h>
 
 // IPC callbacks live in D (urt.driver.bl808.wifi) with C linkage so the
 // vendor cb table can point at them directly.
@@ -34,6 +36,32 @@ struct ke_timer { struct ke_timer *next; uint16_t id; uint8_t task; uint32_t tim
 extern struct { uint32_t reserved[5]; struct ke_timer *first_timer, *last_timer; } ke_env;
 _Static_assert(sizeof(struct ke_timer) == 12, "libwifi.a ke_timer layout");
 _Static_assert(offsetof(__typeof__(ke_env), first_timer) == 0x14, "libwifi.a ke_env layout");
+
+extern void     wifi_firmware_log(int level, const char *text, unsigned len);
+
+static void log_text(int level, const char *format, va_list args)
+{
+    char text[128];
+    int n = vsnprintf(text, sizeof(text), format, args);
+    if (n > 0)
+        wifi_firmware_log(level, text, n < (int)sizeof(text) ? n : sizeof(text) - 1);
+}
+
+void bl_ops_printf(const char *format, ...)
+{
+    va_list args;
+    va_start(args, format);
+    log_text(LOG_LEVEL_INFO, format, args);
+    va_end(args);
+}
+
+void bl_ops_log_write(uint32_t level, const char *tag, const char *file, int line, const char *format, ...)
+{
+    va_list args;
+    va_start(args, format);
+    log_text(level, format, args);
+    va_end(args);
+}
 
 // Ported from vendor's bl_utils.c. Allocates the host-side IPC env via
 // the OS adapter (-> D's urt heap), wires the cb table, hands both to

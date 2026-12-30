@@ -13,6 +13,8 @@ import urt.driver.wpa.eapol;
 
 enum uint num_wifi = 1;
 enum ubyte wifi_max_ap_clients = 5;
+enum bool wifi_supports_apsta = true;
+enum bool wifi_ap_follows_sta_channel = true;
 
 nothrow @nogc:
 
@@ -244,12 +246,7 @@ bool wifi_hw_set_mode(ubyte port, WifiMode mode)
         case WifiMode.ap:
             return ensure_vif_ap() && stop_sta();
         case WifiMode.apsta:
-            if (_apsta_unsupported)
-                return false;
-            if (start_sta() && ensure_vif_ap())
-                return true;
-            _apsta_unsupported = true;
-            return false;
+            return start_sta() && ensure_vif_ap();
     }
 }
 
@@ -561,6 +558,17 @@ bool wifi_hw_set_channel(ubyte port, ubyte primary)
     // Leaving unimplemented; channel changes go through the iface restart
     // path on this platform.
     return false;
+}
+
+bool wifi_hw_get_sta_link_info(ubyte port, ref WifiStaLinkInfo info)
+{
+    if (_sta_ap_idx >= STA_TABLE_LEN)
+        return false;
+    info = WifiStaLinkInfo.init;
+    info.bssid = _bl_hw.sta_table[_sta_ap_idx].sta_addr.array_;
+    info.rssi = wifi_hw_get_rssi(port);
+    info.band = WifiBand._2_4ghz;
+    return true;
 }
 
 byte wifi_hw_get_rssi(ubyte port)
@@ -1355,7 +1363,6 @@ package bool bytes_equal(const(ubyte)[] a, const(ubyte)[] b) pure nothrow @nogc
 private enum NL80211_IFTYPE_STATION = 2;
 private enum NL80211_IFTYPE_AP      = 3;
 private enum NL80211_IFTYPE_MONITOR = 6;
-private __gshared bool _apsta_unsupported;
 
 // Station traffic only works on interface 0, so it is added first and stays until close.
 private bool add_vif_sta()
@@ -1397,7 +1404,7 @@ private bool ensure_vif_ap()
         return true;
     mm_add_if_cfm cfm;
     _vif_mac_ap = _default_mac;
-    _vif_mac_ap[5] ^= 0x80;     // distinguish AP MAC from STA MAC
+    _vif_mac_ap[5] ^= 1;     // the only bit the MAC lets a second interface differ in
     int r = bl_send_add_if(&_bl_hw, _vif_mac_ap.ptr, NL80211_IFTYPE_AP, false, &cfm);
     if (r != 0 || cfm.status != 0)
         return false;

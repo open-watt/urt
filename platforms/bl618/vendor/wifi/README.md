@@ -20,6 +20,11 @@ The radio adapter requires no lwIP sources or headers. Compile both
 `net_quick_dhcp_restore` and `net_quick_dhcp_stop`. These replace the
 vendor's private socket mailbox and cached DHCP state.
 
+Pass `--wrap` for `chan_tbtt_start` too. `wifi.d` uses it to correct the
+count of open beacon windows when a slow main loop opens one twice, which
+would otherwise stop all scans. The offsets it reads come from
+`chan_tbtt_start` and `chan_bcn_to_evt` in this archive's `chan.c.o`.
+
 `frame_io.c` implements the packet and interface layouts used by the
 archive. TX headroom comes from the blob. TX frames live in the radio
 RAM left after `.wifibss`, because transmit DMA from OCRAM never

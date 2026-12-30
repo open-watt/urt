@@ -125,6 +125,25 @@ void __wrap_vif_mgmt_add_key(const struct mm_key_add_req *req, uint8_t hw_key_id
     GLOBAL_INT_RESTORE();
 }
 
+#if defined(BEKEN_NATIVE)
+extern void __real_vif_mgmt_unregister(uint8_t vif_idx);
+
+// Unregistering clears the interface's beacon callback. A beacon still being sent would never count
+// as confirmed, and the library stops for good at the next beacon of another access point.
+void __wrap_vif_mgmt_unregister(uint8_t vif_idx)
+{
+    GLOBAL_INT_DECLARATION();
+    GLOBAL_INT_DISABLE();
+    if (vif_info_tab[vif_idx].type == VIF_AP)
+    {
+        txl_cntrl_halt_ac(AC_BCN);
+        txl_cntrl_flush_ac(AC_BCN, DESC_DONE_SW_TX_BIT);
+    }
+    __real_vif_mgmt_unregister(vif_idx);
+    GLOBAL_INT_RESTORE();
+}
+#endif
+
 static bool tx_tracking;
 static bool tx_admitted;
 static bool tx_confirming;

@@ -83,6 +83,44 @@ static assert(bl_ops_funcs_t.sizeof == 0xe4);
 
 @section(".sram_data.wifi") __gshared bl_ops_funcs_t g_bl_ops_funcs;
 
+// bl_shim.c formats the variadic calls.
+void bl_ops_printf(const(char)* fmt, ...);
+void bl_ops_log_write(uint level, const(char)* tag, const(char)* file, int line, const(char)* fmt, ...);
+
+void wifi_firmware_log(int level, const(char)* text, size_t length)
+{
+    import urt.log;
+
+    // Even its warnings come several times a second while all is well.
+    enum int level_error = 4;
+    Severity severity = level < level_error ? Severity.debug_ : Severity.error;
+
+    const(char)[] line = text[0 .. length];
+    while (line.length && (line[0] == '\n' || line[0] == '\r'))
+        line = line[1 .. $];
+    while (line.length && (line[$ - 1] == '\n' || line[$ - 1] == '\r'))
+        line = line[0 .. $ - 1];
+    if (!line.length)
+        return;
+
+    // The log cannot be used from an interrupt handler or a critical section.
+    bool enabled = irq_global_disable();
+    irq_global_set(enabled);
+    if (enabled)
+        write_log(severity, "wifi", null, line);
+    else if (severity == Severity.error)
+    {
+        uart0_hw_puts(line);
+        uart0_hw_puts("\n");
+    }
+}
+
+// The firmware's own version prints and then spins until the watchdog fires.
+void __wrap_assert_err(const(char)* condition, const(char)* file, int line)
+{
+    bl_ops_assert(file, line, null, condition);
+}
+
 void bl_ops_free(void* p)
 {
     if (p !is null)
@@ -102,16 +140,10 @@ void unused()
     assert(false, "unimplemented Wi-Fi OS call");
 }
 
-void bl_ops_printf(const(char)* fmt, ...)
-{
-}
-
 void bl_ops_puts(const(char)* s)
 {
-}
-
-void bl_ops_log_write(uint level, const(char)* tag, const(char)* file, int line, const(char)* fmt, ...)
-{
+    import urt.mem : strlen;
+    wifi_firmware_log(2, s, strlen(s));
 }
 
 size_t safe_cstr(const(char)* s) nothrow @nogc

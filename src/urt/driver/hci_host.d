@@ -83,7 +83,8 @@ private:
 }
 
 /// Starts the host on a controller that has just been reset. `vendor` gets the events only its driver understands.
-void host_start(HciSend send, HciVendorEvent vendor = null)
+/// `limit_events` is for a controller that starts with every LE event on. It turns off those the host does not handle.
+void host_start(HciSend send, HciVendorEvent vendor = null, bool limit_events = false)
 {
     _send = send;
     _vendor = vendor;
@@ -91,6 +92,12 @@ void host_start(HciSend send, HciVendorEvent vendor = null)
     _state = State.starting;
     static immutable ubyte[8] events = [0xff, 0xff, 0xff, 0xff, 0xff, 0x1f, 0, 0x20]; // the default, and LE
     command(Op.set_event_mask, events);
+    if (limit_events)
+    {
+        // Only what le_event handles. A controller waits for the host to answer some of the others, and the link dies.
+        static immutable ubyte[8] le_events = [0x13, 0, 0, 0, 0, 0, 0, 0];
+        command(Op.le_set_event_mask, le_events);
+    }
     command(Op.read_address);
     command(Op.le_read_buffer_size);
     pump();
@@ -373,6 +380,7 @@ enum Op : ushort
     read_buffer_size = 0x1005,
     read_address = 0x1009,
     read_rssi = 0x1405,
+    le_set_event_mask = 0x2001,
     le_read_buffer_size = 0x2002,
     le_adv_parameters = 0x2006,
     le_adv_data = 0x2008,
@@ -825,6 +833,14 @@ void completed(ushort op, ubyte status, const(ubyte)[] p)
                     _address[i] = p[5 - i];
             break;
 
+        case Op.le_set_event_mask:
+            if (status)
+            {
+                log_error("ble", "the controller refused the LE event mask");
+                _state = State.failed;
+            }
+            break;
+
         case Op.le_read_buffer_size:
             if (!status && p.length >= 3 && get16(p) && p[2])
                 started(get16(p), p[2]);
@@ -878,6 +894,8 @@ void completed(ushort op, ubyte status, const(ubyte)[] p)
 
 void started(ushort size, uint count)
 {
+    if (_state != State.starting)
+        return;
     _acl_size = size > mtu_max + 4 ? mtu_max + 4 : size;
     _acl_credits = count;
     _state = State.ready;
@@ -1709,6 +1727,25 @@ unittest
     _conns[0].sent_at -= 41.seconds;
     host_service();
     assert(host_failed);
+    host_stop();
+}
+
+unittest
+{
+    // A controller that refuses the LE event mask has failed, even if it answers the rest.
+    static immutable ubyte[12] mask = [1, 1, 0x20, 8, 0x13, 0, 0, 0, 0, 0, 0, 0];
+    foreach (refused; 0 .. 2)
+    {
+        host_stop();
+        sent_used = 0;
+        host_start(&test_send, null, true);
+        complete(Op.set_event_mask, 0);
+        assert(last_sent == mask);
+        complete(Op.le_set_event_mask, refused ? 0x12 : 0);
+        complete(Op.read_address, 0, 6, 5, 4, 3, 2, 1);
+        complete(Op.le_read_buffer_size, 0, 27, 0, 4);
+        assert(host_ready == !refused && host_failed == !!refused);
+    }
     host_stop();
 }
 

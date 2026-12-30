@@ -76,7 +76,7 @@ version (BekenRadio)
     uint manual_cal_load_temp_tag_flash() => 0;
     int power_save_dtim_disable() => 0;
     int urt_rf_register(uint, uint) => 0;
-    bool urt_rw_ap_serves(const(ubyte)*) => false;
+    bool urt_rw_ap_serves(ubyte, const(ubyte)*) => false;
     void bk_wlan_user_reset_rf_wakeup() {}
     void bk_wlan_user_set_rf_wakeup() {}
     void cal_init() {}

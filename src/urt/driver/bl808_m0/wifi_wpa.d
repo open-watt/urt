@@ -55,6 +55,7 @@ private struct ApStaSlot
     ubyte[6] mac;
     ubyte sta_idx;
     bool in_use;
+    bool refused;
 }
 private __gshared ApStaSlot[WpaApAuthenticator.max_stations] _ap_slots;
 
@@ -79,9 +80,6 @@ void ap_auth_reset()
         s = ApStaSlot.init;
 }
 
-bool ap_auth_has_pmk()
-    => _ap_auth.have_pmk;
-
 void ap_auth_tick()
 {
     import urt.driver.bl618.timer : mtime_freq_hz, mtime_read;
@@ -96,6 +94,13 @@ void ap_auth_tick()
         _ap_pmk[] = 0;
     }
     _ap_auth.tick(mtime_read() / (mtime_freq_hz / 1_000_000));
+    foreach (ref s; _ap_slots)
+        if (s.in_use && s.refused)
+        {
+            s.refused = false;
+            apm_sta_del_cfm cfm;
+            bl_send_apm_sta_del_req(&_bl_hw, &cfm, s.sta_idx, cast(ubyte)_bl_hw.vif_index_ap);
+        }
 }
 
 // The whole derivation takes over a second, which would stall every other task.
@@ -233,14 +238,16 @@ private bool ap_hook_install_group(const(ubyte)[6] sta, ubyte key_idx, const(uby
 
 private void ap_hook_complete(const(ubyte)[6] sta, bool success, ushort reason)
 {
-    ubyte sta_idx;
-    if (!ap_slot_idx(sta, sta_idx))
-        return;
-    enum ushort reason_mic_failure = 14;
-    enum ushort reason_4way_timeout = 15;
-    ushort code = success ? 0
-        : (reason == cast(ushort)WpaHandshakeReason.mic_failed ? reason_mic_failure : reason_4way_timeout);
-    bl_wifi_auth_done_internal(sta_idx, code);
+    // This can run in the firmware's task, which cannot wait for its own reply. bl_wifi_auth_done_internal is
+    // only for our own station: with no connection of its own in progress it follows a null pointer.
+    foreach (ref s; _ap_slots)
+        if (s.in_use && s.mac[] == sta[])
+        {
+            if (success)
+                ap_client_joined(s.sta_idx, s.mac);
+            else
+                s.refused = true;
+        }
 }
 
 extern(C) void* _wpa_ap_init(void* parm)

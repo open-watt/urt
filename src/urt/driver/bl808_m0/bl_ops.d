@@ -18,7 +18,7 @@ import urt.driver.bl618.timer : mtime_freq_hz, mtime_read;
 import urt.driver.bl_common.uart : uart0_hw_puts;
 import urt.driver.irq : irq_global_disable, irq_global_set;
 import urt.driver.vendor_tasks;
-import urt.mem.alloc : alloc, free, MemFlags;
+import urt.mem.alloc : alloc, free;
 
 nothrow @nogc:
 
@@ -165,7 +165,8 @@ void bl_ops_exit_critical(uint enabled)
 ulong bl_ops_get_time_ms() => mtime_read() / (mtime_freq_hz / 1000);
 uint bl_ops_get_tick() => cast(uint)bl_ops_get_time_ms();
 
-void* bl_ops_malloc(uint size) => alloc(size, uint.sizeof, MemFlags.dma).ptr;
+// Only the CPU touches these: firmware messages and timers, and host commands.
+void* bl_ops_malloc(uint size) => alloc(size, uint.sizeof).ptr;
 
 // The host code waits only for the single completion bit of a command.
 Semaphore* bl_ops_event_group_create() => alloc!Semaphore(Semaphore(1, 0));

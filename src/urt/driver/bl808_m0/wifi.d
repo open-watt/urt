@@ -20,9 +20,6 @@ nothrow @nogc:
 
 
 // TODO(bl808-wifi)
-// - AP WPA auth is single-client state; move it to per-STA state, enforce
-//   max_clients in the join path, and lift the current WPA max-clients=1
-//   restriction.
 // - Replace the hardcoded base MAC with the chip OTP/efuse MAC and derive
 //   STA/AP VIF MACs from it.
 // - Push STA/AP connect and auth failure reasons up through the API/status
@@ -33,7 +30,6 @@ nothrow @nogc:
 // - Replace magic vendor offsets/probes with mirrored structs or static
 //   drift checks where possible, especially WifiConnectParmView,
 //   _wpa_parse_wpa_ie output layout, hwhdr offsets, and SM_CONNECT_IND tails.
-// - Audit null-hwhdr RX VIF attribution in tcpip_stack_input.
 // - Rework event delivery so connect/disconnect bounces cannot be coalesced
 //   by the generic baremetal polling layer.
 // - Confirm bl_ops allocation/free semantics under AllocTracking and blob DMA
@@ -382,7 +378,7 @@ size_t wifi_hw_ap_get_clients(ubyte port, WifiStaInfo[] buf)
     foreach (i; 0 .. STA_TABLE_LEN)
     {
         if (n >= buf.length) break;
-        if (!_bl_hw.sta_table[i].is_used) continue;
+        if (!is_ap_client(_bl_hw.sta_table[i])) continue;
         buf[n].mac  = _bl_hw.sta_table[i].sta_addr.array_;
         buf[n].rssi = _bl_hw.sta_table[i].rssi;
         ++n;
@@ -748,6 +744,9 @@ void ap_stop(ubyte vif)
 {
     _ap_deriving = false;
     bl_send_apm_stop_req(&_bl_hw, vif);
+    foreach (ref sta; _bl_hw.sta_table)
+        if (sta.vif_idx == vif)
+            sta.is_used = 0;
 }
 
 bool ap_start()
@@ -838,13 +837,15 @@ package:
 // Blob callback surface
 // ====================================================================
 
+// The table also holds the access point that the station joined.
+bool is_ap_client(ref const bl_sta sta)
+    => sta.is_used && sta.vif_idx == _bl_hw.vif_index_ap;
+
 extern(C) int bl_utils_idx_lookup(bl_hw* hw, ubyte* mac)
 {
     foreach (i; 0 .. STA_TABLE_LEN)
     {
-        if (!hw.sta_table[i].is_used)
-            continue;
-        if (hw.sta_table[i].sta_addr.array_[] == mac[0..6])
+        if (is_ap_client(hw.sta_table[i]) && hw.sta_table[i].sta_addr.array_[] == mac[0..6])
             return cast(int)i;
     }
     return hw.ap_bcmc_idx;
@@ -953,46 +954,40 @@ struct wifi_pkt
 
 extern(C) int tcpip_stack_input(void* swdesc, ubyte status, void* hwhdr, uint msdu_offset, void* pkt, ubyte extra_status)
 {
-    import urt.driver.wifi : Wifi, WifiVif;
+    import urt.driver.wifi : WifiVif;
 
     auto wp = cast(wifi_pkt*)pkt;
+    if (!wp || !hwhdr || !wp.pkt[0] || wp.len[0] < msdu_offset + 14)
+        return -1;
 
-    const(ubyte)* eth = null;
-    uint eth_len = 0;
-    ushort ethertype = 0;
-    uint rx_flags = hwhdr is null ? 0xFFFF_FFFF : *cast(uint*)cast(size_t)(cast(ubyte*)hwhdr + 64);
-    uint rx_payl_offset = hwhdr is null ? 0 : *cast(uint*)cast(size_t)(cast(ubyte*)hwhdr + 72);
-    ubyte rx_vif_idx = cast(ubyte)((rx_flags >> 8) & 0xff);
-    ubyte rx_sta_idx = cast(ubyte)((rx_flags >> 16) & 0xff);
-    WifiVif rx_vif = rx_vif_idx == 0xff && _bl_hw.vif_index_ap < 0 && _bl_hw.vif_index_sta >= 0
-        ? WifiVif.sta
-        : wifi_vif_from_fw_index(rx_vif_idx);
+    // The flags word of hw_rxhdr: raw 802.11 frames are not for the network stack.
+    uint flags = *cast(uint*)(cast(ubyte*)hwhdr + 48);
+    int fw_vif = cast(ubyte)(flags >> 8);
+    enum uint raw_80211 = 1 << 1;
+    if ((flags & raw_80211) || (fw_vif != _bl_hw.vif_index_sta && fw_vif != _bl_hw.vif_index_ap))
+        return -1;
+    WifiVif vif = wifi_vif_from_fw_index(cast(ubyte)fw_vif);
 
-    if (wp && wp.pkt[0] != 0 && wp.len[0] >= msdu_offset + 14)
+    auto eth = (cast(const(ubyte)*)cast(size_t)wp.pkt[0])[msdu_offset .. wp.len[0]];
+    ushort ethertype = cast(ushort)(eth[12] << 8 | eth[13]);
+    if (ethertype == eth_p_eapol)
     {
-        eth = cast(const(ubyte)*)(cast(size_t)wp.pkt[0] + msdu_offset);
-        eth_len = cast(uint)wp.len[0] - msdu_offset;
-        ethertype = cast(ushort)((cast(ushort)eth[12] << 8) | eth[13]);
-        if (ethertype != eth_p_eapol &&
-            rx_payl_offset != msdu_offset &&
-            wp.len[0] >= rx_payl_offset + 14)
-        {
-            auto alt = cast(const(ubyte)*)(cast(size_t)wp.pkt[0] + rx_payl_offset);
-            ushort alt_ethertype = cast(ushort)((cast(ushort)alt[12] << 8) | alt[13]);
-            if (alt_ethertype == eth_p_eapol)
-            {
-                eth = alt;
-                eth_len = cast(uint)wp.len[0] - rx_payl_offset;
-                ethertype = alt_ethertype;
-                msdu_offset = rx_payl_offset;
-            }
-        }
-
-        bool consumed = ethertype == eth_p_eapol && _sta_ops && _sta_ops.receive_eapol(rx_vif, eth, eth_len);
-        if (!consumed && _rx_cb !is null)
-            queue_rx(rx_vif, eth[0 .. eth_len]);
+        if (_sta_ops && _sta_ops.receive_eapol(vif, eth.ptr, cast(uint)eth.length))
+            return -1;
+    }
+    else if (vif == WifiVif.ap)
+    {
+        // The firmware leaves traffic between two clients to the host.
+        bool group = (eth[0] & 1) != 0;
+        bool to_client = !group && bl_utils_idx_lookup(&_bl_hw, cast(ubyte*)eth.ptr) != _bl_hw.ap_bcmc_idx;
+        if (group || to_client)
+            wifi_hw_tx(0, WifiVif.ap, eth);
+        if (to_client)
+            return -1;
     }
 
+    if (_rx_cb !is null)
+        queue_rx(vif, eth);
     return -1;
 }
 
@@ -1289,6 +1284,21 @@ extern (C) int on_scanu_start_cfm(bl_hw* hw, bl_cmd* cmd, ipc_e2a_msg* msg)
     return 0;
 }
 
+// With WPA the firmware leaves it to the authenticator to say when a client has joined.
+void ap_client_joined(ubyte sta_idx, ref const ubyte[6] mac)
+{
+    if (sta_idx < _bl_hw.sta_table.length)
+    {
+        auto sta = &_bl_hw.sta_table[sta_idx];
+        sta.sta_addr.array_ = mac;
+        sta.is_used = 1;
+        sta.sta_idx = sta_idx;
+        sta.vif_idx = cast(ubyte)_bl_hw.vif_index_ap;
+        sta.vlan_idx = sta.vif_idx;
+    }
+    queue_event(WifiEvent.ap_sta_connected, mac.ptr);
+}
+
 extern (C) int on_apm_sta_add_ind(bl_hw* hw, bl_cmd* cmd, ipc_e2a_msg* msg)
 {
     auto body_ = cast(apm_sta_add_ind_body*)&msg.param[0];
@@ -1307,8 +1317,6 @@ extern (C) int on_apm_sta_add_ind(bl_hw* hw, bl_cmd* cmd, ipc_e2a_msg* msg)
         sta.tsfhi = body_.tsfhi;
     }
 
-    if (!ap_auth_has_pmk())
-        bl_wifi_auth_done_internal(body_.sta_idx, 0);
     queue_event(WifiEvent.ap_sta_connected, body_.sta_addr.ptr);
     return 0;
 }
@@ -1325,7 +1333,8 @@ extern (C) int on_apm_sta_del_ind(bl_hw* hw, bl_cmd* cmd, ipc_e2a_msg* msg)
         _bl_hw.sta_table[body_.sta_idx].is_used = 0;
     }
     // DEL_IND body has no MAC, so copy it out of sta_table before clearing.
-    queue_event(WifiEvent.ap_sta_disconnected, have_sta_mac ? sta_mac.ptr : null);
+    if (have_sta_mac)
+        queue_event(WifiEvent.ap_sta_disconnected, sta_mac.ptr);
     return 0;
 }
 

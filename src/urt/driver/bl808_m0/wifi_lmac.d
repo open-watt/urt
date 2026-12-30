@@ -219,6 +219,7 @@ int  bl_send_scanu_req(bl_hw* bl_hw, bl_send_scanu_para* para);
 int  bl_send_scanu_raw_send(bl_hw* bl_hw, ubyte* pkt, int len);
 int  bl_send_apm_start_req(bl_hw* bl_hw, apm_start_cfm* cfm, char* ssid, char* password,
                            int channel, ubyte vif_index, ubyte hidden_ssid, ushort bcn_int);
+int  bl_send_sm_connect_abort_req(bl_hw* bl_hw, sm_connect_abort_cfm* cfm);
 int  bl_send_apm_stop_req(bl_hw* bl_hw, ubyte vif_idx);
 int  bl_send_apm_conf_max_sta_req(bl_hw* bl_hw, ubyte max_sta_supported);
 
@@ -283,6 +284,11 @@ struct mm_monitor_channel_cfm
     uint center_freq1;
     uint center_freq2;
     uint type;
+}
+
+struct sm_connect_abort_cfm
+{
+    ubyte status;
 }
 
 struct apm_start_cfm

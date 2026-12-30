@@ -484,7 +484,6 @@ extern(C) void _wpa_sta_config_real(void* parm)
 {
     auto v = WifiConnectParmView(parm);
     _sta_vif_idx = v.vif_idx;
-    _sta_sta_idx = v.sta_idx;
     _sta_own_mac[] = v.mac[];
     _sta_bssid[] = v.bssid[];
 
@@ -528,6 +527,8 @@ extern(C) void _wpa_sta_config_real(void* parm)
 extern(C) void _wpa_sta_connect_real(void* parm)
 {
     auto v = WifiConnectParmView(parm);
+    // The station entry does not exist yet when the firmware calls wpa_sta_config.
+    _sta_sta_idx = v.sta_idx;
     if (mac_nonzero(v.bssid))
         _sta_bssid[] = v.bssid[];
 
@@ -551,6 +552,9 @@ extern(C) void _wpa_sta_connect_real(void* parm)
 
 extern(C) void _wpa_sta_disconnected_cb_real(ubyte reason)
 {
+    // An access point that turns down the key just drops the station part way through.
+    if (_sta_supplicant.state == WpaSupplicantState.keying && _sta_status_message.length == 0)
+        _sta_status_message = "WPA2 login failed, check the password";
     _sta_supplicant.disconnected(reason);
     _sta_pending_keys = false;
     _sta_pending_auth = false;

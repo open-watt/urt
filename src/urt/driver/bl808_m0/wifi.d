@@ -182,6 +182,9 @@ bool wifi_hw_open(ubyte port, ref const WifiConfig cfg)
     if (bl_send_start(&_bl_hw) != 0)
         return failed("bl_send_start");
 
+    if (!add_vif_sta())
+        return failed("add_vif_sta");
+
     _bl_hw.is_up = 1;
     return true;
 }
@@ -220,6 +223,7 @@ void wifi_hw_close(ubyte port)
     _rx_cb = null;
     _raw_rx_cb = null;
     reset_queues();
+    _sta_started = false;
     _sta_ap_idx = ubyte.max;
     if (_sta_ops)
         _sta_ops.reset();
@@ -232,17 +236,17 @@ bool wifi_hw_set_mode(ubyte port, WifiMode mode)
     final switch (mode)
     {
         case WifiMode.none:
-            return tear_down_vif_ap() && tear_down_vif_sta();
+            return tear_down_vif_ap() && stop_sta();
         case WifiMode.monitor:
             return wifi_set_monitor_mode(true);
         case WifiMode.sta:
-            return ensure_vif_sta() && tear_down_vif_ap();
+            return start_sta() && tear_down_vif_ap();
         case WifiMode.ap:
-            return ensure_vif_ap() && tear_down_vif_sta();
+            return ensure_vif_ap() && stop_sta();
         case WifiMode.apsta:
             if (_apsta_unsupported)
                 return false;
-            if (ensure_vif_sta() && ensure_vif_ap())
+            if (start_sta() && ensure_vif_ap())
                 return true;
             _apsta_unsupported = true;
             return false;
@@ -307,7 +311,7 @@ const(char)[] wifi_hw_sta_status_message(ubyte port)
 
 bool wifi_hw_sta_connect(ubyte port)
 {
-    if (!ensure_vif_sta())
+    if (!start_sta())
         return false;
 
     if (_sta_pending_pmk_hex_len == 0 && _sta_ops.derive_pmk())
@@ -325,7 +329,11 @@ bool wifi_hw_sta_disconnect(ubyte port)
         _sta_deriving = false;
         return true;
     }
-    return bl_send_sm_disconnect_req(&_bl_hw) == 0;
+    if (_sta_ap_idx < STA_TABLE_LEN)
+        return bl_send_sm_disconnect_req(&_bl_hw) == 0;
+    // The firmware does not answer a disconnect while it is still connecting.
+    sm_connect_abort_cfm cfm;
+    return bl_send_sm_connect_abort_req(&_bl_hw, &cfm) == 0;
 }
 
 bool wifi_hw_ap_configure(ubyte port, ref const WifiApConfig cfg)
@@ -473,7 +481,8 @@ bool wifi_hw_tx(ubyte port, WifiVif vif, const(ubyte)[] data)
     host.eth_src_addr.array_[] = data[6 .. 12];
     host.ethertype = cast(ushort)(cast(ushort)data[12] | (cast(ushort)data[13] << 8));
     host.tid = 0;
-    host.vif_idx = cast(ubyte)fw_vif;
+    // The firmware takes 1 for station and 0 for AP here, then finds the interface and peer itself.
+    host.vif_idx = vif == WifiVif.sta;
     int fw_staid = vif == WifiVif.sta
         ? (_bl_hw.sta_idx >= 0 ? _bl_hw.sta_idx : cast(int)_sta_ap_idx)
         : bl_utils_idx_lookup(&_bl_hw, cast(ubyte*)data.ptr);
@@ -665,6 +674,7 @@ __gshared ubyte     _sta_cfg_pw_len;
 __gshared ubyte[6]  _sta_cfg_bssid;
 __gshared WifiBand  _sta_cfg_band;
 __gshared bool      _sta_cfg_pmf;
+__gshared bool      _sta_started;
 __gshared bool      _sta_deriving;
 __gshared ubyte     _sta_ap_idx = ubyte.max;
 __gshared ubyte     _sta_candidate_channel;
@@ -1347,10 +1357,9 @@ private enum NL80211_IFTYPE_AP      = 3;
 private enum NL80211_IFTYPE_MONITOR = 6;
 private __gshared bool _apsta_unsupported;
 
-private bool ensure_vif_sta()
+// Station traffic only works on interface 0, so it is added first and stays until close.
+private bool add_vif_sta()
 {
-    if (_bl_hw.vif_index_sta >= 0)
-        return true;
     mm_add_if_cfm cfm;
     _vif_mac_sta = _default_mac;
     int r = bl_send_add_if(&_bl_hw, _vif_mac_sta.ptr, NL80211_IFTYPE_STATION, false, &cfm);
@@ -1359,17 +1368,25 @@ private bool ensure_vif_sta()
     _bl_hw.vif_index_sta = cfm.inst_nbr;
     _bl_hw.vif_table[cfm.inst_nbr].dev = &_wifi_dummy_netif;
     _bl_hw.vif_table[cfm.inst_nbr].up = true;
-    queue_event(WifiEvent.sta_started, null);
     return true;
 }
 
-private bool tear_down_vif_sta()
+private bool start_sta()
 {
-    if (_bl_hw.vif_index_sta < 0)
+    if (!_sta_started)
+        queue_event(WifiEvent.sta_started, null);
+    _sta_started = true;
+    return true;
+}
+
+private bool stop_sta()
+{
+    if (!_sta_started)
         return true;
-    bl_send_remove_if(&_bl_hw, cast(ubyte)_bl_hw.vif_index_sta);
-    _bl_hw.vif_index_sta = -1;
-    _sta_deriving = false;
+    // The interface stays, so the firmware has to be told to leave.
+    if (!wifi_hw_sta_disconnect(0))
+        return false;
+    _sta_started = false;
     queue_event(WifiEvent.sta_stopped, null);
     return true;
 }

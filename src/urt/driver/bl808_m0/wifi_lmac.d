@@ -243,6 +243,51 @@ int  bl_shim_ipc_init(bl_hw* bl_hw, ipc_shared_env_tag* shared_mem);
 // it from wifi_hw_service. Param is unused by the blob (vendor SDK passes NULL).
 void wifi_main(void* param);
 
+// Receive descriptors, as read by rxu_cntrl_frame_handle and rxl_hwdesc_init in libwifi.a.
+struct rx_payload
+{
+    uint magic;
+    rx_payload* next;
+    ubyte* start;
+    ubyte* last;
+}
+
+struct rx_header
+{
+    uint[2] link;
+    rx_payload* payload;
+    uint[4] unused;
+    ushort length;
+    ushort ampdu_info;
+    uint[2] tsf;
+    uint[2] rate;
+    ubyte[3] antenna;
+    byte rssi;
+    uint[3] quality;
+    uint status;
+}
+static assert(rx_header.length.offsetof == 28 && rx_header.rssi.offsetof == 51 && rx_header.status.offsetof == 64);
+
+enum uint rx_status_success = 1 << 13;
+enum uint rx_status_known_sender = 1 << 25;
+
+struct rx_descriptor
+{
+    void* next;
+    rx_header* header;
+}
+
+int __real_rxu_cntrl_frame_handle(rx_descriptor* frame);
+bool __real_mm_check_beacon(rx_header* frame, void* vif, void* sta, uint* tim);
+
+// The start of the firmware's mm_env. Bits in firmware_filter come and go with scans.
+struct mm_env_tag
+{
+    uint host_filter;
+    uint firmware_filter;
+}
+extern __gshared mm_env_tag mm_env;
+
 struct phy_channel_info
 {
     uint info1;
@@ -280,12 +325,10 @@ static assert(mm_monitor_cfm.sizeof == 40);
 struct mm_monitor_channel_cfm
 {
     uint status;
-    uint band;
     uint freq;
-    uint center_freq1;
-    uint center_freq2;
-    uint type;
+    uint[8] data;
 }
+static assert(mm_monitor_channel_cfm.sizeof == 40);
 
 struct sm_connect_abort_cfm
 {

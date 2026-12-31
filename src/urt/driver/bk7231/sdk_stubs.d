@@ -35,6 +35,10 @@ int bk_wlan_set_channel(int)
     return 0;
 }
 
+void bk_wlan_register_monitor_cb(void*)
+{
+}
+
 int bk_wlan_stop_monitor()
 {
     return 0;

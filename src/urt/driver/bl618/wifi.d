@@ -17,6 +17,7 @@ nothrow @nogc:
 
 enum uint num_wifi = 1;
 enum bool wifi_supports_apsta = true;
+enum ubyte wifi_max_aps = 2;
 
 private bool has_ap(WifiMode value) => value == WifiMode.ap || value == WifiMode.apsta;
 private bool has_sta(WifiMode value) => value == WifiMode.sta || value == WifiMode.apsta;
@@ -46,7 +47,7 @@ void wifi_hw_close(ubyte port)
         return;
     // Nothing runs the radio tasks once Wi-Fi is closed, and an AP stop that is paused times out half done.
     const deadline = getTime() + 3.seconds;
-    while ((!wifi_hw_set_mode(port, WifiMode.none) || starting || stopping || disconnecting || tuning || monitored_channel) && getTime() < deadline)
+    while ((!wifi_hw_set_mode(port, WifiMode.none) || aps_changing() || disconnecting || tuning || monitored_channel) && getTime() < deadline)
         wifi_hw_service(port, 0);
     if (tuning || monitored_channel)
         log_error("wifi", "monitor mode has not stopped; the next open will retry");
@@ -65,9 +66,10 @@ bool wifi_hw_set_mode(ubyte port, WifiMode requested)
 {
     if (requested == mode)
         return true;
-    if (has_ap(mode) && !has_ap(requested) && (ap_running || starting) &&
-        !request_ap_stop())
-        return false;
+    if (has_ap(mode) && !has_ap(requested))
+        foreach (ref ap; aps)
+            if ((ap.running || ap.starting) && !request_stop(ap))
+                return false;
     if (has_sta(mode) && !has_sta(requested))
     {
         if (!wifi_hw_sta_disconnect(port))
@@ -75,35 +77,51 @@ bool wifi_hw_set_mode(ubyte port, WifiMode requested)
         enqueue(WifiEvent.sta_stopped);
     }
     const add_station = !has_sta(mode) && has_sta(requested);
+    if (add_station && active(aps[1]))
+    {
+        request_stop(aps[1]);
+        return false;
+    }
     mode = requested;
     if (add_station)
         enqueue(WifiEvent.sta_started);
     return true;
 }
 
-bool wifi_hw_ap_configure(ubyte port, ref const WifiApConfig config)
+// The second access point uses the station's interface.
+bool wifi_hw_ap_configure(ubyte port, WifiVif vif, ref const WifiApConfig config)
 {
-    if (config.ssid.length == 0 || config.ssid.length >= ssid.length || config.hidden ||
-        config.channel > 13 || config.bandwidth != WifiBandwidth.bw_20mhz || starting)
+    auto ap = &aps[vif - WifiVif.ap];
+    if (config.ssid.length == 0 || config.ssid.length >= ap.ssid.length || config.hidden ||
+        config.channel > 13 || config.bandwidth != WifiBandwidth.bw_20mhz || active(*ap))
         return false;
     if (config.auth != WifiAuth.open && (config.auth != WifiAuth.wpa2_psk ||
-        config.password.length < 8 || config.password.length >= key.length))
+        config.password.length < 8 || config.password.length >= ap.key.length))
         return false;
-    if (config.max_clients != wifi_default_ap_clients)
+    if (config.max_clients != wifi_default_ap_clients || (vif == WifiVif.ap2 && has_sta(mode)))
         return false;
 
-    ssid[] = '\0';
-    ssid[0 .. config.ssid.length] = config.ssid;
-    key[] = '\0';
+    ap.ssid[] = '\0';
+    ap.ssid[0 .. config.ssid.length] = config.ssid;
+    ap.key[] = '\0';
     if (config.auth == WifiAuth.wpa2_psk)
-        key[0 .. config.password.length] = config.password;
+        ap.key[0 .. config.password.length] = config.password;
     if (sta_connected)
         channel = wifi_hw_get_channel(port);
-    else if (config.channel)
+    else if (config.channel && !active(aps[WifiVif.ap2 - vif]))
         channel = config.channel;
 
-    starting = rtos_task_create(&start_configured_ap, "ap-start".ptr, 0, 2048, null, 10, null) == 0;
-    return starting;
+    ap.starting = rtos_task_create(&start_ap, "ap-start".ptr, 0, 2048, ap, 10, null) == 0;
+    return ap.starting;
+}
+
+bool wifi_hw_ap_stop(ubyte port, WifiVif vif)
+{
+    auto ap = &aps[vif - WifiVif.ap];
+    if (active(*ap))
+        return request_stop(*ap);
+    enqueue(WifiEvent.ap_stopped, vif);
+    return true;
 }
 
 bool wifi_hw_ap_set_max_clients(ubyte port, ubyte max_clients)
@@ -123,11 +141,11 @@ size_t wifi_hw_ap_get_clients(ubyte port, WifiStaInfo[] stations)
 
 bool wifi_hw_tx(ubyte port, WifiVif vif, const(ubyte)[] data)
 {
-    if ((vif == WifiVif.ap ? !ap_running : !sta_connected) || data.length > ushort.max)
+    if (!(vif == WifiVif.sta ? sta_connected : aps[vif - WifiVif.ap].running) || data.length > ushort.max)
         return false;
     version (BL618WifiTrace)
         const previous = trace_checkpoint(0x0304);
-    const sent = bl618_send_ethernet(vif == WifiVif.ap ? ap_mac.ptr : sta_mac.ptr, data.ptr, cast(ushort)data.length) == 0;
+    const sent = bl618_send_ethernet(vif == WifiVif.sta ? sta_mac.ptr : aps[vif - WifiVif.ap].mac.ptr, data.ptr, cast(ushort)data.length) == 0;
     version (BL618WifiTrace) trace_restore(previous);
     return sent;
 }
@@ -146,7 +164,7 @@ bool wifi_hw_get_mac(ubyte port, WifiVif vif, ref ubyte[6] mac)
 
 bool wifi_hw_set_channel(ubyte port, ubyte requested)
 {
-    if (requested > 13 || (ap_running && requested != channel))
+    if (requested > 13 || ((aps[0].running || aps[1].running) && requested != channel))
         return false;
     channel = requested ? requested : 6;
     return true;
@@ -190,7 +208,7 @@ bool wifi_hw_service(ubyte port, size_t budget)
         const event = events[event_read++ % events.length];
         version (BL618WifiTrace) trace_checkpoint(0x0302);
         if (event_callback)
-            event_callback(Wifi(port), event, null);
+            event_callback(Wifi(port), event.type, event.vif == WifiVif.sta ? null : &event.vif);
         --budget;
     }
     while (opened && budget && read_index != write_index)
@@ -289,34 +307,48 @@ void wifi_vendor_event(int code)
             break;
         case 11:
             version (BL618WifiTrace) trace_phase(TracePhase.ap_started);
-            wifi_hw_get_mac(0, WifiVif.ap, ap_mac);
-            ap_running = true;
-            starting = false;
-            event = WifiEvent.ap_started;
-            break;
+            ap_changed(aps[0], true);
+            return;
         case 12:
             version (BL618WifiTrace) trace_phase(TracePhase.ap_stopped);
-            ap_running = false;
-            starting = false;
-            event = WifiEvent.ap_stopped;
-            break;
+            ap_changed(aps[0], false);
+            return;
         default:
             return;
     }
     enqueue(event);
-    if ((event == WifiEvent.sta_connected || event == WifiEvent.ap_started) &&
-        sta_connected && ap_running && has_ap(mode) && channel != wifi_hw_get_channel(0))
-        request_ap_stop();
+    follow_station();
 }
 
-private void enqueue(WifiEvent event)
+private bool active(ref const AccessPoint ap) => ap.running || ap.starting || ap.stopping;
+private bool aps_changing() => aps[0].starting || aps[0].stopping || aps[1].starting || aps[1].stopping;
+
+private void ap_changed(ref AccessPoint ap, bool running)
+{
+    const vif = &ap == &aps[0] ? WifiVif.ap : WifiVif.ap2;
+    if (running)
+        wifi_hw_get_mac(0, vif, ap.mac);
+    ap.running = running;
+    ap.starting = false;
+    enqueue(running ? WifiEvent.ap_started : WifiEvent.ap_stopped, vif);
+    follow_station();
+}
+
+// The AP lifecycle starts it on the station's channel after the stopped event.
+private void follow_station()
+{
+    if (sta_connected && aps[0].running && has_ap(mode) && channel != wifi_hw_get_channel(0))
+        request_stop(aps[0]);
+}
+
+private void enqueue(WifiEvent type, WifiVif vif = WifiVif.sta)
 {
     if (!opened)
         return;
     if (event_write - event_read == events.length)
         ++event_drops;
     else
-        events[event_write++ % events.length] = event;
+        events[event_write++ % events.length] = Event(type, vif);
     notify_ready();
 }
 
@@ -435,7 +467,7 @@ struct VendorStation
 
 enum ubyte ap_client_slots = 8;
 __gshared Frame[4] frames;
-__gshared WifiEvent[4] events;
+__gshared Event[8] events;
 __gshared uint read_index, write_index, event_read, event_write, rx_drops, event_drops;
 __gshared WifiReadyCallback ready_callback;
 __gshared WifiRxCallback rx_callback;
@@ -446,11 +478,10 @@ __gshared uint raw_read, raw_write, raw_drops;
 __gshared ubyte monitored_channel;
 __gshared bool tuning;
 __gshared WifiMode mode;
-__gshared bool opened, ap_running, starting;
+__gshared bool opened, changing_ap;
 __gshared ubyte channel;
-__gshared ubyte[6] ap_mac;
-__gshared char[33] ssid;
-__gshared char[65] key;
+__gshared AccessPoint[wifi_max_aps] aps;
+__gshared ManagementCallback management_received;
 
 void notify_ready()
 {
@@ -459,7 +490,7 @@ void notify_ready()
 }
 
 ubyte wanted_monitor_channel()
-    => mode == WifiMode.monitor && raw_callback && !ap_running && !starting && !disconnecting && !scan_busy
+    => mode == WifiMode.monitor && raw_callback && !active(aps[0]) && !active(aps[1]) && !disconnecting && !scan_busy
         ? channel : 0;
 
 extern(C) void tune_monitor(void*)
@@ -468,10 +499,9 @@ extern(C) void tune_monitor(void*)
     const wanted = wanted_monitor_channel();
     const frequency = cast(ushort)(2407 + 5 * wanted);
     auto capture = Capture("wl0".ptr, 0, frequency, frequency, 0, &receive_raw, null);
-    enum { ap_interface = 1, unused = 5 };
     // A stopped access point stays registered, and the library won't capture beside it.
     if (wanted)
-        fhost_set_vif_type(cntrl_link, ap_interface, unused, false);
+        fhost_set_vif_type(cntrl_link, ap_interface, InterfaceType.unused, false);
     if ((wanted ? wifi_mgmr_sniffer_enable(capture) : wifi_mgmr_sniffer_disable(capture)) == 0)
         monitored_channel = wanted;
     else
@@ -506,29 +536,114 @@ extern(C) void receive_raw(const(RawInfo)* info, void*)
     notify_ready();
 }
 
-extern(C) void start_configured_ap(void*)
+// The library's control link takes one caller at a time.
+void lock_ap_control()
 {
-    if (!await_monitor_stop() || !opened || !has_ap(mode) || start_radio_ap(ssid.ptr, key[0] ? key.ptr : null,
-        key[0] ? "WPA2".ptr : null, channel) != 0)
-        wifi_vendor_event(12);
+    while (changing_ap)
+        task_sleep(5);
+    changing_ap = true;
 }
 
-// The AP lifecycle starts it on the station's channel after the stopped event.
-private bool request_ap_stop()
+extern(C) void start_ap(void* context)
 {
-    if (stopping)
-        return true;
-    stopping = rtos_task_create(&stop_ap, "ap-stop".ptr, 0, 1536, null, 10, null) == 0;
-    return stopping;
+    auto ap = cast(AccessPoint*)context;
+    lock_ap_control();
+    scope(exit) changing_ap = false;
+    while (disconnecting)
+        task_sleep(5);
+    const second = ap == &aps[1];
+    if (!await_monitor_stop() || !opened || !has_ap(mode) || (second ? start_second_ap(*ap) :
+        start_radio_ap(ap.ssid.ptr, ap.key[0] ? ap.key.ptr : null, ap.key[0] ? "WPA2".ptr : null, channel)) != 0)
+        ap_changed(*ap, false);
 }
 
-__gshared bool stopping;
-
-extern(C) void stop_ap(void*)
+// The vendor's manager runs one access point, so this one goes to the layer below it.
+int start_second_ap(ref const AccessPoint ap)
 {
-    if (wifi_mgmr_ap_stop() == 0 && ap_running)
-        wifi_vendor_event(12);
-    stopping = false;
+    enum { open = 1, wpa2 = 8 }
+    const frequency = cast(ushort)(2407 + 5 * channel);
+    auto settings = ApSettings(primary: frequency, center: frequency, akm: ap.key[0] ? wpa2 : open);
+    while (ap.ssid[settings.ssid_length])
+        ++settings.ssid_length;
+    settings.ssid = ap.ssid;
+    settings.key[0 .. ap.key.length] = ap.key[];
+    if (fhost_set_vif_type(cntrl_link, station_interface, InterfaceType.access_point, false) != 0)
+        return -1;
+    if (fhost_ap_cfg(station_interface, &settings, null) == 0)
+    {
+        const deadline = getTime() + 3.seconds;
+        while (ap.starting && getTime() < deadline)
+            task_sleep(5);
+        if (ap.running)
+            return 0;
+    }
+    fhost_set_vif_type(cntrl_link, station_interface, InterfaceType.station, false);
+    return -1;
+}
+
+// The library's supplicant makes interface 0 a station again when it attaches, and only the reply to its
+// start command says whether an access point is on air there. Nor does it forget a client that moves to our
+// other access point, and the radio can't tell two records of one address apart.
+extern(C) int __wrap_fhost_cntrl_cfgrwnx_cmd_send(InterfaceCommand* command, CommandReply* reply)
+{
+    enum { set_type = 0x001A_0010, start_ap = 0x0022_0044, add_client = 0x002A_0090, remove_client = 0x002C_0010, removed = 0x002D_000C }
+    const second = aps[1].starting && command.vif == station_interface;
+    if (second && command.id == set_type)
+        command.type = InterfaceType.access_point;
+    if (command.id == add_client)
+    {
+        auto leave = InterfaceCommand(reply_queue: command.reply_queue, id: remove_client, vif: command.vif ^ 1, client: command.client);
+        auto left = CommandReply(command.reply_queue, removed);
+        __real_fhost_cntrl_cfgrwnx_cmd_send(&leave, &left);
+    }
+    const result = __real_fhost_cntrl_cfgrwnx_cmd_send(command, reply);
+    if (second && command.id == start_ap && result == 0 && reply.status == 0)
+        ap_changed(aps[1], true);
+    return result;
+}
+
+extern(C) void __wrap_fhost_rx_set_mgmt_cb(void* context, ManagementCallback callback)
+{
+    management_received = callback;
+    __real_fhost_rx_set_mgmt_cb(context, callback ? &route_management : null);
+}
+
+// The library gives a known client's frame to the access point it was on, whichever one it was sent to.
+extern(C) void route_management(ManagementFrame* frame, void* context)
+{
+    foreach (ref ap; aps)
+    {
+        if (ap.running && frame.data[4 .. 10] == ap.mac[])
+            frame.vif = &ap == &aps[0] ? ap_interface : station_interface;
+    }
+    management_received(frame, context);
+}
+
+bool request_stop(ref AccessPoint ap)
+{
+    if (!ap.stopping)
+        ap.stopping = rtos_task_create(&stop_ap, "ap-stop".ptr, 0, 1536, &ap, 10, null) == 0;
+    return ap.stopping;
+}
+
+extern(C) void stop_ap(void* context)
+{
+    auto ap = cast(AccessPoint*)context;
+    while (ap.starting)
+        task_sleep(5);
+    while (!try_stop(*ap))
+        task_sleep(1000);
+    ap.stopping = false;
+    if (ap.running)
+        ap_changed(*ap, false);
+}
+
+bool try_stop(ref const AccessPoint ap)
+{
+    lock_ap_control();
+    scope(exit) changing_ap = false;
+    return (&ap == &aps[0] ? wifi_mgmr_ap_stop() :
+        fhost_set_vif_type(cntrl_link, station_interface, InterfaceType.station, false)) == 0;
 }
 
 // The library marks an interface's beacon window open and counts the open windows. A main loop that stalls
@@ -547,8 +662,16 @@ extern(C) bool __wrap_chan_tbtt_start(void* vif, uint time)
 
 extern(C) void receive_frame(const(ubyte)* address, const(void)* packet, ushort length)
 {
-    const ap = ap_running && address[0 .. 6] == ap_mac[];
-    if (!opened || (!ap && !(sta_connected && address[0 .. 6] == sta_mac[])))
+    WifiVif vif;
+    if (sta_connected && address[0 .. 6] == sta_mac[])
+        vif = WifiVif.sta;
+    else if (aps[0].running && address[0 .. 6] == aps[0].mac[])
+        vif = WifiVif.ap;
+    else if (aps[1].running && address[0 .. 6] == aps[1].mac[])
+        vif = WifiVif.ap2;
+    else
+        return;
+    if (!opened)
         return;
     if (length > Frame.bytes.length || write_index - read_index == frames.length)
     {
@@ -558,11 +681,71 @@ extern(C) void receive_frame(const(ubyte)* address, const(void)* packet, ushort 
     auto frame = &frames[write_index % frames.length];
     if (pbuf_copy_partial(packet, frame.bytes.ptr, length, 0) != length)
         return;
-    frame.vif = ap ? WifiVif.ap : WifiVif.sta;
+    frame.vif = vif;
     frame.length = length;
     ++write_index;
     notify_ready();
 }
+
+struct AccessPoint
+{
+    bool running, starting, stopping;
+    ubyte[6] mac;
+    char[33] ssid = 0;
+    char[65] key = 0;
+}
+struct Event
+{
+    WifiEvent type;
+    WifiVif vif;
+}
+enum { station_interface, ap_interface }
+enum InterfaceType : int
+{
+    station = 0,
+    access_point = 2,
+    unused = 5,
+}
+
+// What wifi_mgmr_ap_start hands to fhost_ap_cfg.
+struct ApSettings
+{
+    ubyte ssid_length;
+    char[33] ssid = 0;
+    ubyte band, width;
+    ushort primary, center, center2;
+    uint[3] beacon;
+    uint akm;
+    char[68] key = 0;
+    uint[17] security;
+}
+static assert(ApSettings.akm.offsetof == 56 && ApSettings.security.offsetof == 128 && ApSettings.sizeof == 196);
+
+struct InterfaceCommand
+{
+    void* reply_queue;
+    uint id;
+    ushort vif, aid;
+    union
+    {
+        ubyte type;
+        const(ubyte)* client;
+    }
+}
+struct CommandReply
+{
+    void* queue;
+    uint id, status;
+}
+struct ManagementFrame
+{
+    int vif;
+    ushort length, frequency;
+    byte rssi;
+    const(ubyte)* data;
+}
+static assert(InterfaceCommand.type.offsetof == 12 && CommandReply.status.offsetof == 8 && ManagementFrame.data.offsetof == 12);
+alias ManagementCallback = extern(C) void function(ManagementFrame* frame, void* context) nothrow @nogc;
 
 // Layouts from the pinned wifi_mgmr_ext.h (RV32 ABI).
 struct StationParams
@@ -708,6 +891,9 @@ extern(C)
     int wifi_mgmr_sta_rssi_get(int*);
     int wifi_mgmr_sniffer_enable(Capture);
     int fhost_set_vif_type(void* link, int index, int type, bool p2p);
+    void __real_fhost_rx_set_mgmt_cb(void* context, ManagementCallback callback);
+    int __real_fhost_cntrl_cfgrwnx_cmd_send(InterfaceCommand* command, CommandReply* reply);
+    int fhost_ap_cfg(int index, ApSettings* settings, void* link);
     extern __gshared void* cntrl_link;
     int wifi_mgmr_sniffer_disable(Capture);
     extern __gshared ubyte[96] chan_env;

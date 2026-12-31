@@ -38,7 +38,10 @@ struct WpaApAuthenticator
 {
     // Upper bound on concurrent associations; the driver enforces its own
     // max_clients on top of this. Sized for a small embedded AP.
-    enum size_t max_stations = 8;
+    version (BK7258)
+        enum size_t max_stations = 4;   // all that the radio takes
+    else
+        enum size_t max_stations = 8;
 
     WpaApHooks hooks;
 

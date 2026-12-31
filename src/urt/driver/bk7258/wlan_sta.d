@@ -221,7 +221,7 @@ bool service_login()
 void join()
 {
     started = now_ms();
-    if (!open_interface(WifiVif.sta))
+    if (!open_interface(WifiVif.sta, () => phase == Phase.starting))
         return lose("Radio refused the interface");
     if (secured && !prepare_login())
         return lose("WPA2 login could not start");

@@ -99,7 +99,8 @@ SECTIONS
     } > SRAM
 
     /* TLS: .tdata + .tbss must be VMA-contiguous (they form the TLS template). */
-    .tdata : ALIGN(8)
+    /* The linker counts TLS offsets from an address aligned like the whole segment. */
+    .tdata : ALIGN(16)
     {
         *(.tdata .tdata.*)
     } > SRAM

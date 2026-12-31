@@ -158,7 +158,8 @@ SECTIONS
         __bss_end__ = .;
     } > OCRAM
 
-    .tdata : ALIGN(4)
+    /* The linker counts TLS offsets from an address aligned like the whole segment. */
+    .tdata : ALIGN(16)
     {
         *(.tdata .tdata.*)
     } > OCRAM AT > FLASH

@@ -2,6 +2,7 @@ module urt.digest.sha;
 
 import urt.endian;
 
+// The original ESP32 keeps a hash's state in the engine only, so it cannot run several at once. It uses software.
 version (Espressif)
 {
     version (ESP32) {} else
@@ -17,7 +18,7 @@ struct SHA1Context
     enum DigestLen = DigestBits / 8;
     enum BlockBytes = 64;
 
-    version (Espressif)
+    version (Espressif_Modern)
         private SHA_CTX ctx;
     else
     {
@@ -42,8 +43,6 @@ struct SHA224Context
     enum DigestLen = DigestBits / 8;
     enum BlockBytes = 64;
 
-    // TODO: ESP32 hardware SHA-224 should be possible by writing the SHA-224 IV to SHA_TEXT_BASE,
-    // triggering SHA_256_LOAD_REG, then running as SHA2_256 with truncated output.
     version (Espressif_Modern)
         private SHA_CTX ctx;
     else
@@ -69,7 +68,7 @@ struct SHA256Context
     enum DigestLen = DigestBits / 8;
     enum BlockBytes = 64;
 
-    version (Espressif)
+    version (Espressif_Modern)
         private SHA_CTX ctx;
     else
     {
@@ -102,24 +101,15 @@ struct SHA256Context
 
 void sha_init(Context)(ref Context ctx)
 {
-    static if (esp_hardware!Context)
+    version (Espressif_Modern)
     {
-        version (ESP32)
-        {
-            ets_sha_enable();
-            ets_sha_init(&ctx.ctx);
-        }
+        static if (is(Context == SHA1Context))
+            ets_sha_init(&ctx.ctx, SHA_TYPE.SHA1);
+        else static if (is(Context == SHA224Context))
+            ets_sha_init(&ctx.ctx, SHA_TYPE.SHA2_224);
         else
-        {
-            ets_sha_enable();
-            static if (is(Context == SHA1Context))
-                ets_sha_init(&ctx.ctx, SHA_TYPE.SHA1);
-            else static if (is(Context == SHA224Context))
-                ets_sha_init(&ctx.ctx, SHA_TYPE.SHA2_224);
-            else
-                ets_sha_init(&ctx.ctx, SHA_TYPE.SHA2_256);
-            ets_sha_starts(&ctx.ctx, 0);
-        }
+            ets_sha_init(&ctx.ctx, SHA_TYPE.SHA2_256);
+        ets_sha_starts(&ctx.ctx, 0);
     }
     else
     {
@@ -131,18 +121,11 @@ void sha_init(Context)(ref Context ctx)
 
 void sha_update(Context)(ref Context ctx, const void[] input)
 {
-    static if (esp_hardware!Context)
+    version (Espressif_Modern)
     {
-        version (ESP32)
-        {
-            static if (is(Context == SHA1Context))
-                enum sha_type = SHA_TYPE.SHA1;
-            else
-                enum sha_type = SHA_TYPE.SHA2_256;
-            ets_sha_update(&ctx.ctx, sha_type, cast(const ubyte*)input.ptr, input.length * 8);
-        }
-        else
-            ets_sha_update(&ctx.ctx, cast(const ubyte*)input.ptr, cast(uint)input.length, true);
+        sha_acquire(ctx.ctx);
+        ets_sha_update(&ctx.ctx, cast(const ubyte*)input.ptr, cast(uint)input.length, true);
+        esp_sha_release_hardware();
     }
     else
     {
@@ -168,26 +151,13 @@ void sha_update(Context)(ref Context ctx, const void[] input)
 
 ubyte[Context.DigestLen] sha_finalise(Context)(ref Context ctx)
 {
-    static if (esp_hardware!Context)
+    version (Espressif_Modern)
     {
-        version (ESP32)
-        {
-            static if (is(Context == SHA1Context))
-                enum sha_type = SHA_TYPE.SHA1;
-            else
-                enum sha_type = SHA_TYPE.SHA2_256;
-            ubyte[Context.DigestLen] digest;
-            ets_sha_finish(&ctx.ctx, sha_type, digest.ptr);
-            ets_sha_disable();
-            return digest;
-        }
-        else
-        {
-            ubyte[Context.DigestLen] digest;
-            ets_sha_finish(&ctx.ctx, digest.ptr);
-            ets_sha_disable();
-            return digest;
-        }
+        ubyte[Context.DigestLen] digest;
+        sha_acquire(ctx.ctx);
+        ets_sha_finish(&ctx.ctx, digest.ptr);
+        esp_sha_release_hardware();
+        return digest;
     }
     else
     {
@@ -251,7 +221,7 @@ unittest
     digest = sha_finalise(ctx);
     assert(digest == HexDecode!"84983e441c3bd26ebaae4aa1f95129e5e54670f1");
 
-    version (Espressif) {} else
+    version (Espressif_Modern) {} else
     {
         // Feed a full block from an address one byte past a word boundary.
         enum message = "12345678901234567890123456789012345678901234567890123456789012345678901234567890";
@@ -324,22 +294,22 @@ unittest
     sha_update(ctx2, "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq");
     digest2 = sha_finalise(ctx2);
     assert(digest2 == HexDecode!"248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
+
+    // several hashes may be open at once, and one that is open may be copied
+    SHA256Context first, second;
+    sha_init(first);
+    sha_update(first, "a");
+    sha_init(second);
+    SHA256Context copy = first;
+    sha_update(second, "abc");
+    assert(sha_finalise(second) == HexDecode!"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    sha_update(first, "bc");
+    assert(sha_finalise(first) == HexDecode!"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    assert(sha_finalise(copy) == HexDecode!"ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb");
 }
 
 
 private:
-
-template esp_hardware(Context)
-{
-    version (Espressif_Modern)
-        enum esp_hardware = true;
-    else version (Espressif)
-        // SHA-224 hardware on ESP32 Classic would need SHA-256 with custom IV
-        // (see TODO on SHA224Context); fall through to software for now.
-        enum esp_hardware = !is(Context == SHA224Context);
-    else
-        enum esp_hardware = false;
-}
 
 pragma(inline, false) void load_sha_block(scope uint[] words, ref const(ubyte)[64] block) pure @trusted
 {
@@ -362,7 +332,7 @@ pragma(inline, false) void load_sha_block(scope uint[] words, ref const(ubyte)[6
     }
 }
 
-version (Espressif) {} else
+version (Espressif_Modern) {} else
 void sha1_transform(Context)(ref Context ctx)
     if (is(Context == SHA1Context))
 {
@@ -482,54 +452,34 @@ void sha256_transform(Context)(ref Context ctx)
 }
 
 
-// ESP32 (original) has a different ROM API from all later chips:
-//   - ets_sha_init takes no type; type passed to update/finish instead
-//   - ets_sha_update size is in bits, not bytes; no ets_sha_starts
-//   - smaller SHA_CTX struct
-//   - no SHA224 in ROM (only SHA1=0, SHA2_256=1)
-version (Espressif):
+version (Espressif_Modern):
 
 private extern(C) nothrow @nogc
 {
-    void ets_sha_enable();
-    void ets_sha_disable();
-
-    version (Espressif_Modern)
-    {
-        int ets_sha_init(SHA_CTX* ctx, SHA_TYPE type);
-        int ets_sha_starts(SHA_CTX* ctx, ushort sha512_t);
-        void ets_sha_update(SHA_CTX* ctx, const ubyte* input, uint input_bytes, bool update_ctx);
-        int ets_sha_finish(SHA_CTX* ctx, ubyte* output);
-    }
-    else
-    {
-        void ets_sha_init(SHA_CTX* ctx);
-        void ets_sha_update(SHA_CTX* ctx, SHA_TYPE type, const ubyte* input, size_t input_bits);
-        void ets_sha_finish(SHA_CTX* ctx, SHA_TYPE type, ubyte* output);
-    }
+    void esp_sha_acquire_hardware();
+    void esp_sha_release_hardware();
+    int ets_sha_init(SHA_CTX* ctx, SHA_TYPE type);
+    int ets_sha_starts(SHA_CTX* ctx, ushort sha512_t);
+    void ets_sha_update(SHA_CTX* ctx, const ubyte* input, uint input_bytes, bool update_ctx);
+    int ets_sha_finish(SHA_CTX* ctx, ubyte* output);
 }
 
-version (Espressif_Modern)
-{
-    private enum SHA_TYPE : int { SHA1 = 0, SHA2_224, SHA2_256 }
+private enum SHA_TYPE : int { SHA1 = 0, SHA2_224, SHA2_256 }
 
-    private struct SHA_CTX
-    {
-        bool start;
-        bool in_hardware;
-        SHA_TYPE type;
-        uint[16] state;
-        ubyte[128] buffer;
-        uint[4] total_bits;
-    }
+private struct SHA_CTX
+{
+    bool start;
+    bool in_hardware;
+    SHA_TYPE type;
+    uint[16] state;
+    ubyte[128] buffer;
+    uint[4] total_bits;
 }
-else
-{
-    private enum SHA_TYPE : int { SHA1 = 0, SHA2_256 }
 
-    private struct SHA_CTX
-    {
-        bool start;
-        uint[4] total_input_bits;
-    }
+// Takes the engine for one step of a hash. Another hash, ours or the IDF's, may have had it since the last step, so
+// the ROM is told to load this one's state again.
+private void sha_acquire(ref SHA_CTX ctx) nothrow @nogc
+{
+    esp_sha_acquire_hardware();
+    ctx.in_hardware = false;
 }

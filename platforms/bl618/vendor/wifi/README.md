@@ -25,6 +25,14 @@ count of open beacon windows when a slow main loop opens one twice, which
 would otherwise stop all scans. The offsets it reads come from
 `chan_tbtt_start` and `chan_bcn_to_evt` in this archive's `chan.c.o`.
 
+Pass `--wrap` for `fhost_tx_start` too. `frame_io.c` uses it to discard a
+frame from a station that has left its network. A build without the option can
+still link, but its Wi-Fi can hang until a reset when the network is lost during
+key exchange. When updating the archive, recheck the two offsets it relies on:
+the MAC interface pointer at 88 in the driver's interface, which
+`fhost_tx_req` loads, and the transmit lock at 1592 in `fhost_tx_env`, which
+`fhost_tx_start` takes. It also relies on the fibre scheduler being cooperative.
+
 `frame_io.c` implements the packet and interface layouts used by the
 archive. TX headroom comes from the blob. TX frames live in the radio
 RAM left after `.wifibss`, because transmit DMA from OCRAM never

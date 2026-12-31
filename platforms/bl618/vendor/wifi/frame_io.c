@@ -298,6 +298,38 @@ int __wrap_rxu_cntrl_frame_handle(void *frame)
     return __real_rxu_cntrl_frame_handle(frame);
 }
 
+/* The radio neither sends nor confirms a frame from a station that has left its
+ * network, and the key exchange waits for that confirmation without a timeout. */
+struct radio_interface {
+    struct netif netif;
+    uint8_t unused[32];
+    void *mac;
+};
+_Static_assert(offsetof(struct radio_interface, mac) == 88, "radio interface ABI");
+typedef void (*sent_fn)(struct pbuf *frame, unsigned status, void *context);
+extern uint8_t mac_vif_get_type(const void *mac), mac_vif_get_active(const void *mac);
+extern int __real_fhost_tx_start(struct radio_interface *, struct pbuf *, sent_fn, void *);
+extern struct {
+    uint8_t unused[1592];
+    void *lock;
+} fhost_tx_env;
+extern void rtos_mutex_lock(void *), rtos_mutex_unlock(void *);
+
+int __wrap_fhost_tx_start(struct radio_interface *iface, struct pbuf *frame, sent_fn sent, void *context)
+{
+    enum { STATION = 0 };
+    /* The driver waits for this lock before it picks a queue, and the station can
+     * leave meanwhile. Once it is free, no other fibre runs until the driver has it. */
+    rtos_mutex_lock(fhost_tx_env.lock);
+    rtos_mutex_unlock(fhost_tx_env.lock);
+    if (mac_vif_get_type(iface->mac) != STATION || mac_vif_get_active(iface->mac))
+        return __real_fhost_tx_start(iface, frame, sent, context);
+    if (sent)
+        sent(frame, 0, context);
+    pbuf_free(frame);
+    return 0;
+}
+
 /* Retain only diagnostic codes. The SDK structure also contains the passphrase. */
 int bl618_sta_failure(uint16_t *status, uint16_t *reason)
 {

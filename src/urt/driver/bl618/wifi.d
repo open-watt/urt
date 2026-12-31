@@ -4,7 +4,7 @@ version (BL618WifiAdapter):
 
 import urt.driver.bl618.wifi_probe : radio_ready, set_radio_country, start_radio, start_radio_ap;
 import urt.driver.bl618.wifi_rtos : rtos_task_create, service_radio_tasks;
-import urt.driver.four_address : FourAddress, Route;
+import urt.driver.four_address : announcement, FourAddress, is_announcement, Route;
 import urt.driver.vendor_tasks : task_sleep;
 import urt.driver.wifi;
 import urt.log : log_error;
@@ -753,7 +753,7 @@ bool ap_receive(ubyte slot, ref const Frame frame)
     clients.learn(slot, frame.station, data[6 .. 12]);
     if (data[0 .. 6] == aps[slot].mac[])
     {
-        if (!frame.four_address || (data[12] << 8 | data[13]) != bridging_type)
+        if (!frame.four_address || !is_announcement(data))
             return true;
         send_announcement(aps[slot].mac, *clients.address(frame.station));
         return false;
@@ -776,10 +776,7 @@ void update_clients(ubyte slot)
     }
 }
 
-// An access point only learns that a client bridges from a four-address frame, and may still be finishing the login
-// when this one arrives. It answers in kind if it is ours. The type is for experiments, so others ignore it.
-enum ushort bridging_type = 0x88B5;
-
+// The access point may still be finishing the login when the first one arrives.
 void announce()
 {
     ubyte[6] uplink;
@@ -791,11 +788,7 @@ void announce()
 
 void send_announcement(ref const ubyte[6] from, ref const ubyte[6] to)
 {
-    ubyte[60] frame = 0;
-    frame[0 .. 6] = to[];
-    frame[6 .. 12] = from[];
-    frame[12] = bridging_type >> 8;
-    frame[13] = bridging_type & 0xFF;
+    const frame = announcement(to, from);
     bl618_send_ethernet(from.ptr, frame.ptr, frame.length, to.ptr);
 }
 

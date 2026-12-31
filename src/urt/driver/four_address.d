@@ -10,6 +10,20 @@ struct Route
     bool host;      // pass to the access point's own interface
 }
 
+/// A station sends this with four addresses to say that it bridges, and an access point that does too sends one back.
+/// It is an Ethernet frame of a type reserved for local experiments.
+ubyte[60] announcement(ref const ubyte[6] to, ref const ubyte[6] from) pure
+{
+    ubyte[60] frame = 0;
+    frame[0 .. 6] = to[];
+    frame[6 .. 12] = from[];
+    frame[12 .. 14] = announcement_type;
+    return frame;
+}
+
+bool is_announcement(const(ubyte)[] frame) pure
+    => frame[12 .. 14] == announcement_type;
+
 /// An ordinary Wi-Fi frame can only come from the client that sent it. A client that bridges other devices sends
 /// four-address frames, so its access point has to learn which client each device is behind.
 struct FourAddress(ubyte max_clients)
@@ -148,6 +162,8 @@ private:
     }
 }
 
+private immutable ubyte[2] announcement_type = [0x88, 0xb5];
+
 unittest
 {
     alias Table = FourAddress!3;
@@ -204,4 +220,13 @@ unittest
     assert(!t.address(1) && t.route(0, 0, mac(130)) == Route(0, false, true));
     t.clear();
     assert(!t.active);
+}
+
+unittest
+{
+    static immutable ubyte[6] ap = [2, 0, 0, 0, 0, 1], station = [2, 0, 0, 0, 0, 2];
+    ubyte[60] frame = announcement(ap, station);
+    assert(is_announcement(frame) && frame[0 .. 6] == ap && frame[6 .. 12] == station);
+    frame[13] = 0;
+    assert(!is_announcement(frame));
 }

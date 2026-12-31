@@ -1217,11 +1217,12 @@ static if (native_ap)
             if (vif == no_vif)
                 return false;
             bool sent;
+            // The ordinary copy goes first. A BW05S does not receive one that closely follows another client's frame.
+            if (route.air && ap_security.permit_tx(slot, frame))
+                sent |= urt_rw_transfer(vif, cast(ubyte*)frame.ptr, cast(uint)frame.length) == 0;
             foreach (ubyte client; 0 .. wifi_max_ap_clients)
                 if (route.bridges >> client & 1)
                     sent |= urt_rw_transfer_four_address(vif, client, frame.ptr, cast(uint)frame.length) == 0;
-            if (route.air && ap_security.permit_tx(slot, frame))
-                sent |= urt_rw_transfer(vif, cast(ubyte*)frame.ptr, cast(uint)frame.length) == 0;
             return sent;
         }
 

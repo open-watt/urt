@@ -33,6 +33,9 @@ static if (!__traits(compiles, wifi_supports_apsta))
 // Access points one radio can run at the same time while it has no station.
 static if (!__traits(compiles, wifi_max_aps))
     enum ubyte wifi_max_aps = 1;
+// Whether a station can bridge other devices, by sending frames with four addresses.
+static if (!__traits(compiles, wifi_has_four_address))
+    enum bool wifi_has_four_address = false;
 static if (!__traits(compiles, wifi_ap_follows_sta_channel))
     enum bool wifi_ap_follows_sta_channel = false;
 
@@ -163,6 +166,7 @@ struct WifiStaConfig
     ubyte[6] bssid;       // filter by BSSID (all zeros = any)
     WifiBand band;
     bool pmf_required;    // protected management frames
+    bool four_address;    // carry other devices' frames; the access point must support it too
 }
 
 struct WifiApConfig
@@ -408,7 +412,7 @@ Result wifi_sta_configure(ref Wifi wifi, ref const WifiStaConfig cfg)
         assert(false, "no WiFi on this platform");
     else
     {
-        if (!wifi_hw_sta_configure(wifi.port, cfg))
+        if ((cfg.four_address && !wifi_has_four_address) || !wifi_hw_sta_configure(wifi.port, cfg))
             return InternalResult.failed;
         return Result.success;
     }

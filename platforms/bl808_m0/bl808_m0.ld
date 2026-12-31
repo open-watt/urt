@@ -275,7 +275,8 @@ SECTIONS
         __bss_end__ = .;
     } > PSRAM
 
-    .tdata : ALIGN(4)
+    /* The linker counts TLS offsets from an address aligned like the whole segment. */
+    .tdata : ALIGN(16)
     {
         *(.tdata .tdata.*)
     } > PSRAM AT > FLASH

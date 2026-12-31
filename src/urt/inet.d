@@ -18,6 +18,7 @@ enum AddressFamily : byte
     ipv6,
     ether,
     link,       // point-to-point: a port on the interface scope_id names
+    wpan,
 }
 
 enum WellKnownPort : ushort
@@ -624,7 +625,7 @@ uint inet_scope_from_native(AddressFamily family, uint native)
     return scope_id;
 }
 
-ptrdiff_t inet_scope_name(uint scope_id, char[] buffer)
+ptrdiff_t inet_scope_name(uint scope_id, char[] buffer, AddressFamily family = AddressFamily.ipv6)
 {
     if (_scope_provider)
     {
@@ -641,12 +642,12 @@ ptrdiff_t inet_scope_name(uint scope_id, char[] buffer)
         }
     }
     uint native;
-    if (!inet_scope_to_native(AddressFamily.ipv6, scope_id, native))
+    if (!inet_scope_to_native(family, scope_id, native))
         return -1;
     return native.format_uint(buffer);
 }
 
-ptrdiff_t inet_scope_parse(const(char)[] s, out uint scope_id)
+ptrdiff_t inet_scope_parse(const(char)[] s, out uint scope_id, AddressFamily family = AddressFamily.ipv6)
 {
     import urt.string.ascii : is_alpha_numeric;
 
@@ -662,7 +663,7 @@ ptrdiff_t inet_scope_parse(const(char)[] s, out uint scope_id)
     {
         if (native <= 0)
             return -1;
-        scope_id = inet_scope_from_native(AddressFamily.ipv6, cast(uint)native);
+        scope_id = inet_scope_from_native(family, cast(uint)native);
         return len;
     }
     if (!_scope_provider)
@@ -703,12 +704,24 @@ nothrow @nogc:
         ushort port;
         uint scope_id;
     }
+    struct Wpan
+    {
+        union
+        {
+            ubyte[8] addr;
+            ushort short_address;
+        }
+        uint scope_id;
+        ushort pan;
+        bool extended;
+    }
     union Addr
     {
         IPv4 ipv4;
         IPv6 ipv6;
         Ether ether;
         Link link;
+        Wpan wpan;
     }
 
     AddressFamily family;
@@ -746,6 +759,30 @@ nothrow @nogc:
         a._a.link.scope_id = scope_id;
         return a;
     }
+
+    static InetAddress wpan(ushort pan, ushort address, uint scope_id = 0) pure
+    {
+        InetAddress a;
+        a.family = AddressFamily.wpan;
+        a._a.wpan.short_address = address;
+        a._a.wpan.scope_id = scope_id;
+        a._a.wpan.pan = pan;
+        return a;
+    }
+
+    static InetAddress wpan(ushort pan, const ubyte[8] address, uint scope_id = 0) pure
+    {
+        InetAddress a;
+        a.family = AddressFamily.wpan;
+        a._a.wpan.addr = address;
+        a._a.wpan.scope_id = scope_id;
+        a._a.wpan.pan = pan;
+        a._a.wpan.extended = true;
+        return a;
+    }
+
+    inout(Wpan)* as_wpan() inout pure
+        => family == AddressFamily.wpan ? &_a.wpan : null;
 
     inout(IPv4)* as_ipv4() inout pure
         => family == AddressFamily.ipv4 ? &_a.ipv4 : null;
@@ -796,6 +833,13 @@ nothrow @nogc:
                         return false;
                 }
                 return true;
+            case AddressFamily.wpan:
+                if (!_a.wpan.extended)
+                    return _a.wpan.short_address == 0xfffe;
+                foreach (b; _a.wpan.addr)
+                    if (b)
+                        return false;
+                return true;
             case AddressFamily.link:
                 return _a.link.scope_id == 0;
             default:
@@ -813,12 +857,15 @@ nothrow @nogc:
             case AddressFamily.ipv6:  return _a.ipv6.addr == rhs._a.ipv6.addr;
             case AddressFamily.ether: return _a.ether.addr == rhs._a.ether.addr;
             case AddressFamily.link:  return _a.link.scope_id == rhs._a.link.scope_id;
+            case AddressFamily.wpan:
+                return _a.wpan.pan == rhs._a.wpan.pan && _a.wpan.extended == rhs._a.wpan.extended &&
+                       (_a.wpan.extended ? _a.wpan.addr == rhs._a.wpan.addr : _a.wpan.short_address == rhs._a.wpan.short_address);
             default:                  return true;
         }
     }
 
     bool opCast(T : bool)() const pure
-        => family > AddressFamily.Unspecified;
+        => family > AddressFamily.unspecified;
 
     bool opEquals(ref const InetAddress rhs) const pure
     {
@@ -834,6 +881,8 @@ nothrow @nogc:
                 return _a.ether == rhs._a.ether;
             case AddressFamily.link:
                 return _a.link == rhs._a.link;
+            case AddressFamily.wpan:
+                return _a.wpan.scope_id == rhs._a.wpan.scope_id && same_addr(rhs);
             default:
                 return true;
         }
@@ -873,6 +922,20 @@ nothrow @nogc:
                 if (_a.link.scope_id == rhs._a.link.scope_id)
                     return _a.link.port - rhs._a.link.port;
                 return _a.link.scope_id > rhs._a.link.scope_id ? 1 : -1;
+            case AddressFamily.wpan:
+                ref const a = _a.wpan;
+                ref const b = rhs._a.wpan;
+                if (a.pan != b.pan)
+                    return a.pan - b.pan;
+                if (a.extended != b.extended)
+                    return a.extended ? 1 : -1;
+                if (!a.extended && a.short_address != b.short_address)
+                    return a.short_address - b.short_address;
+                if (a.extended)
+                    foreach (i; 0 .. 8)
+                        if (a.addr[i] != b.addr[i])
+                            return a.addr[i] - b.addr[i];
+                return (a.scope_id > b.scope_id) - (a.scope_id < b.scope_id);
             default:
                 return 0;
         }
@@ -892,6 +955,15 @@ nothrow @nogc:
         }
         if (family == AddressFamily.link)
             return _a.link.port ^ (size_t(_a.link.scope_id) << 16);
+        if (family == AddressFamily.wpan)
+        {
+            size_t hash = size_t(_a.wpan.pan) << 16;
+            if (!_a.wpan.extended)
+                hash |= _a.wpan.short_address;
+            else foreach (x; _a.wpan.addr)
+                hash = hash * 16777619 ^ x;
+            return hash ^ _a.wpan.scope_id;
+        }
         return _a.ipv6.addr.toHash() ^ _a.ipv6.port ^ (size_t(_a.ipv6.scope_id) << 16);
     }
 
@@ -922,6 +994,34 @@ nothrow @nogc:
             tmp[offset++] = ']';
             tmp[offset++] = ':';
             offset += _a.ether.port.format_uint(tmp[offset..$]);
+        }
+        else if (family == AddressFamily.wpan)
+        {
+            import urt.string.ascii : hex_digits;
+            tmp[0 .. 5] = "wpan:";
+            offset = 5;
+            if (_a.wpan.pan != 0xffff)
+            {
+                offset += _a.wpan.pan.format_uint(tmp[offset .. $], 16, 4, '0');
+                tmp[offset++] = ':';
+            }
+            if (!_a.wpan.extended)
+                offset += _a.wpan.short_address.format_uint(tmp[offset .. $], 16, 4, '0');
+            else foreach (i, x; _a.wpan.addr)
+            {
+                if (i > 0)
+                    tmp[offset++] = ':';
+                tmp[offset++] = hex_digits[x >> 4];
+                tmp[offset++] = hex_digits[x & 0xF];
+            }
+            if (_a.wpan.scope_id)
+            {
+                tmp[offset++] = '%';
+                ptrdiff_t zone = inet_scope_name(_a.wpan.scope_id, tmp[offset .. $], AddressFamily.wpan);
+                if (zone < 0)
+                    return -1;
+                offset += zone;
+            }
         }
         else if (family == AddressFamily.link)
         {
@@ -961,6 +1061,10 @@ nothrow @nogc:
 
     ptrdiff_t fromString(const(char)[] s)
     {
+        // An untagged eight-octet EUI can also be a valid IPv6 address.
+        if (s.length >= 5 && s[0 .. 5] == "wpan:")
+            return parse_wpan(s);
+
         AddressFamily af;
         IPAddr a4 = void;
         IPv6Addr a6 = void;
@@ -1051,13 +1155,56 @@ nothrow @nogc:
 
 private:
 
-    static ptrdiff_t parse_mac(const(char)[] s, ref ubyte[6] mac) pure
+    ptrdiff_t parse_wpan(const(char)[] s)
+    {
+        ushort pan = 0xffff;
+        size_t start = 5, n;
+        if (s.length > 9 && s[9] == ':')
+        {
+            pan = cast(ushort)parse_uint(s[5 .. 9], &n, 16);
+            if (n != 4)
+                return -1;
+            start = 10;
+        }
+        ubyte[8] address;
+        ulong value;
+        if (s.length > start + 2 && s[start + 2] == ':')
+        {
+            ptrdiff_t length = parse_mac(s[start .. $], address[]);
+            if (length < 0)
+                return -1;
+            n = length;
+        }
+        else
+        {
+            value = parse_uint(s[start .. $], &n, 16);
+            if (n != 4 && n != 16)
+                return -1;
+            address = value.nativeToBigEndian;
+        }
+        size_t end = start + n;
+        uint scope_id;
+        if (end < s.length && s[end] == '%')
+        {
+            ptrdiff_t zone = inet_scope_parse(s[end + 1 .. $], scope_id, AddressFamily.wpan);
+            if (zone <= 0)
+                return -1;
+            end += 1 + zone;
+        }
+        if (n == 4)
+            this = wpan(pan, cast(ushort)value, scope_id);
+        else
+            this = wpan(pan, address, scope_id);
+        return end;
+    }
+
+    static ptrdiff_t parse_mac(const(char)[] s, ubyte[] mac) pure
     {
         import urt.conv : get_digit;
         import urt.string.ascii : is_hex;
 
         size_t o = 0;
-        foreach (i; 0 .. 6)
+        foreach (i; 0 .. mac.length)
         {
             if (i > 0)
             {
@@ -1274,15 +1421,20 @@ unittest
     static struct TestScopes
     {
     nothrow @nogc:
-        static bool to_native(AddressFamily, uint scope_id, out uint native)
+        static bool to_native(AddressFamily family, uint scope_id, out uint native)
         {
+            if (family == AddressFamily.wpan && scope_id == 12)
+            {
+                native = 4;
+                return true;
+            }
             if (scope_id != 7 && scope_id != 8)
                 return false;
             native = scope_id - 4;
             return true;
         }
-        static uint from_native(AddressFamily, uint native)
-            => native == 3 || native == 4 ? native + 4 : 0x8000_0000 | native;
+        static uint from_native(AddressFamily family, uint native)
+            => family == AddressFamily.wpan && native == 4 ? 12 : native == 3 || native == 4 ? native + 4 : 0x8000_0000 | native;
         static const(char)[] name(uint scope_id, char[] buffer)
             => scope_id == 7 ? "eth0" : null;
         static uint parse(const(char)[] zone)
@@ -1344,6 +1496,19 @@ unittest
     assert(!inet_scope_to_native(AddressFamily.ipv6, 5, native));
     assert(inet_scope_from_native(AddressFamily.ipv6, 0) == 0);
     assert(inet_scope_from_native(AddressFamily.ipv6, 3) == 7);
+    {
+        enum eui = "02:11:22:33:44:55:66:77%4";
+        InetAddress v6, peer;
+        assert(v6.fromString(eui) == eui.length && v6.as_ipv6.scope_id == 8);
+        foreach (text; ["wpan:1234:0002%eth0", "wpan:0002%4"])
+        {
+            assert(peer.fromString(text) == text.length);
+            assert(peer.as_wpan.scope_id == (text[$ - 1] == '4' ? 12 : 7));
+            char[64] output;
+            ptrdiff_t len = peer.toString(output[], null, null);
+            assert(len == text.length && output[0 .. len] == text);
+        }
+    }
     register_inet_scope_provider(null);
 
     InetAddress b = InetAddress(IPv6Addr(0xfe80, 0, 0, 0, 0, 0, 0, 1), 80, 0, 1);
@@ -1364,3 +1529,48 @@ unittest
 private:
 
 __gshared const(InetScopeProvider)* _scope_provider;
+
+unittest
+{
+    static assert(InetAddress.Wpan.sizeof <= InetAddress.IPv6.sizeof);
+    auto zero = InetAddress.wpan(0x1234, 0);
+    assert(zero && !zero.addr_any && zero.as_wpan.short_address == 0 && !zero.as_ipv6);
+    assert(InetAddress.wpan(0x1234, 0xfffe).addr_any);
+    auto a = InetAddress.wpan(0x1234, 2, 3);
+    auto b = InetAddress.wpan(0x1234, 2, 4);
+    auto stale = InetAddress.wpan(0x1234, ulong.max.nativeToBigEndian, 3);
+    stale.as_wpan.extended = false;
+    stale.as_wpan.short_address = 2;
+    assert(stale == a && stale.same_addr(a) && stale.opCmp(a) == 0 && stale.toHash == a.toHash);
+    assert(InetAddress.wpan(0x1234, 0x001f).toHash != InetAddress.wpan(0x1234, 0x0100).toHash);
+    auto collision = InetAddress.wpan(0x1234, 5, 4);
+    assert(a != collision && a.toHash == collision.toHash);
+    import urt.map : Map;
+    Map!(InetAddress, int) peers;
+    peers.insert(a, 1);
+    peers.insert(collision, 2);
+    assert(peers[stale] == 1 && peers[collision] == 2);
+    assert(a.same_addr(b) && a != b && a < b && a.toHash != b.toHash);
+    assert(!a.same_addr(InetAddress.wpan(0x1235, 2, 3)));
+    auto e = InetAddress.wpan(0x1234, ulong(2).nativeToBigEndian, 3);
+    assert(e.as_wpan.extended && e != a && !a.same_addr(e) && a < e);
+    InetAddress[5] examples = [zero, a, stale, e, InetAddress.wpan(0xabcd, 0x0211223344556677UL.nativeToBigEndian)];
+    foreach (address; examples)
+    {
+        char[64] buf;
+        auto n = address.toString(buf[], null, null);
+        InetAddress parsed;
+        assert(n > 0 && parsed.fromString(buf[0 .. n]) == n && parsed == address);
+    }
+    InetAddress scoped;
+    enum eui = "02:11:22:33:44:55:66:77";
+    assert(scoped.fromString(eui) == eui.length && scoped.family == AddressFamily.ipv6);
+    assert(scoped.fromString("wpan:" ~ eui) == 5 + eui.length && scoped.as_wpan.extended);
+    assert(scoped.fromString("wpan:0002") == 9 && scoped == InetAddress.wpan(0xffff, 2));
+    assert(scoped.fromString("wpan:ABCD:0211223344556677") == 26 && scoped == examples[4]);
+    foreach (text; ["wpan:", "wpan:xxxx:0001", "wpan:1234:001", "wpan:1234:000100", "wpan:1234:0001%"])
+    {
+        InetAddress parsed;
+        assert(parsed.fromString(text) == -1);
+    }
+}

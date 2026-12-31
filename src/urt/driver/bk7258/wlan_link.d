@@ -6,8 +6,10 @@ version (BK7258Wlan):
 
 import urt.driver.bk7231.pbuf : beken_ethernet_input_handler;
 import urt.driver.bk7258.identity : chip_unique_id;
-import urt.driver.bk7258.wlan_ap : ap_serves;
+import urt.driver.bk7258.wlan_ap : ap_bridging, ap_receive, ap_transmit;
 import urt.driver.bk7258.wlan_monitor : await_monitor;
+import urt.driver.bk7258.wlan_sta : sta_bridging, sta_ignores, sta_receive, sta_transmit;
+import urt.driver.four_address : announcement;
 import urt.driver.vendor_tasks : task_sleep;
 import urt.driver.wifi;
 import urt.mem : memcpy;
@@ -305,7 +307,7 @@ bool send_login(WifiVif vif, const(ubyte)[6] peer, const(ubyte)[] eapol)
     frame[12] = 0x88;
     frame[13] = 0x8e;
     frame[14 .. 14 + eapol.length] = eapol[];
-    return bk7258_wlan_send(interfaces[vif].vif, frame.ptr, cast(ushort)(14 + eapol.length)) == 0;
+    return bk7258_wlan_send(interfaces[vif].vif, all_peers, frame.ptr, cast(ushort)(14 + eapol.length)) == 0;
 }
 
 bool add_key(WifiVif vif, ubyte peer, ubyte index, const(ubyte)[] key)
@@ -361,16 +363,11 @@ bool deliver_rx(ref size_t budget)
         scope(exit) page_free(page);
         auto data = cast(const(ubyte)[])page.data;
         const vif = cast(WifiVif)data[0];
-        auto frame = data[1 .. $];
-        if (vif != WifiVif.sta)
-        {
-            // The MAC leaves frames between two clients to the host.
-            const direct = ap_serves(vif, frame[0 .. 6]);
-            if (direct || frame[0] & 1)
-                send(vif, frame);
-            if (direct)
-                continue;
-        }
+        auto frame = data[2 .. $];
+        if (vif == WifiVif.sta)
+            sta_receive(frame);
+        else if (!ap_receive(vif, data[1], frame))
+            continue;
         if (receiver)
             receiver(Wifi(0), vif, frame);
     }
@@ -379,13 +376,23 @@ bool deliver_rx(ref size_t budget)
 
 bool send(WifiVif vif, const(ubyte)[] frame)
 {
-    if (!interfaces[vif].up || frame.length < 14 || frame.length > max_frame ||
-        bk7258_wlan_send(interfaces[vif].vif, frame.ptr, cast(ushort)frame.length) != 0)
+    if (frame.length < 14 || frame.length > max_frame || !(vif == WifiVif.sta ? sta_transmit(frame) : ap_transmit(vif, frame)))
         return false;
     interfaces[vif].addressed |= names_sender(frame);
     if (notify)
         notify();
     return true;
+}
+
+/// A peer gets the frame with four addresses.
+bool transmit(WifiVif vif, const(ubyte)[] frame, ubyte peer = all_peers)
+    => interfaces[vif].up && bk7258_wlan_send(interfaces[vif].vif, peer, frame.ptr, cast(ushort)frame.length) == 0;
+
+void announce(WifiVif vif, ubyte peer, ref const ubyte[6] to)
+{
+    const from = mac_address(vif);
+    const frame = announcement(to, from);
+    transmit(vif, frame[], peer);
 }
 
 uint take_drops()
@@ -419,7 +426,7 @@ private:
 
 enum uint max_received = 24;
 __gshared bool scanning, scan_ended;
-__gshared Frames received;      // each behind one byte that names its interface
+__gshared Frames received;      // each behind two bytes that name its interface and its sender
 __gshared uint drops;
 __gshared WifiRxCallback receiver;
 __gshared WifiReadyCallback notify;
@@ -430,7 +437,8 @@ extern(C) int bk7258_wlan_scan(ubyte vif, const(char)* name, ubyte length, const
 extern(C) bool bk7258_wlan_cancel_scan();
 extern(C) void bk7258_wlan_networks(void function(void*, const(Network)*) nothrow @nogc found, void* context);
 extern(C) int bk7258_wlan_add_key(ubyte vif, ubyte peer, ubyte index, const(ubyte)* key);
-extern(C) int bk7258_wlan_send(ubyte vif, const(ubyte)* frame, ushort length);
+extern(C) ubyte bk7258_wlan_sender();
+extern(C) int bk7258_wlan_send(ubyte vif, ubyte peer, const(ubyte)* frame, ushort length);
 
 void await_scan()
 {
@@ -478,12 +486,15 @@ void receive(uint vif, Page* pages)
     if (!login && (!i.up || !receiver))
         return free_pages(pages);
 
-    auto copy = !login && received.used >= max_received ? null : page_alloc(length + !login);
+    auto copy = !login && received.used >= max_received ? null : page_alloc(login ? length : length + 2);
     if (copy)
     {
         auto to = cast(ubyte*)copy.data.ptr;
         if (!login)
+        {
             *to++ = side;
+            *to++ = bk7258_wlan_sender();
+        }
         for (auto page = pages; page; page = page.next)
         {
             memcpy(to, page.data.ptr, page.length);
@@ -545,6 +556,15 @@ void bk7258_wlan_left(uint reason)
     if (on_left)
         on_left(reason);
 }
+
+void urt_four_address_heard(ubyte peer, bool encrypted, bool broadcast)
+{
+    if (!sta_bridging(peer, encrypted, broadcast))
+        ap_bridging(peer, encrypted);
+}
+
+bool urt_ignores_broadcast(ubyte peer, const(ubyte)* source)
+    => sta_ignores(peer, source[0 .. 6]);
 
 void bk7258_wlan_probed(uint peer, uint present)
 {

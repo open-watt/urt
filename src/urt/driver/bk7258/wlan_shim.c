@@ -56,7 +56,8 @@ extern void rwnxl_init(void);
 extern void vnd_cal_overlay(void);
 extern void bk_phy_adapter_init(void);
 extern void bk_rf_adapter_init(void);
-extern int bmsg_tx_sender(struct pbuf *p, uint32_t vif);
+extern int bmsg_tx_sender_ext(struct pbuf *p, uint32_t vif, void *cb, void *param);
+extern void urt_four_address_heard(uint8_t peer, bool encrypted);
 extern void bmsg_skt_tx_sender(void *request);
 
 /* The order is the vendor's: the MAC before calibration, which it takes part in. */
@@ -289,16 +290,57 @@ int bk7258_wlan_probe_client(uint8_t vif, uint8_t peer)
     return result ? result : probed.status;
 }
 
-/* Sends an Ethernet frame. Needs no task. */
-int bk7258_wlan_send(uint8_t vif, const uint8_t *frame, uint16_t length)
+/* Sends an Ethernet frame. Needs no task. A peer gets it with four addresses, and 0xff leaves the choice to the frame's
+ * destination. The vendor passes the argument on without a use for it, because there is no callback. */
+int bk7258_wlan_send(uint8_t vif, uint8_t peer, const uint8_t *frame, uint16_t length)
 {
     struct pbuf *p = pbuf_alloc(PBUF_RAW_TX, length, PBUF_RAM);
     if (!p)
         return BK_ERR_NO_MEM;
     os_memcpy(p->payload, frame, length);
-    int result = bmsg_tx_sender(p, vif);
+    int result = bmsg_tx_sender_ext(p, vif, NULL, peer == 0xff ? NULL : (void *)(peer + 1u));
     pbuf_free(p);
     return result;
+}
+
+static uint8_t four_address_peer = 0xff;    /* of the frame that the vendor is queueing */
+
+extern int __real_rwnx_start_xmit(uint8_t vif, struct pbuf *p, BUS_MSG_T *msg);
+int __wrap_rwnx_start_xmit(uint8_t vif, struct pbuf *p, BUS_MSG_T *msg)
+{
+    four_address_peer = (uint32_t)msg->param - 1;
+    int result = __real_rwnx_start_xmit(vif, p, msg);
+    four_address_peer = 0xff;
+    return result;
+}
+
+extern uint8_t __real_rwm_mgmt_tx_get_staidx(uint8_t vif, void *destination);
+uint8_t __wrap_rwm_mgmt_tx_get_staidx(uint8_t vif, void *destination)
+{
+    return four_address_peer != 0xff ? four_address_peer : __real_rwm_mgmt_tx_get_staidx(vif, destination);
+}
+
+extern int __real_fhost_txdesc_init(struct txdesc *descriptor, uint32_t *address, int *length, int count);
+int __wrap_fhost_txdesc_init(struct txdesc *descriptor, uint32_t *address, int *length, int count)
+{
+    if (four_address_peer != 0xff)
+        descriptor->host.flags |= TXU_CNTRL_USE_4ADDR;
+    return __real_fhost_txdesc_init(descriptor, address, length, count);
+}
+
+/* Who sent the frame that the vendor is passing up. */
+static uint8_t sender = 0xff;
+
+uint8_t bk7258_wlan_sender(void)
+{
+    return sender;
+}
+
+extern uint32_t __real_rwm_upload_data(void *received, uint32_t length);
+uint32_t __wrap_rwm_upload_data(void *received, uint32_t length)
+{
+    sender = received ? ((const struct fhost_rx_header *)((const struct pbuf *)received)->payload)->flags_sta_idx : 0xff;
+    return __real_rwm_upload_data(received, length);
 }
 
 /* Sends an 802.11 management frame. Needs no task. */
@@ -412,11 +454,42 @@ static bool is_ours(const uint8_t *header)
     return receiver[0] & 1 ? is_management || sta_mgmt_get_sta(sender) : vif_get_entry_by_mac_addr(receiver) != NULL;
 }
 
+static uint8_t four_address_uplink = 0xff;
+
+void bk7258_wlan_set_uplink(uint8_t peer)
+{
+    four_address_uplink = peer;
+}
+
+/* An access point also sends its broadcasts with four addresses to each client that bridges, so such a client ignores
+ * the ordinary ones. */
+static bool is_repeated(const uint8_t *header, uint32_t status)
+{
+    /* Status bits 2 to 6 are 1 for a frame without encryption, 3 to 6 for a decrypted CCMP or GCMP one, and 7 for WAPI. */
+    enum { to_network = 1, from_network = 2, ccmp_128 = 3, gcmp_256 = 6 };
+    if ((header[0] & 0x0c) != 0x08 || !(header[1] & from_network))
+        return false;
+    const bool four_address = header[1] & to_network;
+    if (!four_address && (four_address_uplink == 0xff || !(header[4] & 1)))
+        return false;
+    void *entry = sta_mgmt_get_sta(header + 10);
+    const uint8_t peer = entry ? mac_sta_mgmt_get_staid(entry) : 0xff;
+    if (!entry || (!four_address && peer != four_address_uplink))
+        return false;
+    if (four_address)
+    {
+        const uint32_t cipher = status >> 2 & 0x1f;
+        urt_four_address_heard(peer, cipher >= ccmp_128 && cipher <= gcmp_256);
+    }
+    return !four_address;
+}
+
 bool __wrap_rxu_cntrl_frame_handle(struct received *frame)
 {
     /* The vendor's code discards a frame it could not decrypt, which has no success bit. */
     const uint32_t success = 1 << 13;
-    if (tapping && (frame->status & success) && frame->length >= 16 && !is_ours(frame->payload->first))
+    if ((frame->status & success) && frame->length >= 16 &&
+        ((tapping && !is_ours(frame->payload->first)) || is_repeated(frame->payload->first, frame->status)))
         return false;
     return __real_rxu_cntrl_frame_handle(frame);
 }

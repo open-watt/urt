@@ -98,7 +98,7 @@ nothrow @nogc:
         immutable targets = clients(ap) & ~(from == host ? 0 : 1u << from);
         immutable others = targets & _bridges;
         if (to[0] & 1)
-            return Route(others, targets == 0 || targets != others, from != host);
+            return Route(others, targets != others || (targets == 0 && from == host), from != host);
 
         ubyte via = owner(ap, to);
         if (via == host)
@@ -180,6 +180,7 @@ unittest
 
     t.bridging(1);
     t.join(2, 1, other);
+    assert(t.route(1, 2, everyone) == Route(0, false, true));   // nobody else to hear it
     t.bridging(2);
     assert(t.bridges(1) && !t.bridges(0) && *t.address(1) == bridge && !t.address(3));
 

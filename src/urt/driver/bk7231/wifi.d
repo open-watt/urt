@@ -276,10 +276,10 @@ bool wifi_hw_set_mode(ubyte port, WifiMode mode)
             push_event(WifiEventRecord(WifiEvent.sta_stopped));
         _sta_state = StaState.offline;
     }
-    if (_ap_ops && _ap_ops.channel())
+    if (_mac_state == MacState.ready && _ap_ops && _ap_ops.channel())
         request_mac_reset();
     _mode = WifiMode.none;
-    if (_mac_state == MacState.reset_pending)
+    if (_mac_state != MacState.ready)
         return false;
 
     // The SDK powers down the RF unless its host holds it for the active mode.
@@ -713,6 +713,8 @@ bool wifi_hw_service(ubyte port, size_t budget)
     {
         if (_mac_state == MacState.retry)
             mac_start();
+        else if (_mac_state == MacState.leaving)
+            request_mac_reset();
         else if (_sta_state != StaState.confirming)
             firmware_timeout();
         else
@@ -1363,6 +1365,7 @@ enum MacState : ubyte
 {
     stopped,
     retry,
+    leaving,
     reset_pending,
     reset,
     configure,
@@ -1967,7 +1970,7 @@ void mac_start()
 
 void request_mac_reset()
 {
-    if (_mac_state != MacState.reset_pending)
+    if (_mac_state != MacState.reset_pending && _mac_state != MacState.leaving)
         _events.clear();
     _mac_state = MacState.reset_pending;
     if (_ready_cb)
@@ -2033,12 +2036,25 @@ void firmware_timeout()
 
 void stop_sta()
 {
-    if (_sta_state != StaState.offline)
+    // A reset would discard the goodbye before it is sent, and the network would keep the station's place.
+    if (_sta_state >= StaState.keying && _mac_state == MacState.ready && urt_rw_disconnect(_sta_vif, reason_deauth_leaving) == 0)
+    {
+        _events.clear();
+        _mac_state = MacState.leaving;
+        arm_deadline(200.msecs);
+    }
+    else if (_sta_state != StaState.offline && _mac_state != MacState.leaving)
         request_mac_reset();
     if (_sta_ops)
         _sta_ops.stop();
     _sta_state = _sta_state >= StaState.idle ? StaState.idle : StaState.offline;
     _rssi = 0;
+}
+
+void sta_left(ubyte vif)
+{
+    if (vif == _sta_vif)
+        request_mac_reset();
 }
 
 void sta_stop()
@@ -2351,6 +2367,13 @@ extern(C) void urt_wifi_message(KeMsg* m)
     OwRwMsg kind = cast(OwRwMsg)urt_rw_classify(m);
     if (mac_confirmation(kind))
         return;
+    if (_mac_state == MacState.leaving && kind == OwRwMsg.disconnect_ind)
+    {
+        ushort reason;
+        ubyte vif;
+        urt_rw_disconnect_ind(m, &vif, &reason);
+        sta_left(vif);
+    }
     if (_mac_state != MacState.ready)
         return;
     if (_ap_ops && _ap_ops.message(m, kind))
@@ -2852,12 +2875,36 @@ unittest
     // The reset between associations retires every message, so none can confirm the next login.
     log_in();
     stop_sta();
+    assert(_mac_state == MacState.leaving && wifi_hw_service_deadline(0));
+    stop_sta();
+    sta_left(1);
+    assert(_mac_state == MacState.leaving);
     urt_wifi_login_sent(true);
     assert(!_key_pending && !_logins_unsent);
+    sta_left(0);
+    assert(_mac_state == MacState.reset_pending);
     mac_reset();
     assert(!logins_queued && !_key_pending);
     log_in();
     logins_queued = 0;
+    stop_sta();
+    _deadline = getTime();
+    wifi_hw_service(0, 32);
+    assert(_mac_state != MacState.leaving);
+    log_in();
+    logins_queued = 0;
+    static if (native_ap && wifi_supports_apsta)
+    {
+        __gshared ApOps running_ap = { channel: &ap_channel, reset: &ap_reset };
+        _ap_ops = &running_ap;
+        _mode = WifiMode.apsta;
+        _aps[0].state = ApState.running;
+        _ap_channel = 1;
+        assert(!wifi_hw_set_mode(0, WifiMode.ap) && _mac_state == MacState.leaving);
+        mac_reset();
+        assert(_aps[0].state == ApState.idle);
+        _ap_ops = null;
+    }
     wifi_hw_close(0);
     assert(!wifi_hw_service_deadline(0));
     _initialized = false;

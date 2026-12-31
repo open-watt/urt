@@ -54,6 +54,15 @@ lets that data in. When updating the archive, recheck the descriptor offsets 28
 and 84, and the 560-byte station records with the port state at 52, where 2
 means open.
 
+Pass `--wrap` for `tx_desc_init_for_fhost` too, or a bridging station's frames
+go out as ordinary ones. The archive looks a frame's station up by destination,
+which may be a device behind that station. `frame_io.c` addresses the frame to
+the station, then restores the destination and sets the four-address flag (0x100)
+in the descriptor. When updating the archive, recheck the destination at 34 in
+the descriptor, the receive notes at 76 and the aggregate's parts at 80 in the
+receive buffer, and the flag at 95 in the driver's interface that turns off
+forwarding between clients.
+
 The archive was built with the SDK's `lwipopts.h` and `LWIP_DHCP` set to 1.
 That adds one client pointer to `struct netif`. The offsets asserted in both
 files match the SDK's lwIP headers compiled with those options for RV32.

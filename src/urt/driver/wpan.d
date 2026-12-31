@@ -7,6 +7,8 @@ version (Espressif)
     public import urt.driver.esp32.wpan;
 else version (BK7258Wlan)
     public import urt.driver.bk7258.wpan;
+else version (BL618Wpan)
+    public import urt.driver.bl618.wpan;
 else
     enum uint num_wpan = 0;
 

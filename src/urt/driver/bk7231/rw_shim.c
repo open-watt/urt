@@ -185,6 +185,7 @@ static void login_sent(void *param)
 
 #if defined(BEKEN_NATIVE)
 _Static_assert(offsetof(struct txdesc, umac.buf_control) == 68, "librwnx transmit descriptor ABI");
+_Static_assert(offsetof(struct txdesc, host.pn) == 34 && offsetof(struct key_info_tag, tx_pn) == 72, "librwnx packet number ABI");
 #if CFG_SOC_NAME == SOC_BK7238
 _Static_assert(sizeof(struct txl_buffer_control) == 80, "librwnx buffer control ABI");
 #else
@@ -201,6 +202,20 @@ static void keep_lowest_rate(struct txdesc *txdesc)
         return;
     controls[station] = *txdesc->umac.buf_control;
     txdesc->umac.buf_control = &controls[station];
+}
+
+/* When a station does not acknowledge a frame the library queues it again with the packet number it had. The station takes
+ * it for a replay if a later frame has arrived since. */
+static void renew_packet_number(struct txdesc *txdesc)
+{
+    if (!(txdesc->host.flags & TXU_CNTRL_RETRY) || txdesc->host.staid >= NX_REMOTE_STA_MAX)
+        return;
+    struct key_info_tag **current = sta_info_tab[txdesc->host.staid].sta_sec_info.cur_key;
+    struct key_info_tag *key = current ? *current : NULL;
+    if (!key)
+        return;
+    const uint64_t number = ++key->tx_pn;
+    os_memcpy(txdesc->host.pn, &number, 6);
 }
 
 /* The library resets the MAC when it finds it stuck, and would drop the frames that were waiting. */
@@ -252,6 +267,7 @@ bool __wrap_txl_cntrl_push(struct txdesc *txdesc, uint8_t access_category)
 {
 #if defined(BEKEN_NATIVE)
     keep_lowest_rate(txdesc);
+    renew_packet_number(txdesc);
     txdesc->host.access_category = access_category;
 #endif
     if (tx_confirming)

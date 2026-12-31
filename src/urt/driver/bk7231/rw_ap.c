@@ -141,19 +141,6 @@ int urt_rw_ap_accept_clients(void)
 }
 #endif
 
-int urt_rw_ap_start_status(const struct ke_msg *message, uint8_t *vif)
-{
-    if (message->id != APM_START_CFM)
-        return -1;
-    const struct apm_start_cfm *confirmation = (const struct apm_start_cfm *)message->param;
-    *vif = confirmation->vif_idx;
-#if defined(BEKEN_NATIVE)
-    if (confirmation->status == CO_OK && urt_rw_ap_accept_clients() != 0)
-        return CO_FAIL;
-#endif
-    return confirmation->status;
-}
-
 static int queue_management(uint8_t vif, uint8_t *frame, uint16_t length)
 {
     struct me_mgmt_tx_req *req = ke_msg_alloc(ME_MGMT_TX_REQ, TASK_ME, TASK_API, sizeof(*req));
@@ -197,8 +184,8 @@ int urt_rw_ap_probe_reply(uint8_t vif, const uint8_t *beacon, uint16_t size, uin
 static int reply(uint8_t vif, uint8_t subtype, const uint8_t *station, uint8_t status, uint16_t aid)
 {
     const bool auth = subtype == 0xb0;
-    const bool disassoc = subtype == 0xa0;
-    uint16_t length = disassoc ? 26 : 30 + (auth ? 0 : sizeof(ap_rates) + 4);
+    const bool leaving = subtype == 0xa0 || subtype == 0xc0;
+    uint16_t length = leaving ? 26 : 30 + (auth ? 0 : sizeof(ap_rates) + 4);
     uint8_t *frame = os_malloc(length);
     if (!frame)
         return -1;
@@ -208,7 +195,7 @@ static int reply(uint8_t vif, uint8_t subtype, const uint8_t *station, uint8_t s
     os_memcpy(frame + 4, station, 6);
     os_memcpy(frame + 10, aps[vif].mac, 6);
     os_memcpy(frame + 16, aps[vif].mac, 6);
-    if (disassoc)
+    if (leaving)
         frame[24] = status;
     else if (auth)
     {
@@ -236,6 +223,23 @@ static int reply(uint8_t vif, uint8_t subtype, const uint8_t *station, uint8_t s
         os_memcpy(frame + 42, ap_rates + 8, sizeof(ap_rates) - 8);
     }
     return queue_management(vif, frame, length);
+}
+
+int urt_rw_ap_start_status(const struct ke_msg *message, uint8_t *vif)
+{
+    if (message->id != APM_START_CFM)
+        return -1;
+    const struct apm_start_cfm *confirmation = (const struct apm_start_cfm *)message->param;
+    *vif = confirmation->vif_idx;
+#if defined(BEKEN_NATIVE)
+    if (confirmation->status == CO_OK && urt_rw_ap_accept_clients() != 0)
+        return CO_FAIL;
+#endif
+    // Clients from before a restart still think they are connected.
+    static const uint8_t everyone[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+    if (confirmation->status == CO_OK)
+        reply(*vif, 0xc0, everyone, MAC_RS_PREVIOUS_AUTH_NOT_VALID, 0);
+    return confirmation->status;
 }
 
 static struct ap_station *find_station(const uint8_t *mac)

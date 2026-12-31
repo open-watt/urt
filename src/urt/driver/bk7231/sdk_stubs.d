@@ -80,7 +80,9 @@ version (BekenNative)
     uint manual_cal_load_temp_tag_flash() => 0;
     int power_save_dtim_disable() => 0;
     int urt_rf_register(uint, uint) => 0;
-    bool urt_rw_ap_serves(ubyte, const(ubyte)*) => false;
+    int urt_rw_transfer_four_address(ubyte, ubyte, void*, uint) => 0;
+    ubyte urt_rw_rx_station() => 0;
+    bool urt_rw_rx_four_address() => false;
     void* os_zalloc(size_t) => null;
     ubyte manual_cal_get_ble_pwr_idx(ubyte) => 0;
     __gshared ubyte[6] common_default_bdaddr;

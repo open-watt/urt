@@ -22,7 +22,7 @@ enum { max_poll_misses = 2 };
 enum { ap_full, ap_add_pending, ap_sdk_rejected };
 extern void urt_rw_ap_warn(unsigned reason, unsigned detail);
 extern uint32_t urt_rw_ap_seconds(void);
-extern void urt_rw_ap_client(const uint8_t *mac, bool joined);
+extern void urt_rw_ap_client(uint8_t vif, uint8_t index, const uint8_t *mac, bool joined);
 struct ap_station
 {
     uint8_t mac[6];
@@ -286,7 +286,7 @@ static void remove_station(struct ap_station *slot, uint32_t now)
 void urt_rw_ap_joined(uint8_t slot)
 {
     stations[slot].joined = true;
-    urt_rw_ap_client(stations[slot].mac, true);
+    urt_rw_ap_client(stations[slot].vif, stations[slot].index, stations[slot].mac, true);
 }
 
 #if defined(BEKEN_NATIVE)
@@ -297,12 +297,6 @@ void urt_rw_ap_drop(uint8_t slot)
         return;
     reply(station->vif, 0xa0, station->mac, MAC_RS_4WAY_HANDSHAKE_TIMEOUT, 0);
     remove_station(station, urt_rw_ap_seconds());
-}
-
-bool urt_rw_ap_serves(uint8_t vif, const uint8_t *mac)
-{
-    struct ap_station *slot = find_station(mac);
-    return slot && slot->vif == vif && slot->index < pending_station && !slot->removing;
 }
 #endif
 
@@ -396,9 +390,9 @@ int urt_rw_ap_poll(void)
 #endif
             if (slot->rejoin && pending)
                 continue;
-            slot->index = no_station;
             if (slot->joined)
-                urt_rw_ap_client(slot->mac, false);
+                urt_rw_ap_client(slot->vif, slot->index, slot->mac, false);
+            slot->index = no_station;
             slot->joined = false;
             // Wait for the firmware to release the old station and keys.
             if (slot->rejoin)

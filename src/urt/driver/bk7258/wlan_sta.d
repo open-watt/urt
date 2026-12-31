@@ -6,6 +6,7 @@ version (BK7258Wlan):
 import urt.driver.bk7258.wlan_link;
 import urt.driver.bk7258.wlan_monitor : monitor_busy;
 import urt.driver.bk7258.wpan : wifi_may_sleep, wifi_uses_radio;
+import urt.driver.four_address : is_announcement, Uplink;
 import urt.driver.vendor_tasks : task_create, task_sleep;
 import urt.driver.wifi;
 import urt.driver.wpa : wpa2_psk_ccmp_rsn_ie;
@@ -33,6 +34,7 @@ bool sta_configure(ref const WifiStaConfig cfg)
     name_buffer[0 .. name_length] = cfg.ssid;
     only = cfg.bssid;
     band = cfg.band;
+    four_address = cfg.four_address;
     return true;
 }
 
@@ -79,6 +81,43 @@ const(ubyte)[] sta_bssid()
 byte sta_rssi()
     => phase == Phase.online ? cast(byte)bk7258_wlan_rssi(peer) : 0;
 
+bool sta_transmit(const(ubyte)[] frame)
+{
+    // Until the network shows that it bridges too, only other devices' frames risk being lost.
+    const own = mac_address(WifiVif.sta);
+    if (four_address && frame[0] & 1)
+        uplink.sent(frame[6 .. 12], cast(uint)now_ms());
+    return transmit(WifiVif.sta, frame, uplink.bridges || (four_address && frame[6 .. 12] != own[]) ? peer : all_peers);
+}
+
+/// Returns whether to pass the frame on.
+bool sta_receive(const(ubyte)[] frame, bool has_four_addresses)
+{
+    if (!four_address)
+        return true;
+    const own = mac_address(WifiVif.sta);
+    if (uplink.bridges && has_four_addresses && frame[0 .. 6] == own[] && frame[6 .. 12] == bssid[] && is_announcement(frame, true))
+    {
+        uplink.repeats = true;
+        return false;
+    }
+    return !(frame[0] & 1) || !uplink.copied(frame, has_four_addresses, cast(uint)now_ms());
+}
+
+/// Whether an ordinary broadcast is a copy, or the station's own coming back.
+bool sta_ignores(ubyte from, ref const ubyte[6] source)
+    => four_address && phase == Phase.online && from == peer && uplink.spare(source, cast(uint)now_ms());
+
+/// The peer sent a frame with four addresses. False unless it is the joined network.
+bool sta_bridging(ubyte from, bool encrypted)
+{
+    if (phase != Phase.online || from != peer)
+        return false;
+    if (four_address && (encrypted || !secured))
+        uplink.bridges = true;
+    return true;
+}
+
 
 private:
 
@@ -88,6 +127,7 @@ enum Join : ubyte { none, asked, accepted, refused, left }
 enum ulong join_ms = 20_000, leave_ms = 2_000;
 enum ulong address_ms = 15_000;     // enough for three DHCP requests
 enum ushort leaving = 3;            // reason code
+enum uint announcements = 4, announce_ms = 300;
 enum uint derive_slice = 32;        // PBKDF2 iterations between yields
 
 __gshared Phase phase;
@@ -101,6 +141,8 @@ __gshared char[64] secret = 0;
 __gshared size_t name_length, secured;   // password length, 0 for an open network
 __gshared ubyte[6] only, bssid;
 __gshared WifiBand band;
+__gshared bool four_address;
+__gshared Uplink uplink;
 __gshared ubyte channel, peer;
 __gshared ulong started;
 __gshared WpaStaSupplicant supplicant;
@@ -121,6 +163,7 @@ void leave()
     phase = Phase.closing;
     wifi_may_sleep(false);
     link_changed(WifiVif.sta, false);
+    uplink = Uplink.init;
 }
 
 void lose(string reason, uint code = 0)
@@ -263,12 +306,19 @@ void join()
     link_changed(WifiVif.sta, true);
     publish(WifiEvent.sta_connected, null, 0);
     const online = now_ms();
+    uint announced;
     while (phase == Phase.online)
     {
         if (link != Join.accepted)
             lose("Network lost", status);
         else if (!secured || service_login())
         {
+            // The network may still be finishing the login when the first one arrives.
+            if (four_address && !uplink.repeats && announced < announcements && now_ms() - online >= announced * announce_ms)
+            {
+                announce(WifiVif.sta, peer, bssid, false);
+                ++announced;
+            }
             // Some networks never assign an address, and 802.15.4 hears nothing until the station sleeps.
             wifi_may_sleep(!monitor_busy() && (interfaces[WifiVif.sta].addressed || now_ms() - online >= address_ms));
             task_sleep(5);

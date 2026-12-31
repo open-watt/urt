@@ -207,6 +207,13 @@ static void keep_lowest_rate(struct txdesc *txdesc)
 static struct co_list held_frames;
 static bool holding_frames;
 
+/* Nobody acknowledges a broadcast. */
+static bool is_delivered(const struct txdesc *txdesc)
+{
+    const bool is_broadcast = ((const uint8_t *)&txdesc->host.eth_dest_addr)[0] & 1;
+    return txdesc->lmac.hw_desc->thd.statinfo & (is_broadcast ? DESC_DONE_TX_BIT : FRAME_SUCCESSFUL_TX_BIT);
+}
+
 void __real_rwm_tx_confirm(void *param);
 void __wrap_rwm_tx_confirm(void *param)
 {
@@ -214,7 +221,7 @@ void __wrap_rwm_tx_confirm(void *param)
     MSDU_NODE_T *node = txdesc ? txdesc->host.msdu_node : NULL;
     enum { max_repeats = 4 }; // resets can follow each other closely
     if (holding_frames && node && !(txdesc->host.flags & TXU_CNTRL_MGMT) && (uintptr_t)node->args < max_repeats &&
-        !(txdesc->lmac.hw_desc->thd.statinfo & DESC_DONE_TX_BIT))
+        !is_delivered(txdesc))
     {
         node->args = (void *)((uintptr_t)node->args + 1); // unused by the library for frames that uRT sends
         co_list_push_back(&held_frames, &txdesc->list_hdr);

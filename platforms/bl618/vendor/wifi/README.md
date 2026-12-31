@@ -25,6 +25,13 @@ count of open beacon windows when a slow main loop opens one twice, which
 would otherwise stop all scans. The offsets it reads come from
 `chan_tbtt_start` and `chan_bcn_to_evt` in this archive's `chan.c.o`.
 
+Pass `--wrap` for `fhost_cntrl_cfgrwnx_cmd_send` and `fhost_rx_set_mgmt_cb` for
+the second access point. The archive's manager runs one, so `wifi.d` starts the
+other through the layer below it, on the station's interface. The first option
+keeps that interface an access point while the supplicant attaches, and removes
+a client from one access point before it joins the other. The second gives each
+management frame to the access point it was sent to.
+
 Pass `--wrap` for `fhost_tx_start` too. `frame_io.c` uses it to discard a
 frame from a station that has left its network. A build without the option can
 still link, but its Wi-Fi can hang until a reset when the network is lost during

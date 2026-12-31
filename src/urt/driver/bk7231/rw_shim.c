@@ -212,10 +212,11 @@ void __wrap_rwm_tx_confirm(void *param)
 {
     struct txdesc *txdesc = param;
     MSDU_NODE_T *node = txdesc ? txdesc->host.msdu_node : NULL;
-    if (holding_frames && node && !node->args && !(txdesc->host.flags & TXU_CNTRL_MGMT) &&
+    enum { max_repeats = 4 }; // resets can follow each other closely
+    if (holding_frames && node && !(txdesc->host.flags & TXU_CNTRL_MGMT) && (uintptr_t)node->args < max_repeats &&
         !(txdesc->lmac.hw_desc->thd.statinfo & DESC_DONE_TX_BIT))
     {
-        node->args = node; // sent again only once
+        node->args = (void *)((uintptr_t)node->args + 1); // unused by the library for frames that uRT sends
         co_list_push_back(&held_frames, &txdesc->list_hdr);
         return;
     }

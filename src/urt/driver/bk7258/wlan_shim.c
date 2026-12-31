@@ -465,7 +465,8 @@ void bk7258_wlan_set_uplink(uint8_t peer)
  * the ordinary ones. */
 static bool is_repeated(const uint8_t *header, uint32_t status)
 {
-    enum { to_network = 1, from_network = 2, decryption = 7 << 2, decrypted = 7 << 2 };
+    /* Status bits 2 to 6 are 1 for a frame without encryption, 3 to 6 for a decrypted CCMP or GCMP one, and 7 for WAPI. */
+    enum { to_network = 1, from_network = 2, ccmp_128 = 3, gcmp_256 = 6 };
     if ((header[0] & 0x0c) != 0x08 || !(header[1] & from_network))
         return false;
     const bool four_address = header[1] & to_network;
@@ -476,7 +477,10 @@ static bool is_repeated(const uint8_t *header, uint32_t status)
     if (!entry || (!four_address && peer != four_address_uplink))
         return false;
     if (four_address)
-        urt_four_address_heard(peer, (status & decryption) == decrypted);
+    {
+        const uint32_t cipher = status >> 2 & 0x1f;
+        urt_four_address_heard(peer, cipher >= ccmp_128 && cipher <= gcmp_256);
+    }
     return !four_address;
 }
 

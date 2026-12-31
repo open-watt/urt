@@ -92,10 +92,9 @@ harness prints results then restarts.
 Notes
 -----
 
-* ARMv5TE has no atomic instructions. URT's start.S sets the LLVM
-  thread-model to "single" so atomics lower to plain loads/stores --
-  fine for single-core unittests, NOT safe if you ever bring up
-  the SDK's RTOS scheduler alongside URT code.
+* ARMv5TE has no atomic instructions. The build sets the LLVM thread
+  model to "single", so atomic loads and stores are plain ones, and
+  urt.atomic masks interrupts around every read-modify-write.
 * Vector table lives in the bootloader (no VTOR on ARM968E-S) -- IRQs
   use the SDK dispatcher in SDK builds. Standalone tests dispatch
   pending ICU lines directly through uRT.

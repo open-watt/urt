@@ -191,16 +191,52 @@ _Static_assert(sizeof(struct txl_buffer_control) == 80, "librwnx buffer control 
 _Static_assert(sizeof(struct txl_buffer_control) == 64, "librwnx buffer control ABI");
 #endif
 
-/* The library sends ARP, DHCP and login frames at the lowest rate. It copies the station's key, acknowledgement policy and
- * rates to a single record for that, so queueing a frame would change one to another station that is still waiting. */
+/* The library sends ARP, DHCP, login and repeated frames at the lowest rate. It copies the station's key, acknowledgement
+ * policy and rates to a single record for that, so queueing a frame would change one to another station that is still waiting. */
 static void keep_lowest_rate(struct txdesc *txdesc)
 {
     static struct txl_buffer_control controls[NX_REMOTE_STA_MAX + NX_VIRT_DEV_MAX];
     const uint8_t station = txdesc->host.staid;
-    if (!(txdesc->host.flags & TXU_CNTRL_LOWEST_RATE) || station >= sizeof(controls) / sizeof(controls[0]))
+    if (!(txdesc->host.flags & (TXU_CNTRL_LOWEST_RATE | TXU_CNTRL_RETRY)) || station >= sizeof(controls) / sizeof(controls[0]))
         return;
     controls[station] = *txdesc->umac.buf_control;
     txdesc->umac.buf_control = &controls[station];
+}
+
+/* The library resets the MAC when it finds it stuck, and would drop the frames that were waiting. */
+static struct co_list held_frames;
+static bool holding_frames;
+
+void __real_rwm_tx_confirm(void *param);
+void __wrap_rwm_tx_confirm(void *param)
+{
+    struct txdesc *txdesc = param;
+    MSDU_NODE_T *node = txdesc ? txdesc->host.msdu_node : NULL;
+    if (holding_frames && node && !node->args && !(txdesc->host.flags & TXU_CNTRL_MGMT) &&
+        !(txdesc->lmac.hw_desc->thd.statinfo & DESC_DONE_TX_BIT))
+    {
+        node->args = node; // sent again only once
+        co_list_push_back(&held_frames, &txdesc->list_hdr);
+        return;
+    }
+    __real_rwm_tx_confirm(param);
+}
+
+void __real_rwnxl_reset_handle(int reason);
+void __wrap_rwnxl_reset_handle(int reason)
+{
+    co_list_init(&held_frames);
+    holding_frames = true;
+    __real_rwnxl_reset_handle(reason);
+    holding_frames = false;
+
+    struct txdesc *txdesc;
+    while ((txdesc = (struct txdesc *)co_list_pop_front(&held_frames)) != NULL)
+    {
+        txdesc->lmac.hw_desc->cfm.status = 0;
+        txl_cntrl_inc_pck_cnt();
+        txu_cntrl_push(txdesc, txdesc->host.access_category);
+    }
 }
 #endif
 
@@ -208,6 +244,7 @@ bool __wrap_txl_cntrl_push(struct txdesc *txdesc, uint8_t access_category)
 {
 #if defined(BEKEN_NATIVE)
     keep_lowest_rate(txdesc);
+    txdesc->host.access_category = access_category;
 #endif
     if (tx_confirming)
     {

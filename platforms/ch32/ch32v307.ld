@@ -53,7 +53,8 @@ SECTIONS
         _data_end = .;
     } > SRAM AT > FLASH
 
-    .tdata : ALIGN(8)
+    /* The linker counts TLS offsets from an address aligned like the whole segment. */
+    .tdata : ALIGN(16)
     {
         _tdata_start = .;
         *(.tdata .tdata.*)

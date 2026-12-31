@@ -19,6 +19,7 @@ package:
 
 enum ubyte no_vif = 0xff, all_peers = 0xff;
 enum size_t max_frame = 1522;
+enum ubyte max_aps = 2;
 
 version (BK7239N)
     enum bool has_5ghz = true;
@@ -153,7 +154,8 @@ void wipe(T)(ref T secret)
         volatileStore(&c, 0);
 }
 
-/// The MAC tells its two interfaces apart by the last bits, so both addresses come from one.
+/// The MAC tells its two interfaces apart by the last bit, so both addresses come from one. A second access point has the
+/// station's, because the two never run together.
 ubyte[6] mac_address(WifiVif vif)
 {
     // No address is assigned to these chips. Fold the device number into a locally administered one.
@@ -175,14 +177,17 @@ bool scan_available()
 /// Scans for one network, or for any. One scan runs at a time. The outcome is in `each_network` until the next scan.
 bool scan(const(char)[] name, ubyte channel, WifiBand band)
 {
-    enum ulong scan_ms = 5_000, cancel_ms = 6_000, stray_ms = 1_000;
+    enum ulong scan_ms = 8_000, cancel_ms = 6_000, stray_ms = 1_000;
     await_scan();
     scanning = true;
     await_monitor();
     scope(exit) scanning = false;
 
-    // The MAC scans on behalf of a station. Lend it one while there is none.
+    // The MAC scans on behalf of a station. Lend it one while there is none. It has room for two interfaces, so a second
+    // access point has to do instead.
     ubyte vif = interfaces[WifiVif.sta].vif, lent = no_vif;
+    if (vif == no_vif)
+        vif = interfaces[WifiVif.ap + 1].vif;
     if (vif == no_vif)
     {
         const mac = mac_address(WifiVif.sta);
@@ -276,10 +281,10 @@ struct Interface
     ubyte vif = no_vif;
     bool up;        // frames pass to and from the network stack
     bool addressed; // the network stack has sent from an address of its own
-    Frames logins;  // EAPOL, for the interface's own task
+    Frames logins;      // EAPOL, for the interface's own task
+    Frames management;  // 802.11 frames for an access point's task
 }
-__gshared Interface[2] interfaces;  // indexed by WifiVif
-__gshared Frames management;        // 802.11 frames for the access point's task
+__gshared Interface[WifiVif.ap + max_aps] interfaces;   // indexed by WifiVif
 
 void link_changed(WifiVif vif, bool up)
 {
@@ -309,11 +314,15 @@ bool add_key(WifiVif vif, ubyte peer, ubyte index, const(ubyte)[] key)
 
 bool open_interface(WifiVif vif)
 {
+    // One of the two that share an address may still be closing.
+    if (vif != WifiVif.ap)
+        while (interfaces[vif == WifiVif.sta ? WifiVif.ap + 1 : WifiVif.sta].vif != no_vif)
+            task_sleep(2);
     await_scan();
     await_monitor();
     const mac = mac_address(vif);
     ubyte index = no_vif;
-    if (bk7258_wlan_add(mac.ptr, vif == WifiVif.ap, &index) != 0)
+    if (bk7258_wlan_add(mac.ptr, vif != WifiVif.sta, &index) != 0)
         return false;
     interfaces[vif].vif = index;
     return true;
@@ -328,14 +337,15 @@ void close_interface(WifiVif vif)
         bk7258_wlan_remove(i.vif);
     i.vif = no_vif;
     i.logins.clear();
+    i.management.clear();
 }
 
 void set_rx(WifiRxCallback rx, WifiReadyCallback ready)
 {
     if (receiver != rx)
     {
-        discard_rx(WifiVif.sta);
-        discard_rx(WifiVif.ap);
+        foreach (i; 0 .. interfaces.length)
+            discard_rx(cast(WifiVif)i);
     }
     receiver = rx;
     notify = ready;
@@ -351,12 +361,12 @@ bool deliver_rx(ref size_t budget)
         auto page = received.pop();
         scope(exit) page_free(page);
         auto data = cast(const(ubyte)[])page.data;
-        const vif = data[0] ? WifiVif.ap : WifiVif.sta;
+        const vif = cast(WifiVif)data[0];
         auto frame = data[1 .. $];
-        if (vif == WifiVif.ap)
+        if (vif != WifiVif.sta)
         {
             // The MAC leaves frames between two clients to the host.
-            const direct = ap_serves(frame[0 .. 6]);
+            const direct = ap_serves(vif, frame[0 .. 6]);
             if (direct || frame[0] & 1)
                 send(vif, frame);
             if (direct)
@@ -452,10 +462,10 @@ bool scan_ends_within(ulong ms)
 // Runs in a vendor task, whose stack is too small for the network stack.
 void receive(uint vif, Page* pages)
 {
-    WifiVif side;
-    if (vif == interfaces[WifiVif.ap].vif)
-        side = WifiVif.ap;
-    else if (vif != interfaces[WifiVif.sta].vif)
+    ubyte side = 0;
+    while (side < interfaces.length && interfaces[side].vif != vif)
+        ++side;
+    if (vif == no_vif || side == interfaces.length)
         return free_pages(pages);
     auto i = &interfaces[side];
 
@@ -474,7 +484,7 @@ void receive(uint vif, Page* pages)
     {
         auto to = cast(ubyte*)copy.data.ptr;
         if (!login)
-            *to++ = side == WifiVif.ap;
+            *to++ = side;
         for (auto page = pages; page; page = page.next)
         {
             memcpy(to, page.data.ptr, page.length);
@@ -499,7 +509,7 @@ void discard_rx(WifiVif vif)
     foreach (_; 0 .. received.used)
     {
         auto page = received.pop();
-        if ((cast(const(ubyte)[])page.data)[0] == (vif == WifiVif.ap))
+        if ((cast(const(ubyte)[])page.data)[0] == vif)
             page_free(page);
         else
             received.append(page);
@@ -546,13 +556,21 @@ void bk7258_wlan_probed(uint peer, uint present)
 // A management frame. The vendor's sources name this from their supplicant's side.
 int ke_mgmt_packet_tx(const(ubyte)* frame, int length, int vif)
 {
-    if (vif != interfaces[WifiVif.ap].vif || length < 24 || length > max_frame)
+    if (length < 24 || length > max_frame)
         return 0;
-    if (auto page = page_alloc(length))
+    // The interface is the one the MAC last knew the sender on, and a broadcast comes once.
+    const receiver = frame[4 .. 10];
+    foreach (side; WifiVif.ap .. interfaces.length)
     {
-        memcpy(cast(void*)page.data.ptr, frame, length);
-        if (!management.push(page))
-            page_free(page);
+        auto i = &interfaces[side];
+        if (i.vif == no_vif || (!(receiver[0] & 1) && receiver != mac_address(cast(WifiVif)side)[]))
+            continue;
+        if (auto page = page_alloc(length))
+        {
+            memcpy(cast(void*)page.data.ptr, frame, length);
+            if (!i.management.push(page))
+                page_free(page);
+        }
     }
     return 0;
 }

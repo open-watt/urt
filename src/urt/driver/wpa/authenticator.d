@@ -34,11 +34,11 @@ struct WpaApHooks
 
 // Multi-station authenticator for one BSS. Owns the PMK (from the passphrase)
 // and the group key, and routes EAPOL frames to per-station contexts by MAC.
-struct WpaApAuthenticator
+// max_stations_ bounds concurrent associations; the driver enforces its own
+// max_clients on top of this.
+struct WpaApAuthenticatorFor(size_t max_stations_)
 {
-    // Upper bound on concurrent associations; the driver enforces its own
-    // max_clients on top of this. Sized for a small embedded AP.
-    enum size_t max_stations = 8;
+    enum size_t max_stations = max_stations_;
 
     WpaApHooks hooks;
 
@@ -183,6 +183,9 @@ private:
         return max_stations;
     }
 }
+
+// Sized for a small embedded AP.
+alias WpaApAuthenticator = WpaApAuthenticatorFor!8;
 
 unittest
 {

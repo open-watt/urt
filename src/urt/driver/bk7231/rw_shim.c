@@ -183,8 +183,32 @@ static void login_sent(void *param)
     urt_wifi_login_sent((txdesc->lmac.hw_desc->thd.statinfo & FRAME_SUCCESSFUL_TX_BIT) != 0);
 }
 
+#if defined(BEKEN_NATIVE)
+_Static_assert(offsetof(struct txdesc, umac.buf_control) == 68, "librwnx transmit descriptor ABI");
+#if CFG_SOC_NAME == SOC_BK7238
+_Static_assert(sizeof(struct txl_buffer_control) == 80, "librwnx buffer control ABI");
+#else
+_Static_assert(sizeof(struct txl_buffer_control) == 64, "librwnx buffer control ABI");
+#endif
+
+/* The library sends ARP, DHCP and login frames at the lowest rate. It copies the station's key, acknowledgement policy and
+ * rates to a single record for that, so queueing a frame would change one to another station that is still waiting. */
+static void keep_lowest_rate(struct txdesc *txdesc)
+{
+    static struct txl_buffer_control controls[NX_REMOTE_STA_MAX + NX_VIRT_DEV_MAX];
+    const uint8_t station = txdesc->host.staid;
+    if (!(txdesc->host.flags & TXU_CNTRL_LOWEST_RATE) || station >= sizeof(controls) / sizeof(controls[0]))
+        return;
+    controls[station] = *txdesc->umac.buf_control;
+    txdesc->umac.buf_control = &controls[station];
+}
+#endif
+
 bool __wrap_txl_cntrl_push(struct txdesc *txdesc, uint8_t access_category)
 {
+#if defined(BEKEN_NATIVE)
+    keep_lowest_rate(txdesc);
+#endif
     if (tx_confirming)
     {
         txdesc->host.callback = (mgmt_tx_cb_t)login_sent;

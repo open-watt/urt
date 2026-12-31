@@ -142,12 +142,11 @@ ubyte slot_of(WifiVif vif)
 bool forward(WifiVif vif, Route route, const(ubyte)[] frame)
 {
     bool sent;
-    // The ordinary copy goes first. A BW05S does not receive one that closely follows another client's frame.
-    if (route.air)
-        sent |= transmit(vif, frame);
     foreach (ubyte peer; 0 .. max_clients + 1)
         if (route.bridges >> peer & 1)
             sent |= transmit(vif, frame, peer);
+    if (route.air)
+        sent |= transmit(vif, frame);
     return sent;
 }
 

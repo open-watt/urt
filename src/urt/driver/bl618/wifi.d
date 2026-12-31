@@ -4,6 +4,7 @@ version (BL618):
 
 import urt.driver.bl618.wifi_probe : radio_ready, set_radio_country, start_radio, start_radio_ap;
 import urt.driver.bl618.wifi_rtos : rtos_task_create, service_radio_tasks;
+import urt.driver.four_address : announcement, FourAddress, is_announcement, Route, Uplink;
 import urt.driver.vendor_tasks : task_sleep;
 import urt.driver.wifi;
 import urt.log : log_error;
@@ -18,6 +19,7 @@ nothrow @nogc:
 enum uint num_wifi = 1;
 enum bool wifi_supports_apsta = true;
 enum ubyte wifi_max_aps = 2;
+enum bool wifi_has_four_address = true;
 
 private bool has_ap(WifiMode value) => value == WifiMode.ap || value == WifiMode.apsta;
 private bool has_sta(WifiMode value) => value == WifiMode.sta || value == WifiMode.apsta;
@@ -111,6 +113,7 @@ bool wifi_hw_ap_configure(ubyte port, WifiVif vif, ref const WifiApConfig config
     else if (config.channel && !active(aps[WifiVif.ap2 - vif]))
         channel = config.channel;
 
+    ap.forwards = false;
     ap.starting = rtos_task_create(&start_ap, "ap-start".ptr, 0, 2048, ap, 10, null) == 0;
     return ap.starting;
 }
@@ -141,11 +144,11 @@ size_t wifi_hw_ap_get_clients(ubyte port, WifiStaInfo[] stations)
 
 bool wifi_hw_tx(ubyte port, WifiVif vif, const(ubyte)[] data)
 {
-    if (!(vif == WifiVif.sta ? sta_connected : aps[vif - WifiVif.ap].running) || data.length > ushort.max)
+    if (!(vif == WifiVif.sta ? sta_connected : aps[vif - WifiVif.ap].running) || data.length < 14 || data.length > ushort.max)
         return false;
     version (BL618WifiTrace)
         const previous = trace_checkpoint(0x0304);
-    const sent = bl618_send_ethernet(vif == WifiVif.sta ? sta_mac.ptr : aps[vif - WifiVif.ap].mac.ptr, data.ptr, cast(ushort)data.length) == 0;
+    const sent = vif == WifiVif.sta ? sta_send(data) : ap_send(cast(ubyte)(vif - WifiVif.ap), data);
     version (BL618WifiTrace) trace_restore(previous);
     return sent;
 }
@@ -203,6 +206,8 @@ bool wifi_hw_service(ubyte port, size_t budget)
     service_radio_tasks();
     if (opened && !tuning && monitored_channel != wanted_monitor_channel())
         tuning = rtos_task_create(&tune_monitor, "monitor".ptr, 0, 1536, null, 10, null) == 0;
+    if (announcements && sta_connected && getTime() >= announce_at)
+        announce();
     while (opened && budget && event_read != event_write)
     {
         const event = events[event_read++ % events.length];
@@ -215,7 +220,7 @@ bool wifi_hw_service(ubyte port, size_t budget)
     {
         auto frame = &frames[read_index++ % frames.length];
         version (BL618WifiTrace) trace_checkpoint(0x0303);
-        if (rx_callback)
+        if ((frame.vif == WifiVif.sta ? sta_receive(*frame) : ap_receive(cast(ubyte)(frame.vif - WifiVif.ap), *frame)) && rx_callback)
             rx_callback(Wifi(port), frame.vif, frame.bytes[0 .. frame.length]);
         --budget;
     }
@@ -264,6 +269,9 @@ void wifi_vendor_event(int code)
                 return;
             wifi_hw_get_mac(0, WifiVif.sta, sta_mac);
             sta_connected = true;
+            uplink = Uplink.init;
+            announcements = four_address ? 4 : 0;
+            announce_at = getTime();
             event = WifiEvent.sta_connected;
             break;
         case 5:
@@ -330,6 +338,11 @@ private void ap_changed(ref AccessPoint ap, bool running)
         wifi_hw_get_mac(0, vif, ap.mac);
     ap.running = running;
     ap.starting = false;
+    for (uint i = read_index; i != write_index; ++i)
+        if (frames[i % frames.length].vif == vif)
+            frames[i % frames.length].station = clients.host;
+    if (!running)
+        clients.close(cast(ubyte)(vif - WifiVif.ap));
     enqueue(running ? WifiEvent.ap_started : WifiEvent.ap_stopped, vif);
     follow_station();
 }
@@ -373,6 +386,7 @@ bool wifi_hw_sta_configure(ubyte port, ref const WifiStaConfig config)
         }
     }
     station.pmf = config.pmf_required ? 2 : 1;
+    four_address = config.four_address;
 
     return true;
 }
@@ -448,6 +462,9 @@ struct Frame
     ubyte[1518] bytes;
     ushort length;
     WifiVif vif;
+    ubyte station;
+    bool four_address;
+    ubyte[6] client;
 }
 
 struct RawFrame
@@ -466,6 +483,13 @@ struct VendorStation
 }
 
 enum ubyte ap_client_slots = 8;
+enum ubyte radio_stations = 4;
+__gshared FourAddress!radio_stations clients;
+__gshared Uplink uplink;
+__gshared bool four_address;
+__gshared ubyte[6] uplink_mac;
+__gshared ubyte announcements;
+__gshared MonoTime announce_at;
 __gshared Frame[4] frames;
 __gshared Event[8] events;
 __gshared uint read_index, write_index, event_read, event_write, rx_drops, event_drops;
@@ -595,6 +619,18 @@ extern(C) int __wrap_fhost_cntrl_cfgrwnx_cmd_send(InterfaceCommand* command, Com
         auto leave = InterfaceCommand(reply_queue: command.reply_queue, id: remove_client, vif: command.vif ^ 1, client: command.client);
         auto left = CommandReply(command.reply_queue, removed);
         __real_fhost_cntrl_cfgrwnx_cmd_send(&leave, &left);
+        foreach (ubyte i; 0 .. radio_stations)
+        {
+            const known = clients.address(i);
+            if (known && *known == command.client[0 .. 6])
+                clients.leave(i);
+        }
+        for (uint i = read_index; i != write_index; ++i)
+        {
+            auto frame = &frames[i % frames.length];
+            if (frame.client == command.client[0 .. 6])
+                frame.station = clients.host;
+        }
     }
     const result = __real_fhost_cntrl_cfgrwnx_cmd_send(command, reply);
     if (second && command.id == start_ap && result == 0 && reply.status == 0)
@@ -660,7 +696,7 @@ extern(C) bool __wrap_chan_tbtt_start(void* vif, uint time)
     return result;
 }
 
-extern(C) void receive_frame(const(ubyte)* address, const(void)* packet, ushort length)
+extern(C) bool receive_frame(const(ubyte)* address, const(void)* packet, ushort length, ubyte station, bool four_address)
 {
     WifiVif vif;
     if (sta_connected && address[0 .. 6] == sta_mac[])
@@ -670,26 +706,140 @@ extern(C) void receive_frame(const(ubyte)* address, const(void)* packet, ushort 
     else if (aps[1].running && address[0 .. 6] == aps[1].mac[])
         vif = WifiVif.ap2;
     else
-        return;
+        return false;
     if (!opened)
-        return;
+        return false;
     if (length > Frame.bytes.length || write_index - read_index == frames.length)
     {
         ++rx_drops;
-        return;
+        return false;
     }
     auto frame = &frames[write_index % frames.length];
     if (pbuf_copy_partial(packet, frame.bytes.ptr, length, 0) != length)
-        return;
+        return false;
     frame.vif = vif;
     frame.length = length;
+    const client = vif == WifiVif.sta ? null : bl618_client(address, station);
+    if (!client && vif != WifiVif.sta)
+        return false;
+    frame.station = station;
+    if (client)
+        frame.client = client[0 .. 6];
+    frame.four_address = four_address;
     ++write_index;
     notify_ready();
+    return true;
+}
+
+bool sta_send(const(ubyte)[] data)
+{
+    if (four_address && data[0] & 1)
+        uplink.sent(data[6 .. 12], now_ms());
+    const bridged = uplink.bridges || (four_address && data[6 .. 12] != sta_mac[]);
+    return bl618_send_ethernet(sta_mac.ptr, data.ptr, cast(ushort)data.length, bridged ? data.ptr : null) == 0;
+}
+
+// Returns whether to pass the frame on.
+bool sta_receive(ref const Frame frame)
+{
+    if (!four_address)
+        return true;
+    const data = frame.bytes[0 .. frame.length];
+    if (frame.four_address)
+    {
+        uplink.bridges = true;
+        if (data[0 .. 6] == sta_mac[] && data[6 .. 12] == uplink_mac[] && is_announcement(data, true))
+        {
+            uplink.repeats = true;
+            announcements = 0;
+            return false;
+        }
+    }
+    if (!(data[0] & 1))
+        return true;
+    return (frame.four_address || !uplink.spare(data[6 .. 12], now_ms())) && !uplink.copied(data, frame.four_address, now_ms());
+}
+
+bool ap_send(ubyte slot, const(ubyte)[] data)
+{
+    if (!aps[slot].forwards)
+        return bl618_send_ethernet(aps[slot].mac.ptr, data.ptr, cast(ushort)data.length, null) == 0;
+    update_clients(slot);
+    clients.learn(slot, clients.host, data[6 .. 12]);
+    return forward(slot, clients.route(slot, clients.host, data[0 .. 6]), data);
+}
+
+bool forward(ubyte slot, Route route, const(ubyte)[] data)
+{
+    bool sent = route.air && bl618_send_ethernet(aps[slot].mac.ptr, data.ptr, cast(ushort)data.length, null) == 0;
+    foreach (ubyte client; 0 .. radio_stations)
+        if (route.bridges >> client & 1)
+            sent |= bl618_send_ethernet(aps[slot].mac.ptr, data.ptr, cast(ushort)data.length, clients.address(client).ptr) == 0;
+    return sent;
+}
+
+// Once a client bridges, the radio leaves frames between clients to us. Returns whether the frame is also for
+// this device.
+bool ap_receive(ubyte slot, ref const Frame frame)
+{
+    const data = frame.bytes[0 .. frame.length];
+    const client = bl618_client(aps[slot].mac.ptr, frame.station);
+    if (!client || client[0 .. 6] != frame.client)
+        return false;
+    aps[slot].forwards |= frame.four_address;
+    if (!aps[slot].forwards)
+        return true;
+    update_clients(slot);
+    if (frame.four_address)
+        clients.bridging(frame.station);
+    clients.learn(slot, frame.station, data[6 .. 12]);
+    if (data[0 .. 6] == aps[slot].mac[])
+    {
+        if (!frame.four_address || !is_announcement(data, false))
+            return true;
+        send_announcement(aps[slot].mac, frame.client, true);
+        return false;
+    }
+    const route = clients.route(slot, frame.station, data[0 .. 6]);
+    forward(slot, route, data);
+    return route.host;
+}
+
+uint now_ms()
+    => cast(uint)(getTime().ticks / 1.msecs.ticks);
+
+void update_clients(ubyte slot)
+{
+    foreach (ubyte i; 0 .. radio_stations)
+    {
+        const mac = bl618_client(aps[slot].mac.ptr, i);
+        const known = clients.access_point(i) == slot ? clients.address(i) : null;
+        if (mac && (!known || *known != mac[0 .. 6]))
+            clients.join(i, slot, mac[0 .. 6]);
+        else if (!mac && known)
+            clients.leave(i);
+    }
+}
+
+// The access point may still be finishing the login when the first one arrives.
+void announce()
+{
+    --announcements;
+    announce_at = getTime() + 300.msecs;
+    if (wifi_mgmr_sta_get_bssid(uplink_mac.ptr) == 0)
+        send_announcement(sta_mac, uplink_mac, false);
+}
+
+void send_announcement(ref const ubyte[6] from, ref const ubyte[6] to, bool reply)
+{
+    const frame = announcement(to, from, reply);
+    bl618_send_ethernet(from.ptr, frame.ptr, frame.length, to.ptr);
 }
 
 struct AccessPoint
 {
     bool running, starting, stopping;
+    bool forwards;   // a client bridges, so frames between clients come to us
     ubyte[6] mac;
     char[33] ssid = 0;
     char[65] key = 0;
@@ -875,9 +1025,10 @@ extern(C) void scan_item(void* context, void*, ScanItem* item)
 
 extern(C)
 {
-    alias FrameReceiver = void function(const(ubyte)*, const(void)*, ushort) nothrow @nogc;
+    alias FrameReceiver = bool function(const(ubyte)*, const(void)*, ushort, ubyte station, bool four_address) nothrow @nogc;
     void bl618_set_frame_receiver(FrameReceiver receiver);
-    int bl618_send_ethernet(const(ubyte)* mac, const(void)* data, ushort length);
+    int bl618_send_ethernet(const(ubyte)* mac, const(void)* data, ushort length, const(ubyte)* receiver);
+    const(ubyte)* bl618_client(const(ubyte)* mac, ubyte station);
     ushort pbuf_copy_partial(const(void)* pbuf, void* data, ushort length, ushort offset);
     int wifi_mgmr_ap_mac_get(ubyte* mac);
     int wifi_mgmr_sta_mac_get(ubyte* mac);

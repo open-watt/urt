@@ -37,6 +37,21 @@ void service_wifi_probe()
     }
 }
 
+/// Sets who wins when Wi-Fi, Bluetooth and 802.15.4 want the radio at once.
+package void share_radio()
+{
+    // BL616 shared RF path, as in Bouffalo MACSW's BL616 combo plan
+    // (bouffalo_sdk c7892678). The older Wi-Fi firmware leaves the arbiter
+    // unconfigured. Program both priorities before enabling arbitration.
+    volatileStore(cast(uint*)0x24920028, 10U);
+    volatileStore(cast(uint*)0x24920004, 0x5010001fU);
+    auto pta = cast(uint*)0x24b00400;
+    volatileStore(pta, 0x48U);
+    volatileStore(pta + 1, 0x24f637U);
+    volatileStore(pta, 0x49U);
+    volatileStore(pta + 4, 1U);
+}
+
 bool start_radio()
 {
     if (attempted)

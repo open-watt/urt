@@ -3,6 +3,7 @@ module urt.driver.bl618.ble_port;
 version (BL618Ble):
 
 import urt.driver.bl618.ble : controller_received;
+import urt.driver.bl618.wifi_probe : share_radio;
 import urt.driver.bl618.wifi_rtos : controller_queue_ready, service_radio_tasks;
 import urt.driver.bl_common.identity : chip_mac_address;
 import urt.driver.hci_host : HciPacket;
@@ -26,22 +27,11 @@ extern(C)
 /// The radio must be ready. The controller owns long-lived tasks, so it starts once and stays up.
 package bool start_controller()
 {
-    import core.volatile : volatileStore;
-
     if (started)
         return true;
     btble_controller_init(12);
     service_radio_tasks();
-    // BL616 shared RF path, as in Bouffalo MACSW's BL616 combo plan
-    // (bouffalo_sdk c7892678). The older Wi-Fi firmware leaves the arbiter
-    // unconfigured. Program both priorities before enabling arbitration.
-    volatileStore(cast(uint*)0x24920028, 10U);
-    volatileStore(cast(uint*)0x24920004, 0x5010001fU);
-    auto pta = cast(uint*)0x24b00400;
-    volatileStore(pta, 0x48U);
-    volatileStore(pta + 1, 0x24f637U);
-    volatileStore(pta, 0x49U);
-    volatileStore(pta + 4, 1U);
+    share_radio();
     started = bt_onchiphci_interface_init(&receive) == 0;
     return started;
 }

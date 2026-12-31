@@ -1,3 +1,4 @@
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -219,7 +220,41 @@ void __wrap_net_quick_dhcp_stop(struct netif *n) { n->flags &= ~(LINK_UP | UP); 
 void dns_setserver(uint8_t i, const uint32_t *address) {}
 const uint32_t *dns_getserver(uint8_t i) { static const uint32_t none; return &none; }
 
-typedef void (*frame_receiver)(const uint8_t *, const struct pbuf *, uint16_t);
+struct radio_interface {
+    struct netif netif;
+    uint8_t unused[32];
+    void *mac;
+    uint8_t station, admission, unused1, isolated;
+};
+_Static_assert(offsetof(struct radio_interface, mac) == 88 &&
+               offsetof(struct radio_interface, isolated) == 95, "radio interface ABI");
+
+/* What the radio notes about a frame, 76 bytes into its buffer. The parts of an
+ * aggregate have their own buffers, and only the first one has the notes. */
+enum { AGGREGATE = 1, FOUR_ADDRESS = 4 };
+struct received_frame {
+    struct rx_buffer buffer;
+    uint8_t unused[56];
+    uint32_t notes;
+    struct received_frame *parts[8];
+};
+_Static_assert(offsetof(struct received_frame, notes) == 76 &&
+               offsetof(struct received_frame, parts) == 80, "RX notes ABI");
+
+static uint32_t frame_notes(const struct received_frame *frame)
+{
+    static struct received_frame *const *next;
+    static uint32_t notes;
+    if (next && *next == frame)
+        ++next;
+    else {
+        notes = frame->notes;
+        next = notes & AGGREGATE ? frame->parts : NULL;
+    }
+    return notes;
+}
+
+typedef void (*frame_receiver)(const uint8_t *, const struct pbuf *, uint16_t, uint8_t station, bool four_address);
 static frame_receiver receive_frame;
 extern struct pbuf *net_buf_tx_alloc(uint16_t length);
 extern void bl618_eapol(struct netif *, const void *, unsigned);
@@ -228,14 +263,18 @@ void bl618_set_frame_receiver(frame_receiver receiver) { receive_frame = receive
 
 err_t tcpip_input(struct pbuf *frame, struct netif *iface)
 {
+    const uint32_t notes = frame_notes((struct received_frame *)frame);
+    /* The radio forwards between its clients until one of them bridges. */
+    if (notes & FOUR_ADDRESS)
+        ((struct radio_interface *)iface)->isolated = 1;
     if (frame->len >= 14 && frame->payload[12] == 0x88 && frame->payload[13] == 0x8e)
         bl618_eapol(iface, frame->payload, frame->len);
     else if (receive_frame)
-        receive_frame(iface->hwaddr, frame, frame->tot_len);
+        receive_frame(iface->hwaddr, frame, frame->tot_len, notes >> 16, notes & FOUR_ADDRESS);
     pbuf_free(frame);
     return 0;
 }
-int bl618_send_ethernet(const uint8_t address[6], const void *data, uint16_t length)
+static struct netif *find_interface(const uint8_t address[6])
 {
     struct netif *iface;
     for (iface = interfaces; iface; iface = iface->next) {
@@ -243,6 +282,46 @@ int bl618_send_ethernet(const uint8_t address[6], const void *data, uint16_t len
             memcmp(iface->hwaddr, address, 6) == 0)
             break;
     }
+    return iface;
+}
+
+extern uint8_t sta_idx_get_valid(uint8_t), sta_idx_get_inst_nbr(uint8_t), mac_vif_get_index(const void *);
+extern const uint8_t *sta_idx_getp_mac_addr(uint8_t);
+
+const uint8_t *bl618_client(const uint8_t address[6], uint8_t station)
+{
+    const struct netif *iface = find_interface(address);
+    return iface && sta_idx_get_valid(station) &&
+        sta_idx_get_inst_nbr(station) == mac_vif_get_index(((const struct radio_interface *)iface)->mac)
+        ? sta_idx_getp_mac_addr(station) : NULL;
+}
+
+/* The radio picks the station by the frame's destination, which may be a device
+ * behind it. A four-address frame goes out addressed to its receiver, and gets its
+ * destination back once the station is chosen. */
+static struct {
+    const struct pbuf *frame;
+    uint8_t destination[6];
+} four_address;
+extern void __real_tx_desc_init_for_fhost(uint8_t *descriptor, unsigned length, int parts, void *data, void *lengths,
+                                          unsigned vif, unsigned station, unsigned tid, unsigned flags, int raw);
+
+void __wrap_tx_desc_init_for_fhost(uint8_t *descriptor, unsigned length, int parts, void *data, void *lengths,
+                                   unsigned vif, unsigned station, unsigned tid, unsigned flags, int raw)
+{
+    enum { DESTINATION = 34, USE_FOUR_ADDRESS = 256 };
+    const uint8_t *frame = (const uint8_t *)four_address.frame;
+    const bool ours = frame && descriptor > frame && descriptor < frame + FRAME_SIZE;
+    __real_tx_desc_init_for_fhost(descriptor, length, parts, data, lengths, vif, station, tid,
+                                  ours ? flags | USE_FOUR_ADDRESS : flags, raw);
+    if (ours)
+        memcpy(descriptor + DESTINATION, four_address.destination, 6);
+}
+
+/* With a receiver, sends a four-address frame to that station. */
+int bl618_send_ethernet(const uint8_t address[6], const void *data, uint16_t length, const uint8_t *receiver)
+{
+    struct netif *iface = find_interface(address);
     if (!iface || length < 14)
         return ERR_IF;
 
@@ -251,7 +330,13 @@ int bl618_send_ethernet(const uint8_t address[6], const void *data, uint16_t len
     if (!frame)
         return ERR_MEM;
     memcpy(frame->payload, data, length);
+    if (receiver) {
+        memcpy(four_address.destination, data, 6);
+        memcpy(frame->payload, receiver, 6);
+        four_address.frame = frame;
+    }
     int result = iface->linkoutput(iface, frame);
+    four_address.frame = NULL;
 
     pbuf_free(frame);
     return result;
@@ -259,12 +344,6 @@ int bl618_send_ethernet(const uint8_t address[6], const void *data, uint16_t len
 
 /* The radio neither sends nor confirms a frame from a station that has left its
  * network, and the key exchange waits for that confirmation without a timeout. */
-struct radio_interface {
-    struct netif netif;
-    uint8_t unused[32];
-    void *mac;
-};
-_Static_assert(offsetof(struct radio_interface, mac) == 88, "radio interface ABI");
 typedef void (*sent_fn)(struct pbuf *frame, unsigned status, void *context);
 extern uint8_t mac_vif_get_type(const void *mac), mac_vif_get_active(const void *mac);
 extern int __real_fhost_tx_start(struct radio_interface *, struct pbuf *, sent_fn, void *);

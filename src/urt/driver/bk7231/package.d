@@ -44,6 +44,12 @@ extern(C) void sys_init()
     }
 
     timer_hw_init();
+    version (unittest) version (BekenNative)
+    {
+        // The BK7238's loader leaves its watchdog running and no test feeds it.
+        import urt.driver.bk7231.watchdog : wdt_stop;
+        wdt_stop();
+    }
     irq_global_enable();
 }
 

@@ -103,7 +103,7 @@ jobs:
         include:
           - { group: bouffalo, toolchain: riscv64-unknown-elf, targets: [bl618, bl808, bl808_d0] }
           - { group: rp2, toolchain: arm-none-eabi, targets: [rp2040, rp2350] }
-          - { group: bk7231, toolchain: arm-none-eabi, targets: [bk7231n, bk7231t] }
+          - { group: bk7231, toolchain: arm-none-eabi, targets: [bk7231n, bk7231t, bk7238] }
           - { group: bk7258, toolchain: arm-none-eabi, targets: [bk7258, bk7239n] }
           - { group: stm32, toolchain: arm-none-eabi, targets: [stm32f4, stm32f7, stm32h7] }
           - { group: arm, toolchain: arm-none-eabi, targets: [rtl8720, ipq4018] }

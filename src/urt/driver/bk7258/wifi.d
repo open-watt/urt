@@ -1,5 +1,5 @@
-/// BK7258 WLAN service: one station, one access point and raw capture on one channel, separately or together. The BK7239N
-/// adds 5 GHz.
+/// BK7258 WLAN service: two access points, or one beside a station, and raw capture on one channel. The BK7239N adds
+/// 5 GHz.
 module urt.driver.bk7258.wifi;
 
 version (BK7258Wlan):
@@ -18,6 +18,7 @@ nothrow @nogc:
 
 enum uint num_wifi = 1;
 enum bool wifi_supports_apsta = true;
+enum ubyte wifi_max_aps = max_aps;
 enum ubyte wifi_max_ap_clients = max_clients;
 enum ubyte wifi_default_ap_clients = max_clients;
 
@@ -122,7 +123,7 @@ bool wifi_hw_service(ubyte port, size_t budget)
         --budget;
         auto info = WifiStaDisconnectInfo(item.code, item.reason);
         event_handler(Wifi(0), item.event, item.event == WifiEvent.sta_disconnected ? cast(const(void)*)&info :
-            item.peer ? item.mac.ptr : null);
+            item.event == WifiEvent.ap_started || item.event == WifiEvent.ap_stopped ? cast(const(void)*)&item.vif : item.peer ? item.mac.ptr : null);
     }
     // Keep completion out of the event ring so cancellation can retract it even after the worker exits.
     if (budget && scan_pending())
@@ -185,18 +186,27 @@ bool wifi_hw_sta_disconnect(ubyte port)
     return true;
 }
 
-bool wifi_hw_ap_configure(ubyte port, ref const WifiApConfig cfg)
+bool wifi_hw_ap_configure(ubyte port, WifiVif vif, ref const WifiApConfig cfg)
 {
-    if (port || !opened || !want_ap || startup != Startup.done)
+    if (port || !opened || !want_ap || vif == WifiVif.sta || (vif != WifiVif.ap && want_sta) || startup != Startup.done)
         return false;
     WifiApConfig c = cfg;
     if (!c.channel)
-        c.channel = home_channel ? home_channel : fixed_band == WifiBand._5ghz ? 36 : 1;
+        c.channel = ap_shared_channel() ? ap_shared_channel() : home_channel ? home_channel : fixed_band == WifiBand._5ghz ? 36 : 1;
     if (!channel_usable(c.channel, fixed_band))
         return false;
-    if (!ap_start(c, &enqueue_peer))
+    if (!ap_start(vif, c, &enqueue_ap))
         return false;
     signal();
+    return true;
+}
+
+bool wifi_hw_ap_stop(ubyte port, WifiVif vif)
+{
+    if (port || !opened || vif == WifiVif.sta)
+        return false;
+    if (!ap_stop(vif))
+        enqueue_ap(WifiEvent.ap_stopped, vif, null);
     return true;
 }
 
@@ -349,6 +359,7 @@ struct Event
 {
     WifiEvent event;
     bool peer;
+    WifiVif vif;
     ubyte[6] mac;
     uint code;
     string reason;
@@ -432,19 +443,20 @@ void set_modes(bool sta, bool ap)
     {
         want_ap = ap;
         if (!ap)
-            ap_stop();
+            foreach (i; 0 .. max_aps)
+                ap_stop(cast(WifiVif)(WifiVif.ap + i));
     }
 }
 
 void sta_notice(WifiEvent event, string reason, uint code)
 {
     diagnostic = reason;
-    enqueue(Event(event, false, (ubyte[6]).init, code, reason));
+    enqueue(Event(event, false, WifiVif.sta, (ubyte[6]).init, code, reason));
 }
 
-void enqueue_peer(WifiEvent event, const(ubyte)[] peer)
+void enqueue_ap(WifiEvent event, WifiVif vif, const(ubyte)[] peer)
 {
-    Event e = {event: event, peer: peer.length != 0};
+    Event e = {event: event, peer: peer.length != 0, vif: vif};
     if (e.peer)
         e.mac = peer[0 .. 6];
     enqueue(e);

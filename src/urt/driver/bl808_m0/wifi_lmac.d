@@ -577,7 +577,7 @@ struct bl_hw
     // "set_mode(none)" path would tear-down phantom VIF 0 against LMAC.
     int vif_index_sta = -1;
     int vif_index_ap  = -1;
-    int sta_idx;
+    int sta_idx = -1;
     int ap_bcmc_idx;
 }
 

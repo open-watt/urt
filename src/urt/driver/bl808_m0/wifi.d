@@ -224,6 +224,7 @@ void wifi_hw_close(ubyte port)
     reset_queues();
     _sta_started = false;
     _sta_ap_idx = ubyte.max;
+    _bl_hw.sta_idx = -1;
     if (_sta_ops)
         _sta_ops.reset();
 }
@@ -432,36 +433,67 @@ bool wifi_hw_tx(ubyte port, WifiVif vif, const(ubyte)[] data)
     if (port != 0 || data.length < 14 || data.length > 1614 || !_bl_hw.is_up)
         return false;
 
-    int fw_vif = fw_vif_index(vif);
-    if (fw_vif < 0)
+    if (fw_vif_index(vif) < 0 || (vif == WifiVif.sta && _sta_ap_idx >= STA_TABLE_LEN))
         return false;
 
-    tx_slot* slot;
-    foreach (ref candidate; _tx_slots)
+    if (_wifi_tx_head == _wifi_tx_tail && send_frame(vif, data))
+        return true;
+
+    if (_wifi_tx_head - _wifi_tx_tail >= wifi_tx_cap)
+        return false;
+    ubyte[] copy = cast(ubyte[])alloc(data.length);
+    if (!copy)
+        return false;
+    copy[] = data[];
+    _wifi_tx_queue[_wifi_tx_head++ % wifi_tx_cap] = WifiQueuedTx(copy, vif);
+    return true;
+}
+
+private void send_queued()
+{
+    while (_wifi_tx_head != _wifi_tx_tail)
     {
-        if (!candidate.used)
-        {
-            candidate.used = true;
-            slot = &candidate;
-            break;
-        }
+        WifiQueuedTx* queued = &_wifi_tx_queue[_wifi_tx_tail % wifi_tx_cap];
+        if (!send_frame(queued.vif, queued.data))
+            return;
+        free(queued.data);
+        ++_wifi_tx_tail;
     }
-    if (slot is null)
-        return false;
+}
 
+private void discard_queued_tx(WifiVif vif)
+{
+    uint kept = _wifi_tx_tail;
+    for (uint i = _wifi_tx_tail; i != _wifi_tx_head; ++i)
+    {
+        WifiQueuedTx queued = _wifi_tx_queue[i % wifi_tx_cap];
+        if (queued.vif == vif)
+            free(queued.data);
+        else
+            _wifi_tx_queue[kept++ % wifi_tx_cap] = queued;
+    }
+    _wifi_tx_head = kept;
+}
+
+private tx_slot* free_tx_slot()
+{
+    foreach (ref slot; _tx_slots)
+        if (!slot.used)
+            return &slot;
+    return null;
+}
+
+// Fails only while the firmware has no room.
+private bool send_frame(WifiVif vif, const(ubyte)[] data)
+{
+    tx_slot* slot = free_tx_slot();
+    if (!slot)
+        return false;
     txdesc_host* txdesc = ipc_host_txdesc_get(_bl_hw.ipc_env);
     if (txdesc is null)
-    {
-        slot.used = false;
         return false;
-    }
 
     auto payload_len = data.length - 14;
-    if (payload_len > txdesc.eth_packet.sizeof)
-    {
-        slot.used = false;
-        return false;
-    }
 
     ubyte* dst = cast(ubyte*)txdesc.eth_packet.ptr;
     foreach (i; 0 .. payload_len)
@@ -479,18 +511,14 @@ bool wifi_hw_tx(ubyte port, WifiVif vif, const(ubyte)[] data)
     // The firmware takes 1 for station and 0 for AP here, then finds the interface and peer itself.
     host.vif_idx = vif == WifiVif.sta;
     int fw_staid = vif == WifiVif.sta
-        ? (_bl_hw.sta_idx >= 0 ? _bl_hw.sta_idx : cast(int)_sta_ap_idx)
+        ? _sta_ap_idx
         : bl_utils_idx_lookup(&_bl_hw, cast(ubyte*)data.ptr);
-    if (fw_staid < 0 || fw_staid > ubyte.max)
-    {
-        slot.used = false;
-        return false;
-    }
     host.staid = cast(ubyte)fw_staid;
     host.flags = 0;
     host.pbuf_chained_ptr[0] = cast(uint)cast(size_t)txdesc.eth_packet.ptr;
     host.pbuf_chained_len[0] = cast(uint)payload_len;
 
+    slot.used = true;
     slot.pb = pbuf.init;
     slot.pb.payload = &slot.hdr;
     slot.pb.tot_len = cast(ushort)data.length;
@@ -624,6 +652,7 @@ bool wifi_hw_service(ubyte port, size_t budget)
     if (_sta_deriving)
         _sta_ops.derive_slice();
     update_rx_filter();
+    send_queued();
     uint generation = _queue_generation;
     dispatch_queued_callbacks(budget, generation);
     if (generation == _queue_generation && _ap_ops)
@@ -674,6 +703,16 @@ __gshared ubyte[wifi_rx_frame_max] _wifi_rx_dispatch_buffer;
 __gshared uint _wifi_rx_head;
 __gshared uint _wifi_rx_tail;
 __gshared uint _wifi_rx_drops;
+
+struct WifiQueuedTx
+{
+    ubyte[] data;
+    WifiVif vif;
+}
+enum size_t wifi_tx_cap = 64;
+__gshared WifiQueuedTx[wifi_tx_cap] _wifi_tx_queue;
+__gshared uint _wifi_tx_head;
+__gshared uint _wifi_tx_tail;
 
 struct WifiQueuedRawRx
 {
@@ -1108,6 +1147,8 @@ private void reset_queues()
     _wifi_rx_drops = 0;
     discard_raw_rx();
     _raw_rx_drops = 0;
+    discard_queued_tx(WifiVif.sta);
+    discard_queued_tx(WifiVif.ap);
     _service_cursor = 0;
 }
 
@@ -1324,6 +1365,7 @@ private void sta_table_unbind_ap(bl_hw* hw, ubyte vif_idx)
         hw.vif_table[vif_idx].variant.sta.ap = null;
     _sta_ap_idx = ubyte.max;
     hw.sta_idx = -1;
+    discard_queued_tx(WifiVif.sta);
 }
 
 extern (C) int on_sm_connect_ind(bl_hw* hw, bl_cmd* cmd, ipc_e2a_msg* msg)
@@ -1557,6 +1599,7 @@ private bool tear_down_vif_ap()
         _ap_ops.stop(cast(ubyte)_bl_hw.vif_index_ap);
     bl_send_remove_if(&_bl_hw, cast(ubyte)_bl_hw.vif_index_ap);
     _bl_hw.vif_index_ap = -1;
+    discard_queued_tx(WifiVif.ap);
     return true;
 }
 

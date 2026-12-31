@@ -8,6 +8,7 @@ import urt.crypto.pbkdf2 : Pbkdf2Sha1;
 import urt.driver.bk7258.wlan_link;
 import urt.driver.bk7258.wlan_sta : sta_channel;
 import urt.driver.bk7258.wpan : wifi_uses_radio;
+import urt.driver.four_address : FourAddress, is_announcement, Route;
 import urt.driver.vendor_tasks : task_create, task_sleep;
 import urt.driver.wifi;
 import urt.driver.wpa : wpa2_psk_ccmp_rsn_ie;
@@ -68,10 +69,37 @@ ubyte ap_shared_channel()
     return 0;
 }
 
-bool ap_serves(WifiVif vif, const(ubyte)[6] mac)
+bool ap_transmit(WifiVif vif, const(ubyte)[] frame)
 {
-    auto c = find(mac);
-    return c && c.admitted && c.vif == vif;
+    const slot = slot_of(vif);
+    bridges.learn(slot, bridges.host, frame[6 .. 12]);
+    return forward(vif, bridges.route(slot, bridges.host, frame[0 .. 6]), frame);
+}
+
+/// The MAC leaves frames between clients to the host. Returns whether the frame is also for this device.
+bool ap_receive(WifiVif vif, ubyte peer, const(ubyte)[] frame)
+{
+    const mac = mac_address(vif);
+    if (frame[0 .. 6] == mac[])
+    {
+        if (!bridges.bridges(peer) || !is_announcement(frame))
+            return true;
+        announce(vif, peer, *bridges.address(peer));
+        return false;
+    }
+    const slot = slot_of(vif);
+    bridges.learn(slot, peer, frame[6 .. 12]);
+    const route = bridges.route(slot, peer, frame[0 .. 6]);
+    if (route.bridges || route.air)
+        forward(vif, route, frame);
+    return route.host;
+}
+
+void ap_bridging(ubyte peer, bool encrypted)
+{
+    const slot = bridges.access_point(peer);
+    if (slot < max_aps && (encrypted || !aps[slot].secured))
+        bridges.bridging(peer);
 }
 
 size_t ap_clients(WifiStaInfo[] list)
@@ -106,6 +134,7 @@ enum size_t beacon_map = 6;
 
 __gshared AccessPoint[max_aps] aps;
 __gshared Client[max_clients] clients;
+__gshared FourAddress!(max_clients + 1) bridges;  // by the MAC's index, which the station has one of
 
 Client* find(const(ubyte)[6] mac)
 {
@@ -113,6 +142,20 @@ Client* find(const(ubyte)[6] mac)
         if (c.peer != no_vif && c.mac == mac)
             return &c;
     return null;
+}
+
+ubyte slot_of(WifiVif vif)
+    => cast(ubyte)(vif - WifiVif.ap);
+
+bool forward(WifiVif vif, Route route, const(ubyte)[] frame)
+{
+    bool sent;
+    foreach (ubyte peer; 0 .. max_clients + 1)
+        if (route.bridges >> peer & 1)
+            sent |= transmit(vif, frame, peer);
+    if (route.air)
+        sent |= transmit(vif, frame);
+    return sent;
 }
 
 AccessPoint* host(ref const Client c)
@@ -126,6 +169,7 @@ void drop(ref Client c)
     if (ap.secured)
         ap.authenticator.station_leave(mac);
     bk7258_wlan_remove_client(c.peer);
+    bridges.leave(c.peer);
     c = Client.init;
     if (announce)
         ap.publish(WifiEvent.ap_sta_disconnected, ap.vif, mac[]);
@@ -136,6 +180,7 @@ void admit(ref Client c)
     if (bk7258_wlan_authorize(c.peer) != 0)
         return drop(c);
     c.admitted = true;
+    bridges.join(c.peer, slot_of(c.vif), c.mac);
     host(c).publish(WifiEvent.ap_sta_connected, c.vif, c.mac[]);
 }
 
@@ -324,6 +369,7 @@ nothrow @nogc:
         foreach (ref c; clients)
             if (c.peer != no_vif && c.vif == vif)
                 drop(c);
+        bridges.close(slot_of(vif));
         if (side.vif != no_vif)
             bk7258_wlan_stop_ap(side.vif);
         close_interface(vif);

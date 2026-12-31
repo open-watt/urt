@@ -18,6 +18,7 @@ nothrow @nogc:
 
 enum uint num_wifi = 1;
 enum bool wifi_supports_apsta = true;
+enum bool wifi_has_four_address = true;
 enum ubyte wifi_max_aps = max_aps;
 enum ubyte wifi_max_ap_clients = max_clients;
 enum ubyte wifi_default_ap_clients = max_clients;

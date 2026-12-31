@@ -29,6 +29,8 @@ enum bool wifi_supports_apsta = native_ap && wifi_max_ap_clients > 1;
 version (BekenRadio) enum ubyte wifi_max_aps = ap_security.max_aps;
 else enum ubyte wifi_max_aps = 1;
 enum bool wifi_ap_follows_sta_channel = wifi_supports_apsta;
+version (BekenRadio) enum bool wifi_has_four_address = true;
+else enum bool wifi_has_four_address = false;
 version (BekenRadio) enum remote_station_capacity = ap_security.max_peers;
 else enum remote_station_capacity = 1;
 
@@ -337,6 +339,7 @@ bool wifi_hw_sta_configure(ubyte port, ref const WifiStaConfig cfg)
     _sta_pass_buf[0 .. cfg.password.length] = cast(const(ubyte)[])cfg.password[];
     _sta_pass_len = cast(ubyte)cfg.password.length;
     _sta_bssid = cfg.bssid;
+    _sta_four_address = cfg.four_address;
 
     WifiStaConfig local = cfg;
     local.ssid = cast(const(char)[])_sta_ssid_buf[0 .. _sta_ssid_len];
@@ -566,20 +569,14 @@ bool wifi_hw_tx(ubyte port, WifiVif vif, const(ubyte)[] data)
     if (!_open || _mac_state != MacState.ready || data.length < 14 || data.length > max_frame)
         return false;
 
-    ubyte index = no_vif;
-    if (vif == WifiVif.sta && _sta_state == StaState.connected)
-        index = _sta_vif;
-    else if (vif != WifiVif.sta && _ap_ops)
-    {
-        immutable slot = ap_slot(vif);
-        version (BekenRadio)
-            if (slot >= wifi_max_aps || !ap_security.permit_tx(slot, data))
-                return false;
-        index = _ap_ops.vif(slot);
-    }
-    if (index == no_vif)
+    if (vif != WifiVif.sta)
+        return _ap_ops && ap_slot(vif) < wifi_max_aps && _ap_ops.transmit(ap_slot(vif), data);
+    if (_sta_state != StaState.connected)
         return false;
-    return urt_rw_transfer(index, cast(ubyte*)data.ptr, cast(uint)data.length) == 0;
+    version (BekenRadio)
+        if (_uplink_bridges || (_sta_four_address && data[6 .. 12] != _supp.own_mac[]))
+            return urt_rw_transfer_four_address(_sta_vif, _sta_ap_idx, data.ptr, cast(uint)data.length) == 0;
+    return urt_rw_transfer(_sta_vif, cast(ubyte*)data.ptr, cast(uint)data.length) == 0;
 }
 
 void wifi_hw_set_rx_callback(ubyte port, WifiRxCallback cb)
@@ -736,6 +733,9 @@ bool wifi_hw_service(ubyte port, size_t budget)
     ke_evt_none_core_scheduler();
     if (epoch != _service_epoch)
         return _open && needs_service_wake();
+    version (BekenRadio)
+        if (_announce_at && now >= _announce_at)
+            announce(now);
 
     if (_sta_state == StaState.deriving)
         _sta_ops.derive();
@@ -864,7 +864,7 @@ static if (native_ap)
     extern(C) int __wrap_ke_mgmt_packet_tx(ubyte* frame, int length, int vif)
         => _ap_ops ? _ap_ops.mgmt_tx(frame, length, vif) : unclaimed_management(frame, length, vif);
 
-    immutable ApOps ap_ops = ApOps(&ap_message, &ap_reset, &ap_service, &ap_deadline, &ap_running_vif, &ap_channel, &ap_note_rx, &ap_mgmt_tx);
+    immutable ApOps ap_ops = ApOps(&ap_message, &ap_reset, &ap_service, &ap_deadline, &ap_running_vif, &ap_channel, &ap_transmit, &ap_receive, &ap_mgmt_tx, &ap_bridging);
 
     extern(C) uint urt_rw_ap_seconds()
         => cast(uint)(getTime().ticks / mtime_freq_hz);
@@ -963,8 +963,16 @@ static if (native_ap)
         }
     }
 
-    extern(C) void urt_rw_ap_client(const(ubyte)* mac, bool joined)
+    extern(C) void urt_rw_ap_client(ubyte vif, ubyte station, const(ubyte)* mac, bool joined)
     {
+        version (BekenRadio)
+        {
+            if (!joined)
+                _clients.leave(station);
+            else foreach (ubyte slot, ref ap; _aps)
+                if (ap.state == ApState.running && ap.vif == vif)
+                    _clients.join(station, slot, mac[0 .. 6]);
+        }
         push_event(WifiEventRecord(joined ? WifiEvent.ap_sta_connected : WifiEvent.ap_sta_disconnected, StaStatus.init, 0, mac[0 .. 6]));
     }
 
@@ -1085,7 +1093,10 @@ static if (native_ap)
         foreach (ubyte slot; 0 .. wifi_max_aps)
             ap_stopped(slot);
         version (BekenRadio)
+        {
             ap_security.clear_requests();
+            _clients.clear();
+        }
         _ap_poll_at = MonoTime.init;
     }
 
@@ -1188,9 +1199,78 @@ static if (native_ap)
         return 0;
     }
 
-    void ap_note_rx(const(ubyte)* station)
+    version (BekenRadio)
     {
-        urt_rw_ap_note_rx(station);
+        import urt.driver.four_address : FourAddress, is_announcement, Route;
+
+        __gshared FourAddress!wifi_max_ap_clients _clients;
+
+        bool ap_transmit(ubyte slot, const(ubyte)[] frame)
+        {
+            _clients.learn(slot, _clients.host, frame[6 .. 12]);
+            return ap_send(slot, _clients.route(slot, _clients.host, frame[0 .. 6]), frame);
+        }
+
+        bool ap_send(ubyte slot, Route route, const(ubyte)[] frame)
+        {
+            immutable vif = ap_running_vif(slot);
+            if (vif == no_vif)
+                return false;
+            bool sent;
+            foreach (ubyte client; 0 .. wifi_max_ap_clients)
+                if (route.bridges >> client & 1)
+                    sent |= urt_rw_transfer_four_address(vif, client, frame.ptr, cast(uint)frame.length) == 0;
+            if (route.air && ap_security.permit_tx(slot, frame))
+                sent |= urt_rw_transfer(vif, cast(ubyte*)frame.ptr, cast(uint)frame.length) == 0;
+            return sent;
+        }
+
+        void ap_bridging(ubyte station, bool encrypted)
+        {
+            immutable ap = _clients.access_point(station);
+            if (ap < wifi_max_aps && (encrypted || !ap_security.secured(ap)))
+                _clients.bridging(station);
+        }
+
+        // The MAC leaves frames between clients to the host. Returns whether the frame is also for this device.
+        bool ap_receive(ubyte slot, const(ubyte)[] frame)
+        {
+            immutable station = urt_rw_rx_station();
+            immutable ubyte[6] sender = _clients.bridges(station) ? *_clients.address(station) : frame[6 .. 12];
+            if (!ap_security.permit_rx(slot, sender, frame))
+                return false;
+            urt_rw_ap_note_rx(sender.ptr);
+            if (frame[0 .. 6] == _aps[slot].beacon[10 .. 16])
+            {
+                if (!_clients.bridges(station) || !is_announcement(frame))
+                    return true;
+                send_announcement(ap_running_vif(slot), station, sender, frame[0 .. 6]);
+                return false;
+            }
+            _clients.learn(slot, station, frame[6 .. 12]);
+            immutable route = _clients.route(slot, station, frame[0 .. 6]);
+            if (route.bridges || route.air)
+                ap_send(slot, route, frame);
+            return route.host;
+        }
+    }
+    else
+    {
+        bool ap_transmit(ubyte slot, const(ubyte)[] frame)
+        {
+            immutable vif = ap_running_vif(slot);
+            return vif != no_vif && urt_rw_transfer(vif, cast(ubyte*)frame.ptr, cast(uint)frame.length) == 0;
+        }
+
+        bool ap_receive(ubyte slot, const(ubyte)[] frame)
+        {
+            urt_rw_ap_note_rx(frame.ptr + 6);
+            return true;
+        }
+
+        void ap_bridging(ubyte, bool)
+        {
+        }
     }
 }
 
@@ -1215,8 +1295,10 @@ struct ApOps
     MonoTime function() nothrow @nogc deadline;
     ubyte function(ubyte slot) nothrow @nogc vif;
     ubyte function() nothrow @nogc channel;
-    void function(const(ubyte)* station) nothrow @nogc note_rx;
+    bool function(ubyte slot, const(ubyte)[] frame) nothrow @nogc transmit;
+    bool function(ubyte slot, const(ubyte)[] frame) nothrow @nogc receive;
     int function(ubyte* frame, int length, int vif) nothrow @nogc mgmt_tx;
+    void function(ubyte station, bool encrypted) nothrow @nogc bridging;
 }
 
 immutable StaOps sta_ops = StaOps(&sta_message, &sta_stop, &sta_derive_slice, &sta_install_held_keys, &sta_login_undelivered, &sta_receive_eapol, &sta_vif_up, &sta_start_failed, &sta_status_message);
@@ -1479,6 +1561,10 @@ __gshared
     ubyte[64] _sta_pass_buf;
     ubyte _sta_pass_len;
     ubyte[6] _sta_bssid;
+    bool _sta_four_address;
+    bool _uplink_bridges;   // the access point has sent us a four-address frame
+    ubyte _announcements;
+    MonoTime _announce_at;
 }
 
 extern(C) nothrow @nogc
@@ -1537,8 +1623,12 @@ extern(C) nothrow @nogc
     int urt_rw_disconnect(ubyte vif_idx, ushort reason);
     int urt_rw_key_add_ccmp(ubyte vif_idx, ubyte sta_idx, ubyte key_idx, const(ubyte)* key, ubyte len, const(ubyte)* rsc);
     int urt_rw_control_port(ubyte sta_idx, int open);
-    static if (wifi_max_ap_clients > 1)
-        bool urt_rw_ap_serves(ubyte vif_idx, const(ubyte)* mac);
+    version (BekenRadio)
+    {
+        int urt_rw_transfer_four_address(ubyte vif_idx, ubyte sta_idx, const(ubyte)* buf, uint len);
+        void urt_rw_set_four_address_uplink(ubyte sta_idx);
+        ubyte urt_rw_rx_station();
+    }
     int urt_rw_classify(const(KeMsg)* m);
     void urt_rw_add_if_cfm(const(KeMsg)* m, ubyte* status, ubyte* vif_idx);
     void urt_rw_scanu_start_cfm(const(KeMsg)* m, ubyte* status, ubyte* vif_idx);
@@ -1593,24 +1683,10 @@ void ethernet_input(uint iface, Page* pages)
     _rssi = urt_rw_get_rssi();
     if (ap)
     {
-        version (BekenRadio)
-            if (!ap_security.permit_rx(slot, frame))
-            {
-                page_free(frame_page);
-                return;
-            }
-        _ap_ops.note_rx(frame.ptr + 6);
-        static if (wifi_max_ap_clients > 1)
+        if (!_ap_ops.receive(slot, frame))
         {
-            // The MAC leaves frames between two clients to the host.
-            immutable direct = urt_rw_ap_serves(cast(ubyte)iface, frame.ptr);
-            if (direct || frame[0] & 1)
-                wifi_hw_tx(0, vif, frame);
-            if (direct)
-            {
-                page_free(frame_page);
-                return;
-            }
+            page_free(frame_page);
+            return;
         }
     }
     if (sta && frame[12] == 0x88 && frame[13] == 0x8E)
@@ -1850,6 +1926,8 @@ public MonoTime wifi_hw_service_deadline(ubyte port)
         MonoTime radio = radio_deadline();
         if (radio && (!next || radio < next))
             next = radio;
+        if (_announce_at && (!next || _announce_at < next))
+            next = _announce_at;
     }
     if (_ap_ops)
     {
@@ -2190,7 +2268,51 @@ void sta_connected()
     _sta_state = StaState.connected;
     _sta_status = StaStatus.connected;
     _deadline = MonoTime.init;
+    version (BekenRadio)
+    {
+        urt_rw_set_four_address_uplink(no_vif);
+        _uplink_bridges = false;
+        _announcements = _sta_four_address ? 4 : 0;
+        _announce_at = _sta_four_address ? getTime() : MonoTime.init;
+    }
     push_event(WifiEventRecord(WifiEvent.sta_connected));
+}
+
+version (BekenRadio)
+{
+    import urt.driver.four_address : announcement;
+
+    // An access point only learns that a client bridges from a four-address frame, and may still be finishing the login
+    // when this one arrives. It answers in kind if it is ours. The type is for experiments, so others ignore it.
+    void announce(MonoTime now)
+    {
+        _announce_at = MonoTime.init;
+        if (_sta_state != StaState.connected || !_announcements)
+            return;
+        if (--_announcements)
+            _announce_at = now + 300.msecs;
+        send_announcement(_sta_vif, _sta_ap_idx, _supp.fourway.bssid, _supp.own_mac);
+    }
+
+    void send_announcement(ubyte vif, ubyte station, ref const ubyte[6] to, ref const ubyte[6] from)
+    {
+        const frame = announcement(to, from);
+        urt_rw_transfer_four_address(vif, station, frame.ptr, frame.length);
+    }
+
+    extern(C) void urt_four_address_heard(ubyte station, bool encrypted)
+    {
+        if (_sta_state == StaState.connected && station == _sta_ap_idx)
+        {
+            if (!_sta_four_address || (!encrypted && _supp.profile.key_mgmt == WpaKeyMgmt.wpa2_psk))
+                return;
+            _announcements = 0;
+            _uplink_bridges = true;
+            urt_rw_set_four_address_uplink(station);
+        }
+        else if (_ap_ops)
+            _ap_ops.bridging(station, encrypted);
+    }
 }
 
 bool mac_confirmation(OwRwMsg kind)

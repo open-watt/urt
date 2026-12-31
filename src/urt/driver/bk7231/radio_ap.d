@@ -121,6 +121,9 @@ bool prepare_security(ubyte ap, ref const WifiApConfig cfg, const(ubyte)[6] mac)
     }
 }
 
+bool secured(ubyte ap)
+    => aps[ap].secured;
+
 bool deriving(ubyte ap)
     => aps[ap].deriving;
 
@@ -185,11 +188,11 @@ bool permit_tx(ubyte ap, const(ubyte)[] frame)
     return false;
 }
 
-bool permit_rx(ubyte ap, const(ubyte)[] frame)
+bool permit_rx(ubyte ap, const(ubyte)[6] sender, const(ubyte)[] frame)
 {
     if (!aps[ap].secured)
         return true;
-    auto c = find(frame[6 .. 12]);
+    auto c = find(sender);
     if (!c || c.ap != ap)
         return false;
     if (frame[12] != 0x88 || frame[13] != 0x8e)
@@ -423,7 +426,7 @@ else unittest
             length = 0;
             assert(sta.handle_eapol(packet[14 .. outgoing]));
             outgoing = 0;
-            assert(length > 14 && !permit_rx(ap, response[0 .. length]));
+            assert(length > 14 && !permit_rx(ap, response[6 .. 12], response[0 .. length]));
         }
 
         bool passes()
@@ -433,7 +436,7 @@ else unittest
             data[6 .. 12] = mac[];
             data[12] = 8;
             immutable tx = permit_tx(ap, data[]);
-            assert(tx == permit_rx(ap, data[]));
+            assert(tx == permit_rx(ap, data[6 .. 12], data[]));
             return tx;
         }
     }

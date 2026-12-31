@@ -30,6 +30,7 @@
 #include "hal_machw.h"
 #include "phy.h"
 #include "txl_cntrl.h"
+#include "txl_buffer.h"
 #include "rxl_cntrl.h"
 #include "rx_swdesc.h"
 #include "hal_desc.h"
@@ -203,6 +204,26 @@ static void keep_lowest_rate(struct txdesc *txdesc)
     txdesc->umac.buf_control = &controls[station];
 }
 
+#if CFG_SOC_NAME == SOC_BK7238
+_Static_assert(offsetof(struct txdesc, host.pn) == 34 && offsetof(struct key_info_tag, tx_pn) == 72, "librwnx packet number ABI");
+_Static_assert(NX_TXDESC_CNT2 <= TX_MIN_DOWNLOAD_CNT, "a full queue would encrypt frames after they were queued");
+
+/* When a station does not acknowledge a frame the library queues it again with the packet number it had. The station takes
+ * it for a replay if a later frame has arrived since. The library encrypts the repeat with the station's present key before
+ * the push returns, so the new number comes from that key. */
+static void renew_packet_number(struct txdesc *txdesc)
+{
+    if (!(txdesc->host.flags & TXU_CNTRL_RETRY) || txdesc->host.staid >= NX_REMOTE_STA_MAX)
+        return;
+    struct key_info_tag **current = sta_info_tab[txdesc->host.staid].sta_sec_info.cur_key;
+    struct key_info_tag *key = current ? *current : NULL;
+    if (!key)
+        return;
+    const uint64_t number = ++key->tx_pn;
+    os_memcpy(txdesc->host.pn, &number, 6);
+}
+#endif
+
 /* The library resets the MAC when it finds it stuck, and would drop the frames that were waiting. */
 static struct co_list held_frames;
 static bool holding_frames;
@@ -252,6 +273,9 @@ bool __wrap_txl_cntrl_push(struct txdesc *txdesc, uint8_t access_category)
 {
 #if defined(BEKEN_NATIVE)
     keep_lowest_rate(txdesc);
+#if CFG_SOC_NAME == SOC_BK7238
+    renew_packet_number(txdesc);
+#endif
     txdesc->host.access_category = access_category;
 #endif
     if (tx_confirming)

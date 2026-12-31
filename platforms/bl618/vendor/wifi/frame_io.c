@@ -342,6 +342,45 @@ int bl618_send_ethernet(const uint8_t address[6], const void *data, uint16_t len
     return result;
 }
 
+/* The radio passes on and forwards data from a client that has not logged in. Until
+ * then, take only login frames meant for us. */
+extern const uint8_t sta_info_tab[][560];
+extern int __real_rxu_cntrl_frame_handle(void *frame);
+
+static bool is_login(const uint8_t *header)
+{
+    static const uint8_t eapol[] = { 0xaa, 0xaa, 3, 0, 0, 0, 0x88, 0x8e };
+    enum { QOS = 0x80, TO_DS = 1, FROM_DS = 2, PROTECTED = 0x40, HT_CONTROL = 0x80, AGGREGATE = 0x80 };
+    unsigned length = 24;
+    if (header[1] & TO_DS && memcmp(header + 4, header + 16, 6))
+        return false;
+    if ((header[1] & (TO_DS | FROM_DS)) == (TO_DS | FROM_DS))
+        length += 6;
+    if (header[0] & QOS) {
+        if (header[length] & AGGREGATE)
+            return false;
+        length += header[1] & HT_CONTROL ? 6 : 2;
+    }
+    if (header[1] & PROTECTED)
+        length += 8;
+    return !memcmp(header + length, eapol, sizeof(eapol));
+}
+
+int __wrap_rxu_cntrl_frame_handle(void *frame)
+{
+    enum { DATA_BUFFER = 28, STATUS = 84, KNOWN_STATION = 1 << 25, PORT = 52, PORT_OPEN = 2,
+           TYPE = 0x0c, DATA = 0x08 };
+    const uint8_t *descriptor = frame;
+    const uint32_t status = *(const uint32_t *)(descriptor + STATUS);
+    if (status & KNOWN_STATION) {
+        const uint8_t *header = (*(const uint8_t *const *const *)(descriptor + DATA_BUFFER))[2];
+        const uint8_t station = (status >> 15 & 0x3ff) - 8;
+        if ((header[0] & TYPE) == DATA && sta_info_tab[station][PORT] != PORT_OPEN && !is_login(header))
+            return 0;
+    }
+    return __real_rxu_cntrl_frame_handle(frame);
+}
+
 /* The radio neither sends nor confirms a frame from a station that has left its
  * network, and the key exchange waits for that confirmation without a timeout. */
 typedef void (*sent_fn)(struct pbuf *frame, unsigned status, void *context);

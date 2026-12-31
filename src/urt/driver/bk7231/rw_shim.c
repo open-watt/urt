@@ -148,6 +148,7 @@ static bool tx_tracking;
 static bool tx_admitted;
 static bool tx_confirming;
 static int8_t rx_rssi;
+static uint8_t rx_station;
 
 int urt_rw_receive(void)
 {
@@ -244,6 +245,7 @@ uint8_t __wrap_me_check_rc(uint8_t sta_idx, bool *tx_ampdu)
 uint32_t __wrap_rwm_upload_data(RW_RXIFO_PTR rx_info)
 {
     rx_rssi = rx_info->rssi;
+    rx_station = rx_info->sta_idx;
     return __real_rwm_upload_data(rx_info);
 }
 
@@ -352,6 +354,26 @@ int urt_rw_transfer(uint8_t vif_idx, uint8_t *buf, uint32_t len)
     return tx_admitted ? 0 : -1;
 }
 
+#if defined(BEKEN_NATIVE)
+/* rwm_transfer chooses the station by the frame's destination, which here may be a device behind it. */
+int urt_rw_transfer_four_address(uint8_t vif_idx, uint8_t sta_idx, uint8_t *buf, uint32_t len)
+{
+    MSDU_NODE_T *node = rwm_tx_node_alloc(len);
+    if (!node)
+        return -1;
+    rwm_tx_msdu_renew(buf, len, node->msdu_ptr);
+    node->vif_idx = vif_idx;
+    node->sta_idx = sta_idx;
+    node->sync = 0;
+    node->args = NULL;
+    tx_admitted = false;
+    tx_tracking = true;
+    rwm_transfer_node(node, TXU_CNTRL_USE_4ADDR);
+    tx_tracking = false;
+    return tx_admitted ? 0 : -1;
+}
+#endif
+
 int urt_rw_send_login(uint8_t vif_idx, uint8_t *buf, uint32_t len)
 {
     tx_confirming = true;
@@ -363,6 +385,11 @@ int urt_rw_send_login(uint8_t vif_idx, uint8_t *buf, uint32_t len)
 int8_t urt_rw_get_rssi(void)
 {
     return rx_rssi;
+}
+
+uint8_t urt_rw_rx_station(void)
+{
+    return rx_station;
 }
 
 int urt_rw_connect(uint8_t vif_idx, const uint8_t *ssid, uint8_t ssid_len, const uint8_t *bssid, const uint8_t *ie, uint16_t ie_len, int psk, int8_t *rssi, uint8_t *channel)
@@ -471,16 +498,43 @@ static bool is_ours(const struct mac_hdr *header, uint32_t status)
     return vif_get_entry_by_mac_addr((struct mac_addr *)&header->addr1) != NULL;
 }
 
+extern void urt_four_address_heard(uint8_t station, bool encrypted, bool broadcast);
+extern bool urt_ignores_broadcast(uint8_t station, const uint8_t *source);
+
+/* An access point may also send its broadcasts with four addresses to each client that bridges. Such a client then ignores
+ * the ordinary ones. */
+static bool is_repeated(const struct mac_hdr *header, uint32_t status)
+{
+    if ((header->fctl & MAC_FCTRL_TYPE_MASK) != MAC_FCTRL_DATA_T || !(header->fctl & MAC_FCTRL_FROMDS))
+        return false;
+    const bool four_address = (header->fctl & MAC_FCTRL_TODS) != 0;
+    if (!four_address && !(*(const uint8_t *)&header->addr1 & 1))
+        return false;
+    const struct sta_info_tag *sender = sta_mgmt_get_sta((const uint8_t *)&header->addr2);
+    if (!sender)
+        return false;
+    const uint8_t *third = (const uint8_t *)&header->addr3; /* the destination with four addresses, the source with three */
+    if (!four_address)
+        return urt_ignores_broadcast(sender->staid, third);
+    urt_four_address_heard(sender->staid, (status & RX_HD_DECRSTATUS) == RX_HD_DECR_CCMPSUCCESS, third[0] & 1);
+    return false;
+}
+
 uint8_t __wrap_rxu_cntrl_frame_handle(struct rx_swdesc *frame)
 {
     const struct rx_hd *descriptor = &frame->dma_hdrdesc->hd;
-    if (tapping && (descriptor->statinfo & RX_HD_SUCCESS))
+    if (descriptor->statinfo & RX_HD_SUCCESS)
     {
         const struct rx_pbd *part = (const struct rx_pbd *)descriptor->first_pbd_ptr;
-        urt_raw_rx_frame(part, descriptor->frmlen, (int8_t)(descriptor->recvec1c >> 24));
-        if (part && (part->bufstatinfo & RX_PD_DONE) && descriptor->frmlen >= offsetof(struct mac_hdr, addr3) &&
-            !is_ours((const struct mac_hdr *)part->datastartptr, descriptor->statinfo))
-            return 0;
+        if (tapping)
+            urt_raw_rx_frame(part, descriptor->frmlen, (int8_t)(descriptor->recvec1c >> 24));
+        if (part && (part->bufstatinfo & RX_PD_DONE) && descriptor->frmlen >= offsetof(struct mac_hdr, addr3))
+        {
+            const struct mac_hdr *header = (const struct mac_hdr *)part->datastartptr;
+            if ((tapping && !is_ours(header, descriptor->statinfo)) ||
+                (descriptor->frmlen >= sizeof(struct mac_hdr) && is_repeated(header, descriptor->statinfo)))
+                return 0;
+        }
     }
     return __real_rxu_cntrl_frame_handle(frame);
 }

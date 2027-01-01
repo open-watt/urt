@@ -18,7 +18,7 @@ nothrow @nogc:
 
 bool ble_hw_open(uint port, ref const BLEConfig cfg)
 {
-    if (port || opened || urt_hci_open(&signal) != 0)
+    if (port || opened || urt_hci_open(&urt_hci_ready) != 0)
         return false;
     opened = true;
     host_start(&send);
@@ -95,7 +95,7 @@ extern(C) int urt_hci_send(const(ubyte)* packet, uint length);
 extern(C) ubyte* urt_hci_take();
 extern(C) void urt_hci_free(ubyte* packet);
 
-extern(C) void signal()
+extern(C) void urt_hci_ready()
 {
     if (ready)
         ready();

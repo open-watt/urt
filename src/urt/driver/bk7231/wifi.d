@@ -530,18 +530,10 @@ bool wifi_hw_service(ubyte port, size_t budget)
     if (_sta_state == StaState.deriving)
         _sta_ops.derive();
 
-    while (served < budget)
+    while (_rx_pending && served < budget)
     {
-        int arg = 0;
-        {
-            auto guard = irq_critical();
-            if (_rx_pending == 0)
-                break;
-            arg = _rx_args[_rx_tail];
-            _rx_tail = (_rx_tail + 1) % _rx_args.length;
-            --_rx_pending;
-        }
-        rxl_cntrl_evt(arg);
+        _rx_pending = false;
+        rxl_cntrl_evt(0);
         if (epoch != _service_epoch)
             return _open && needs_service_wake();
         ++served;
@@ -591,7 +583,7 @@ bool wifi_hw_service(ubyte port, size_t budget)
         }
         ++served;
     }
-    return (budget && served == budget) || !_events.empty || _rx_pending != 0 || _raw_rx_head !is null || _sta_state == StaState.deriving;
+    return (budget && served == budget) || !_events.empty || _rx_pending || _raw_rx_head !is null || _sta_state == StaState.deriving;
 }
 
 private:
@@ -1001,9 +993,7 @@ __gshared
 
     WifiRxCallback _rx_cb;
     uint _rx_drops;
-    int[2] _rx_args;
-    ubyte _rx_tail;
-    ubyte _rx_pending;
+    bool _rx_pending;
 
     WifiRawRxCallback _raw_rx_cb;
     Page* _raw_rx_head;
@@ -1313,7 +1303,6 @@ void mac_reset()
     _sta_vif = no_vif;
     _scanning = false;
     _rx_pending = 0;
-    _rx_tail = 0;
     if (_sta_ops)
         _sta_ops.stop();
     _rssi = 0;
@@ -1736,24 +1725,16 @@ extern(C) void __wrap_bmsg_null_sender()
         _ready_cb();
 }
 
-extern(C) void __wrap_bmsg_rx_sender(void* arg)
+// The MAC sends this for each batch it receives, and again itself while frames are left, so one flag loses none.
+extern(C) void __wrap_bmsg_rx_sender(void*)
 {
-    {
-        auto guard = irq_critical();
-        if (_rx_pending < 2)
-        {
-            _rx_args[(_rx_tail + _rx_pending) % _rx_args.length] = cast(int)cast(size_t)arg;
-            ++_rx_pending;
-        }
-        else
-            ++_rx_drops;
-    }
+    _rx_pending = true;
     if (_ready_cb)
         _ready_cb();
 }
 
 extern(C) int __wrap_bmsg_is_empty()
-    => _rx_pending == 0 ? 1 : 0;
+    => _rx_pending ? 0 : 1;
 
 extern(C) void urt_log_vendor(const(char)* msg, size_t len) nothrow @nogc
 {

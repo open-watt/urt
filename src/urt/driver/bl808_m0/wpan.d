@@ -5,7 +5,7 @@ module urt.driver.bl808_m0.wpan;
 version (BL808Wpan):
 
 import core.volatile : volatileLoad, volatileStore;
-import urt.driver.bl808_m0.wifi : beacon_clock, library_acquire, library_release, library_service, LibraryUser;
+import urt.driver.bl808_m0.wifi : library_acquire, library_release, library_service, LibraryUser;
 version (WifiMacOwn)
     import urt.driver.bl808_m0.wifi_radio : wifi_in_use, wifi_pause, wifi_pause_expired, wifi_resume;
 import urt.driver.bl_common.identity : chip_mac_address;
@@ -417,9 +417,9 @@ __gshared uint free_stuck = 1;
 __gshared bool sending, restart_wanted;
 __gshared uint switched_at, answered_at;
 // Trial: the Wi-Fi clock at the answer, which shows how near the beacon was, and the turn around it.
-__gshared uint[6] answer_times;     // Wi-Fi clock in us, last beacon, turn's start, answer, turn's end, extensions
+__gshared uint[6] answer_times;     // Wi-Fi clock in us, reservation beyond the turn, turn's start, answer, turn's end, extensions
 __gshared uint[6][32] stuck_log;
-__gshared uint[32] beacon_hist;     // answers by the time since the last beacon, 3200 us each
+__gshared uint extend_by = 40, reserve_more = 1000;     // 16 us symbols, us
 
 /// The longest frame is 266 symbols, and the start stays readable after a frame that failed.
 bool hearing()
@@ -437,7 +437,7 @@ void take_turn()
         ++extensions;
         ++extended;
         answer_times[5] = extensions;
-        set_alarm(32);
+        set_alarm(extend_by);
         return;
     }
     extensions = 0;
@@ -462,7 +462,7 @@ void take_turn()
             asked = true;
             asked_at = peek(0x2c000040);
             set_alarm(patience);
-            wifi_pause(turns[1] * 16 + 1000, &wifi_paused);
+            wifi_pause(turns[1] * 16 + reserve_more, &wifi_paused);
             return;
         }
         if (asked && !listening)
@@ -770,10 +770,9 @@ int lmac154_writeTxAckFrame(const(ubyte)* frame, int length)
         if (wifi_in_use())
         {
             answer_times[0] = peek(0x24b00120);
-            answer_times[1] = beacon_clock;
-            const since = (answer_times[0] - beacon_clock) / 3200;
-            ++beacon_hist[since < 31 ? since : 31];
         }
+    version (WifiMacOwn)
+        answer_times[1] = reserve_more;
     answer_times[2] = switched_at;
     answer_times[3] = answered_at;
     return 0;

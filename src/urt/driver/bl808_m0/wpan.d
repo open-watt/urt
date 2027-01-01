@@ -250,7 +250,6 @@ private:
 
 enum uint irq_line = 64;
 enum uint tx_buffer = 0x2c000200, rx_buffer = 0x2c000400, buffer_length = 0xfc;
-enum uint ack_start = 7;            // 16 us symbols
 enum uint start_now = 1 << 0, at_set_time = 3 << 1;
 enum byte max_power = 14;           // dBm
 enum uint max_backoffs = 4;         // macMaxCsmaBackoffs
@@ -381,15 +380,25 @@ void dump(const(char)[] stage)
         " ", peek(0x2c0000b4), " ", peek(0x2c0000bc), " ", peek(0x2c0000c0), " ", peek(0x2c0000c4), " ", peek(0x2c0000c8), " ", peek(0x2c0000e4), " ", peek(0x2c0000fc), " ", peek(0x2c000104), " ", peek(0x2c000180));
 }
 
-__gshared uint entered_at;
-__gshared uint[32] entry_hist, start_hist;     // symbols after the frame's end
-__gshared uint[3] ack_times;
+// Trial: how long after the interrupt an acknowledgement starts.
+__gshared uint ack_wait = 60 * 320;             // processor cycles
+__gshared uint entered_at, ack_ready_most;
+__gshared uint[8][8] ack_times;
+
+uint cycles()
+{
+    uint now = void;
+    asm @nogc nothrow { "rdcycle %0" : "=r" (now); }
+    return now;
+}
 
 void count_interrupt(uint irq)
 {
     ++interrupts;
-    entered_at = peek(0x2c000040);
+    entered_at = cycles();
     const cause = peek(0x2c000030);
+    if (cause & 1 << 21)
+        ack_times[answered % 8] = [peek(0x2c000040), peek(0x2c000044), peek(0x2c000050), peek(0x2c000054), peek(0x2c000060), cause, 0, 0];
     foreach (i, ref n; causes)
         n += cause >> i & 1;
     if (cause & 1 << 28)
@@ -738,13 +747,12 @@ int lmac154_writeTxAckFrame(const(ubyte)* frame, int length)
     if (LMAC154_SET_MPDU(frame, length) < 0)
         return -1;
     // The frame leaves about 83 us after the start.
-    const received_at = peek(0x2c000054);
-    const entry = entered_at - received_at;
-    ++entry_hist[entry < 31 ? entry : 31];
-    while (peek(0x2c000040) - received_at < ack_start) {}
-    const start = peek(0x2c000040) - received_at;
-    ++start_hist[start < 31 ? start : 31];
-    ack_times = [received_at, entered_at, received_at + start];
+    const ready = cycles() - entered_at;
+    if (ready > ack_ready_most)
+        ack_ready_most = ready;
+    while (cycles() - entered_at < ack_wait) {}
+    ack_times[answered % 8][6] = ready;
+    ack_times[answered % 8][7] = cycles() - entered_at;
     auto control = cast(uint*)0x2c0000b4;
     volatileStore(control, (volatileLoad(control) & ~at_set_time) | start_now);
     ++answered;

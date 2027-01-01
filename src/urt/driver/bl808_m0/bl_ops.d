@@ -32,8 +32,13 @@ void wifi_set_ready_callback(WifiReadyHandler cb)
         cb();
 }
 
+__gshared uint trial_ready;
+__gshared bool trial_called;
+
 void wifi_signal_ready()
 {
+    ++trial_ready;
+    trial_called = true;
     auto cb = cast(WifiReadyHandler)atomicLoad!(MemoryOrder.seq)(_wifi_ready_callback_bits);
     if (cb !is null)
         cb();

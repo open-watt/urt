@@ -9,7 +9,7 @@ module urt.driver.bl808_m0.wifi_radio;
 version (BL808_M0):
 version (WifiMacOwn):
 
-import urt.driver.bl808_m0.bl_ops : wifi_set_ready_callback, wifi_signal_ready;
+import urt.driver.bl808_m0.bl_ops : trial_called, wifi_set_ready_callback, wifi_signal_ready;
 import urt.driver.bl808_m0.frame;
 import urt.driver.bl808_m0.rates : RateChoice;
 import urt.driver.bl808_m0.wifi;
@@ -38,6 +38,13 @@ enum wifi_has_four_address = true;
 enum bool wifi_ap_follows_sta_channel = true;
 
 static assert(check_radio!WifiRadio);
+
+// Trial: calls of advance() after a ready callback and without one, and the frames that each found.
+__gshared uint[2] trial_advances, trial_frames;
+__gshared uint[3] trial_returns;     // zero, a number, uint.max
+__gshared uint[4] trial_lowered;     // the same when a link went down
+__gshared uint[4] trial_queued;      // steps, frames to send, frames received, when stop() came
+private __gshared uint trial_polled;
 
 void wifi_hw_set_ready_callback(WifiReadyCallback callback)
 {
@@ -92,6 +99,7 @@ nothrow @nogc:
     {
         if (!_open || _closing)
             return;
+        trial_queued = [_step_count, _pending, _arrived_count, _item_count];
         running = false;
         _closing = true;
         _deadline = getTime() + seconds(2);
@@ -115,6 +123,9 @@ nothrow @nogc:
 
     uint advance()
     {
+        trial_polled = !trial_called;
+        trial_called = false;
+        ++trial_advances[trial_polled];
         if (!_open)
             return 100;
         foreach (_; 0 .. 8)
@@ -150,7 +161,9 @@ nothrow @nogc:
             _scan_ended = false;
             _events.scan_done(!_scan_failed);
         }
-        if (_messages || _arrived_count || _done != none)
+        const work = _messages || _arrived_count || _done != none, soon = _closing || _step_count || _awaited || _scanning || _first != none;
+        ++trial_returns[work ? 0 : soon ? 1 : 2];
+        if (work)
             return 0;
         // The library's answer raises an interrupt, and this only bounds the wait for one that is lost.
         return _closing || _step_count || _awaited || _scanning || _first != none ? 10 : uint.max;
@@ -219,6 +232,7 @@ nothrow @nogc:
     void lower_link(uint link)
     {
         Link* l = &_links[link];
+        trial_lowered = [_step_count, _pending, _arrived_count, _item_count];
         l.raised = false;
         l.group_keyed = false;
         if (l.index == monitor_link)
@@ -1323,6 +1337,7 @@ private:
         }
         _items[slot] = item;
         ++_item_count;
+        ++trial_frames[trial_polled];
         _arrived[(_arrived_first + _arrived_count++) % $] = cast(ubyte)slot;
         wifi_signal_ready();
     }

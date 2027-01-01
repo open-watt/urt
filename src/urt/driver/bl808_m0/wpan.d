@@ -381,7 +381,7 @@ void dump(const(char)[] stage)
         " ", peek(0x2c0000b4), " ", peek(0x2c0000bc), " ", peek(0x2c0000c0), " ", peek(0x2c0000c4), " ", peek(0x2c0000c8), " ", peek(0x2c0000e4), " ", peek(0x2c0000fc), " ", peek(0x2c000104), " ", peek(0x2c000180));
 }
 
-__gshared uint received_at, too_late;
+__gshared uint received_at, too_late, missed;
 
 void count_interrupt(uint irq)
 {
@@ -396,12 +396,15 @@ void count_interrupt(uint irq)
     entry = [peek(0x2c000040), peek(0x2c000044), cause];
     foreach (i, ref n; causes)
         n += cause >> i & 1;
-    if (cause & 1 << 28)
-        answering = sending = false;
     if (cause & (1 << 26 | 1 << 27 | 1u << 31))
         abort_log[aborts++ % 8] = [peek(0x2c000040), cause, switched_at, answered_at, listening | answering << 1, peek(0x2c000180)];
     handler(irq);
-    // The library clears every cause it finds, and with it an alarm that came after the look above.
+    // The library clears every cause it finds, and with it an alarm or a finished send that came after the look above.
+    if (sending && cast(int)(peek(0x2c000060) - answered_at) >= 0)
+    {
+        missed += !(cause & 1 << 28);
+        answering = sending = false;
+    }
     if (cast(int)(peek(0x2c000040) - alarm_at) >= 0)
     {
         lost_alarms += !(cause & 1 << turn_alarm);

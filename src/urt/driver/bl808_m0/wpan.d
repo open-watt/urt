@@ -410,18 +410,26 @@ enum uint turn_alarm = 5;
 __gshared uint[2] turns = [312, 500];   // 16 us symbols for Wi-Fi, then 802.15.4
 __gshared uint vary = 127, random = 1;
 __gshared bool listening, answering;
-__gshared uint finish_first = 1, extensions, extended, aborts;
+__gshared uint finish_first = 1, finish_hearing = 1, heard_out, extensions, extended, aborts;
 __gshared uint[6][8] abort_log;     // time, cause, last switch, last answer, listening, sharing register
 __gshared uint alarm_at, lost_alarms, late_answers, answer_late, unfinished, freed;
 __gshared uint free_stuck = 1;
 __gshared bool sending, restart_wanted;
 __gshared uint switched_at, answered_at;
 
+/// The longest frame is 266 symbols, and the start stays readable after a frame that failed.
+bool hearing()
+{
+    const started = peek(0x2c000050);
+    return finish_hearing && cast(int)(started - received_at) > 0 && peek(0x2c000040) - started < 280;
+}
+
 void take_turn()
 {
     // Trial: taking the radio away from a frame that is being sent may leave it stuck.
-    if (listening && finish_first && (answering || transmitting) && extensions < 8)
+    if (listening && finish_first && (answering || transmitting || hearing()) && extensions < 8)
     {
+        heard_out += !extensions && !answering && !transmitting;
         ++extensions;
         ++extended;
         set_alarm(32);

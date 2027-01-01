@@ -2508,45 +2508,82 @@ int urt_eth_adjust_frequency(int32_t ppb)
 
 #endif // OW_USE_ETHERNET
 
-// -- BLE (NimBLE) wrappers --
+// -- Bluetooth controller, over its in-memory HCI --
 
-#if CONFIG_BT_ENABLED && CONFIG_BT_NIMBLE_ENABLED
-#include "nimble/nimble_port.h"
-#include "nimble/nimble_port_freertos.h"
-#include "host/ble_hs.h"
-#include "host/ble_gap.h"
+#if CONFIG_BT_ENABLED
+#include <stdlib.h>
+#include "esp_bt.h"
+#include "freertos/queue.h"
 
-static void urt_nimble_host_task(void *param)
+static QueueHandle_t urt_hci_queue;
+static void (*urt_hci_wake)(void);
+
+static void urt_hci_sendable(void)
 {
-    (void)param;
-    nimble_port_run();
-    nimble_port_freertos_deinit();
+    urt_hci_wake();
 }
 
-int urt_ble_init(void)
+static int urt_hci_received(uint8_t *data, uint16_t length)
 {
-    int rc = nimble_port_init();
-    if (rc != 0)
-        return rc;
-    nimble_port_freertos_init(urt_nimble_host_task);
+    uint8_t *packet = malloc(length + 2);
+    if (!packet)
+        return 0;
+    packet[0] = length;
+    packet[1] = length >> 8;
+    memcpy(packet + 2, data, length);
+    if (xQueueSend(urt_hci_queue, &packet, 0) != pdTRUE)
+        free(packet);
+    else
+        urt_hci_wake();
     return 0;
 }
 
-int urt_ble_deinit(void)
+int urt_hci_open(void (*wake)(void))
 {
-    int rc = nimble_port_stop();
-    if (rc != 0)
-        return rc;
-    nimble_port_deinit();
-    return 0;
+    static const esp_vhci_host_callback_t callbacks = { .notify_host_send_available = urt_hci_sendable, .notify_host_recv = urt_hci_received };
+    esp_bt_controller_config_t config = BT_CONTROLLER_INIT_CONFIG_DEFAULT();
+    if (!urt_hci_queue)
+        urt_hci_queue = xQueueCreate(32, sizeof(uint8_t *));
+    if (!urt_hci_queue)
+        return -1;
+    urt_hci_wake = wake;
+    if (esp_bt_controller_init(&config) != ESP_OK)
+        return -1;
+    if (esp_bt_controller_enable(ESP_BT_MODE_BLE) == ESP_OK && esp_vhci_host_register_callback(&callbacks) == ESP_OK)
+        return 0;
+    esp_bt_controller_disable();
+    esp_bt_controller_deinit();
+    return -1;
 }
 
-#else // !BT_NIMBLE
+uint8_t *urt_hci_take(void)
+{
+    uint8_t *packet;
+    return xQueueReceive(urt_hci_queue, &packet, 0) == pdTRUE ? packet : NULL;
+}
 
-int urt_ble_init(void) { return -1; }
-int urt_ble_deinit(void) { return 0; }
+void urt_hci_free(uint8_t *packet)
+{
+    free(packet);
+}
 
-#endif // CONFIG_BT_NIMBLE_ENABLED
+void urt_hci_close(void)
+{
+    esp_bt_controller_disable();
+    esp_bt_controller_deinit();
+    for (uint8_t *packet; (packet = urt_hci_take()); )
+        free(packet);
+}
+
+int urt_hci_send(const uint8_t *packet, unsigned length)
+{
+    if (!esp_vhci_host_check_send_available())
+        return 0;
+    esp_vhci_host_send_packet((uint8_t *)packet, length);
+    return 1;
+}
+
+#endif // CONFIG_BT_ENABLED
 
 // -- CAN (TWAI) driver --
 

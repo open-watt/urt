@@ -9,7 +9,7 @@ import urt.driver.bl808_m0.wifi_pm;
 version (WifiMacOwn) import urt.driver.bl808_m0.wifi_radio : radio_message, radio_sent;
 import urt.driver.bl808_m0.wifi_wpa;
 import urt.attribute : fast_data, section;
-import urt.driver.vendor_tasks : service_tasks, Task, task_create;
+import urt.driver.vendor_tasks : service_tasks, Task, task_create, task_notify;
 import urt.mem.alloc : alloc, free;
 import urt.driver.wifi;
 import urt.driver.wpa.eapol;
@@ -148,7 +148,7 @@ package bool bring_up()
     trial_since = mtime_read();
     scope (exit)
         trial_since = 0;
-    import urt.driver.irq : irq_handler_set, irq_line_enable;
+    import urt.driver.irq : irq_global_disable, irq_global_set, irq_handler_set, irq_line_enable;
 
     enum uint GLB_WIFI_PLL_CFG0 = 0x2000_0810;
     enum uint PU_WIFIPLL_POSTDIV = 1u << 4;
@@ -226,13 +226,24 @@ package bool bring_up()
     trial_mark('b', 5);
     if (trial_started)
     {
+        import urt.driver.bl618.timer : mtime_read;
+        import urt.driver.bl808_m0.bl_ops : ke_env, trial_dump;
+        trial_dump(1, cast(void*)0x2480_0100, 8);
+        trial_dump(2, cast(void*)0x2491_0000, 8);
+        trial_dump(3, cast(void*)0x24B0_8068, 8);
+        trial_dump(4, ke_env.ptr, 8);
+        trial_mark('x', 0x20);
+        task_notify(_wifi_task);        // whatever it still has from before the stop
+        service_tasks();
+        trial_dump(5, ke_env.ptr, 8);
+        trial_mark('x', 0x21);
+        const masked = irq_global_disable();
+        const start = mtime_read();
         const idle = soft_reset();
-        trial_mark('x', idle ? 0x10 : 0x11);
-        if (!idle)
-        {
-            reset_block();
-            trial_mark('x', soft_reset() ? 0x12 : 0x13);
-        }
+        const took = cast(uint)(mtime_read() - start);
+        irq_global_set(masked);
+        trial_dump(6, &took, 1);
+        trial_mark('x', idle ? 0x22 : 0x23);
     }
     trial_started = true;
     if (bl_send_reset(&_bl_hw) != 0)

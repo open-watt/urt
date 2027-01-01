@@ -48,6 +48,50 @@ void wifi_hw_set_ready_callback(WifiReadyCallback callback)
 ref WifiRadio wifi_radio(uint)
     => _radio;
 
+// Trial: 0 pauses without a word, 1 holds data back, 2 also reserves the channel.
+__gshared uint pause_mode = 2;
+__gshared uint pause_control = 1 << 28;     // leaves the duration in the frame alone
+__gshared uint[4] pause_counts;             // asked, reserved, no buffer, refused
+private __gshared uint _pause_length;
+private __gshared void function() nothrow @nogc _paused;
+private __gshared bool _holding, _pause_wanted;
+
+bool wifi_in_use()
+{
+    if (!_radio._open)
+        return false;
+    if (_radio._scanning || _radio._step_count)
+        return true;
+    foreach (ref link; _radio._links)
+        if (link.raised || link.joined)
+            return true;
+    return false;
+}
+
+/// For the radio that shares the receiver, from its interrupt. Calls back once other stations know to wait, which
+/// can take longer than the caller wants to.
+void wifi_pause(uint microseconds, void function() nothrow @nogc paused)
+{
+    ++pause_counts[0];
+    _pause_length = microseconds;
+    _paused = paused;
+    _holding = pause_mode != 0;
+    _pause_wanted = true;
+    wifi_signal_ready();
+}
+
+/// The caller went ahead without the callback.
+void wifi_pause_expired()
+{
+    _pause_wanted = false;
+}
+
+void wifi_resume()
+{
+    _holding = _pause_wanted = false;
+    wifi_signal_ready();
+}
+
 struct WifiRadio
 {
 nothrow @nogc:
@@ -144,6 +188,7 @@ nothrow @nogc:
         }
         update_rx_filter(_links[monitor].raised, _shared);
         pump();
+        reserve_pause();
         report_sent();
         deliver();
         if (_links[station].beacons_lost)
@@ -1012,7 +1057,7 @@ private:
 
     void pump()
     {
-        bool data_full, management_full;
+        bool data_full = _holding, management_full = _holding;
         foreach (ubyte i, ref link; _links)
             if (link.beacon_due && link.active)
                 link.beacon_due = !give_beacon(i);
@@ -1058,6 +1103,44 @@ private:
         // The library calls back for this frame from now on, and may already do so in here.
         frame.state = State.given;
         return txl_frame_push(descriptor, 3) ? State.given : State.done;
+    }
+
+    // A clear-to-send frame to this radio's own address, which makes every station in range wait.
+    void reserve_pause()
+    {
+        if (!_pause_wanted)
+            return;
+        foreach (ref slot; _tx_slots)
+            if (slot.used)
+                return;
+        ubyte vif = none;
+        foreach (ref link; _links)
+            if (link.active && link.vif != none && txl_cntrl_tx_check(&vif_info_tab[link.vif]))
+                vif = link.vif;
+        _pause_wanted = false;
+        if (pause_mode < 2 || vif == none)
+            return _paused();
+        const ubyte[6] mac = _default_mac;
+        const length = _pause_length;
+        const ubyte[10] frame = [0xc4, 0, cast(ubyte)length, cast(ubyte)(length >> 8), mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]];
+        TxDescriptor* descriptor = library_frame(frame, vif);
+        if (!descriptor)
+        {
+            ++pause_counts[2];
+            return _paused();
+        }
+        descriptor.sent = &pause_sent;
+        descriptor.sent_context = descriptor.hardware;
+        // txl_frame_push would wait for an acknowledgement.
+        descriptor.hardware.next_frame = descriptor.hardware.next_part = 0;
+        descriptor.hardware.acknowledge = 0;
+        descriptor.hardware.control = pause_control;
+        descriptor.hardware.status = 0;
+        if (!txl_cntrl_push_int(descriptor, 0))
+        {
+            ++pause_counts[3];
+            _paused();
+        }
     }
 
     TxDescriptor* library_frame(scope const(ubyte)[] data, ubyte vif)
@@ -1892,11 +1975,18 @@ static assert(TxConfirm.status.offsetof == 16);
 struct TxHardware
 {
     TxConfirm* confirm;
-    uint[4] unused;
+    uint magic;
+    uint next_frame, next_part;
+    uint unused;
     uint start;
     uint end;
     uint length;
+    uint[6] unused2;
+    uint acknowledge;
+    uint control;
+    uint status;
 }
+static assert(TxHardware.acknowledge.offsetof == 56);
 
 struct TxDescriptor
 {
@@ -2025,6 +2115,7 @@ extern(C)
     void txl_cfm_push(TxDescriptor* frame, uint status, uint queue);
     TxDescriptor* txl_frame_get(uint length);
     bool txl_frame_push(TxDescriptor* frame, ubyte queue);
+    bool txl_cntrl_push_int(TxDescriptor* frame, ubyte queue);
 
     int accept(ushort id, void*, ubyte to, ubyte from)
     {
@@ -2046,6 +2137,14 @@ extern(C)
         const slot = cast(ubyte)cast(size_t)context;
         if (_radio._frames[slot].state == State.given)
             _radio.finish(slot, (status & 1 << 23) != 0);
+    }
+
+    void pause_sent(void* context, uint)
+    {
+        // The library keeps these bits for the next frame in this buffer.
+        (cast(TxHardware*)context).control = 0;
+        ++pause_counts[1];
+        _paused();
     }
 
     void beacon_sent(void* context, uint)

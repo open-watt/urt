@@ -6,6 +6,8 @@ version (BL808Wpan):
 
 import core.volatile : volatileLoad, volatileStore;
 import urt.driver.bl808_m0.wifi : wifi_library_up;
+version (WifiMacOwn)
+    import urt.driver.bl808_m0.wifi_radio : wifi_in_use, wifi_pause, wifi_pause_expired, wifi_resume;
 import urt.driver.vendor_tasks : service_tasks;
 import urt.driver.bl_common.identity : chip_mac_address;
 import urt.driver.irq : irq_critical, irq_handler_set, irq_line_disable, irq_line_enable;
@@ -51,6 +53,11 @@ void wpan_hw_close(uint port)
         irq_line_disable(irq_line);
         lmac154_disableRx();
         lmac154_disable1stStack();
+    }
+    version (WifiMacOwn)
+    {
+        asked = false;
+        wifi_resume();
     }
     opened = up = transmitting = done = wifi_idle = false;
     received = null;
@@ -383,14 +390,56 @@ __gshared bool listening;
 
 void take_turn()
 {
+    version (WifiMacOwn)
+    {
+        if (!listening && turns[1] && !asked && wifi_in_use())
+        {
+            // Wi-Fi sends what it has and reserves the channel first. This is how long it may take.
+            asked = true;
+            asked_at = peek(0x2c000040);
+            set_alarm(250);
+            wifi_pause(turns[1] * 16 + 1000, &wifi_paused);
+            return;
+        }
+        if (asked && !listening)
+        {
+            ++forced;
+            wifi_pause_expired();
+        }
+        asked = false;
+        if (listening && !wifi_in_use())
+        {
+            set_alarm(625);
+            return;
+        }
+    }
+    switch_turn();
+}
+
+version (WifiMacOwn)
+{
+    __gshared bool asked;
+    __gshared uint asked_at, forced, waited, longest_wait;
+
+    void wifi_paused()
+    {
+        auto guard = irq_critical();
+        if (!asked || listening || !up)
+            return;
+        asked = false;
+        const wait = peek(0x2c000040) - asked_at;
+        waited += wait;
+        if (wait > longest_wait)
+            longest_wait = wait;
+        switch_turn();
+    }
+}
+
+void switch_turn()
+{
     listening = !turns[0] || (turns[1] && !listening);
     auto priorities = cast(uint*)0x2c000180;
     volatileStore(priorities, (volatileLoad(priorities) & ~0xf) | listening);
-    auto alarm = cast(uint*)0x2c000064 + turn_alarm;
-    const now = peek(0x2c000040);
-    volatileStore(alarm, now - 1);
-    auto mask = cast(uint*)0x2c000020;
-    volatileStore(mask, volatileLoad(mask) | 1 << turn_alarm);
     uint length = turns[listening];
     if (!length)
         length = 625;
@@ -400,7 +449,21 @@ void take_turn()
         random = random * 1_103_515_245 + 12_345;
         length += random >> 16 & vary;
     }
-    volatileStore(alarm, now + length);
+    set_alarm(length);
+    version (WifiMacOwn)
+        if (!listening)
+            wifi_resume();
+}
+
+void set_alarm(uint symbols)
+{
+    auto alarm = cast(uint*)0x2c000064 + turn_alarm;
+    const now = peek(0x2c000040);
+    volatileStore(alarm, now - 1);
+    volatileStore(cast(uint*)0x2c000024, 1 << turn_alarm);
+    auto mask = cast(uint*)0x2c000020;
+    volatileStore(mask, volatileLoad(mask) | 1 << turn_alarm);
+    volatileStore(alarm, now + symbols);
 }
 
 void report()

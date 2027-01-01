@@ -181,6 +181,8 @@ void write_log_from(Source, T...)(Severity severity, Source source, ref T args)
 
 void write_logf_from(Source, T...)(Severity severity, Source source, const(char)[] fmt, ref T args)
 {
+    pragma(inline, true);
+
     FormatArg[T.length] packed = void;
     make_format_args(args, packed.ptr);
     write_source_format(severity, source, fmt, packed.ptr, format_layout!T);

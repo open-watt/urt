@@ -194,6 +194,8 @@ const(char)[] tconcat_impl(const(void)* raw_args, size_t arg_mask)
 
 char[] tformat(Args...)(const(char)[] fmt, ref Args args)
 {
+    pragma(inline, true);
+
     import urt.string.format : format_layout, make_format_args;
 
     FormatArg[Args.length] packed = void;

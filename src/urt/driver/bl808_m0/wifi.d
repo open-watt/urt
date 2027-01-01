@@ -99,6 +99,8 @@ bool wifi_hw_open(ubyte port, ref const WifiConfig cfg)
 // Starts the library, without any interface.
 package bool bring_up()
 {
+    import urt.driver.bl808_m0.bl_ops : trial_mark;
+    trial_mark('b');
     import urt.driver.irq : irq_handler_set, irq_line_enable;
     import urt.driver.bl618.timer : mtime_freq_hz, mtime_read;
 
@@ -114,14 +116,17 @@ package bool bring_up()
     version (WifiMacOwn) {} else
         bl_wifi_register_wpa_cb_internal(&_wpa_stub_table);
 
+    trial_mark('b', 1);
     install_msg_hdlrs();
 
     foreach (ref slot; _tx_slots)
         slot.used = false;
+    trial_mark('b', 2);
     if (bl_shim_ipc_init(&_bl_hw, &ipc_shared_env) != 0)
         return failed("ipc_init");
     ipc_emb2app_ack_clear(0xFFFFFFFF);
 
+    trial_mark('b', 3);
     if (bl_irqs_init(&_bl_hw) != 0)
         return failed("irqs_init");
 
@@ -148,6 +153,7 @@ package bool bring_up()
         bl_tpc_update_power_rate_11n(tpc_11n.ptr);
     }
 
+    trial_mark('b', 4);
     wifi_hosal_pm_init();
 
     // The LMAC task never exits, so it stays across close and reopen.
@@ -170,6 +176,7 @@ package bool bring_up()
     _bl_hw.vifs.next = &_bl_hw.vifs;
     _bl_hw.vifs.prev = &_bl_hw.vifs;
 
+    trial_mark('b', 5);
     if (bl_send_reset(&_bl_hw) != 0)
         return failed("bl_send_reset");
 
@@ -181,23 +188,30 @@ package bool bring_up()
     }
 
     ubyte[128] version_cfm = 0;
+    trial_mark('b', 6);
     if (bl_send_version_req(&_bl_hw, version_cfm.ptr) != 0)
         return failed("bl_send_version_req");
 
+    trial_mark('b', 7);
     if (bl_handle_dynparams(&_bl_hw) != 0)
         return failed("bl_handle_dynparams");
 
+    trial_mark('b', 8);
     if (bl_send_me_config_req(&_bl_hw) != 0)
         return failed("bl_send_me_config_req");
 
+    trial_mark('b', 9);
     bl_msg_update_channel_cfg("CN".ptr);
 
+    trial_mark('b', 10);
     if (bl_send_me_chan_config_req(&_bl_hw) != 0)
         return failed("bl_send_me_chan_config_req");
 
+    trial_mark('b', 11);
     if (bl_send_start(&_bl_hw) != 0)
         return failed("bl_send_start");
 
+    trial_mark('b', 12);
     _bl_hw.is_up = 1;
     return true;
 }

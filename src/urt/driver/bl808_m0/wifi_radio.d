@@ -9,7 +9,7 @@ module urt.driver.bl808_m0.wifi_radio;
 version (BL808_M0):
 version (WifiMacOwn):
 
-import urt.driver.bl808_m0.bl_ops : trial_called, wifi_set_ready_callback, wifi_signal_ready;
+import urt.driver.bl808_m0.bl_ops : trial_called, trial_mark, wifi_set_ready_callback, wifi_signal_ready;
 import urt.driver.bl808_m0.frame;
 import urt.driver.bl808_m0.rates : RateChoice;
 import urt.driver.bl808_m0.wifi;
@@ -146,7 +146,10 @@ nothrow @nogc:
         if (_closing)
         {
             if (getTime() > _deadline)
+            {
+                trial_mark('x');
                 close();
+            }
             return 10;
         }
         update_rx_filter(_links[monitor_link].raised, _shared);
@@ -575,6 +578,7 @@ private:
 
     void run(ref const Step step)
     {
+        trial_mark('s', step.what);
         Link* l = &_links[step.link];
         final switch (step.what)
         {

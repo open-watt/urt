@@ -118,6 +118,27 @@ void wifi_firmware_log(int level, const(char)* text, size_t length)
 }
 
 // The firmware's own version prints and then spins until the watchdog fires.
+void trial_mark(char stage, uint number = 0)
+{
+    import core.volatile : volatileLoad;
+    char[32] line = void;
+    size_t n;
+    void hex(uint v, uint digits)
+    {
+        foreach_reverse (i; 0 .. digits)
+            line[n++] = "0123456789abcdef"[v >> i * 4 & 15];
+    }
+    line[n++] = '~';
+    line[n++] = stage;
+    hex(number, 2);
+    line[n++] = ':';
+    hex(volatileLoad(cast(uint*)0x24B0_0038), 4);       // states of the MAC: now, and wanted
+    line[n++] = ':';
+    hex(volatileLoad(cast(uint*)0x24B0_8050), 2);       // soft reset
+    line[n++] = '\n';
+    uart0_hw_puts(line[0 .. n]);
+}
+
 void __wrap_assert_err(const(char)* condition, const(char)* file, int line)
 {
     bl_ops_assert(file, line, null, condition);

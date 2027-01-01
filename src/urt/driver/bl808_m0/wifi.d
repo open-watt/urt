@@ -2,6 +2,7 @@ module urt.driver.bl808_m0.wifi;
 
 version (BL808_M0):
 
+import core.volatile : volatileLoad, volatileStore;
 import urt.driver.bl808_m0.bl_ops;
 import urt.driver.bl808_m0.wifi_lmac;
 import urt.driver.bl808_m0.wifi_pm;
@@ -96,6 +97,38 @@ bool wifi_hw_open(ubyte port, ref const WifiConfig cfg)
 }
 }
 
+// The library does this too, but waits for it forever with interrupts off.
+private bool soft_reset()
+{
+    import urt.driver.bl618.timer : mtime_freq_hz, mtime_read;
+    auto reset = cast(uint*)cast(size_t)0x24B0_8050;
+    volatileStore(reset, 1);
+    const start = mtime_read();
+    while (volatileLoad(reset) & 1)
+        if (mtime_read() - start > mtime_freq_hz / 1000)
+            return false;
+    return true;
+}
+
+// Resets the whole Wi-Fi block, and sets up again what the library only does as its task starts.
+private void reset_block()
+{
+    enum uint wifi_block = 1 << 4;
+    enum uint library_events = 0x1F03;
+    auto blocks = cast(uint*)cast(size_t)0x2000_0540;
+    auto lines = cast(uint*)cast(size_t)0x2480_0114, unmask = cast(uint*)cast(size_t)0x2480_010C;
+    auto mac = cast(uint*)cast(size_t)0x24B0_0400;
+    const used = volatileLoad(lines), others = volatileLoad(blocks) & ~wifi_block;
+    volatileStore(blocks, others);
+    volatileStore(blocks, others | wifi_block);
+    volatileStore(blocks, others);
+    volatileStore(mac, volatileLoad(mac) | 1);
+    sysctrl_init();
+    intc_init();
+    volatileStore(lines, used);
+    volatileStore(unmask, library_events);
+}
+
 package void* trial_hw() => &_bl_hw;
 
 // Starts the library, without any interface.
@@ -123,6 +156,17 @@ package bool bring_up()
         *cast(uint*)cast(size_t)GLB_WIFI_PLL_CFG0 = pll0_pre | PU_WIFIPLL_POSTDIV;
         ulong start = mtime_read();
         while (mtime_read() - start < 100 * (mtime_freq_hz / 1_000_000)) {}
+    }
+
+    if (_wifi_task)
+    {
+        const idle = soft_reset();
+        trial_mark('x', idle ? 0x10 : 0x11);
+        if (!idle)
+        {
+            reset_block();
+            trial_mark('x', soft_reset() ? 0x12 : 0x13);
+        }
     }
 
     version (WifiMacOwn) {} else
@@ -1060,6 +1104,8 @@ extern(C) void bl_rx_e2a_handler(void* arg)
 }
 
 extern(C) void mac_irq();
+extern(C) void sysctrl_init();
+extern(C) void intc_init();
 extern(C) void bl_irq_handler();
 
 extern(C) void phy_powroffset_set(byte* power_offset);

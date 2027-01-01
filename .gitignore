@@ -10,3 +10,4 @@ docs/
 
 # Visual Studio stuff
 .vs/
+.ameba-sdk/

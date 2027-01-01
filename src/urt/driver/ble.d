@@ -8,6 +8,8 @@ version (Windows)
     public import urt.driver.windows.ble;
 else version (Espressif)
     public import urt.driver.esp32.ble;
+else version (AmebaWlan)
+    public import urt.driver.ameba.ble;
 else
     enum uint num_ble = 0;
 

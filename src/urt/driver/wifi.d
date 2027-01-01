@@ -11,6 +11,8 @@ else version (BL808_M0)
     public import urt.driver.bl808_m0.wifi;
 else version (BL618WifiAdapter)
     public import urt.driver.bl618.wifi;
+else version (AmebaWlan)
+    public import urt.driver.ameba.wifi;
 else
     enum uint num_wifi = 0;
 

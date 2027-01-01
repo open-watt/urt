@@ -1044,7 +1044,8 @@ extern(C) int   bl_txdatacfm(void* pthis, void* host_id)
     }
     return 0;
 }
-extern(C) void  bl_prim_tbtt_ind(void* pthis)            {}
+__gshared uint beacon_clock, beacons;
+extern(C) void  bl_prim_tbtt_ind(void* pthis)            { import core.volatile : volatileLoad; beacon_clock = volatileLoad(cast(uint*)0x24b00120); ++beacons; }
 extern(C) void  bl_sec_tbtt_ind(void* pthis)             {}
 
 

@@ -129,6 +129,7 @@ private void reset_block()
     volatileStore(unmask, library_events);
 }
 
+__gshared bool trial_started;
 package void* trial_hw() => &_bl_hw;
 
 // Starts the library, without any interface.
@@ -156,17 +157,6 @@ package bool bring_up()
         *cast(uint*)cast(size_t)GLB_WIFI_PLL_CFG0 = pll0_pre | PU_WIFIPLL_POSTDIV;
         ulong start = mtime_read();
         while (mtime_read() - start < 100 * (mtime_freq_hz / 1_000_000)) {}
-    }
-
-    if (_wifi_task)
-    {
-        const idle = soft_reset();
-        trial_mark('x', idle ? 0x10 : 0x11);
-        if (!idle)
-        {
-            reset_block();
-            trial_mark('x', soft_reset() ? 0x12 : 0x13);
-        }
     }
 
     version (WifiMacOwn) {} else
@@ -234,6 +224,17 @@ package bool bring_up()
 
     trial_task = _wifi_task;
     trial_mark('b', 5);
+    if (trial_started)
+    {
+        const idle = soft_reset();
+        trial_mark('x', idle ? 0x10 : 0x11);
+        if (!idle)
+        {
+            reset_block();
+            trial_mark('x', soft_reset() ? 0x12 : 0x13);
+        }
+    }
+    trial_started = true;
     if (bl_send_reset(&_bl_hw) != 0)
         return failed("bl_send_reset");
 

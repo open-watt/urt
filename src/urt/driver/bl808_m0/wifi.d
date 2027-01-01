@@ -1045,14 +1045,18 @@ extern(C) int tcpip_stack_input(void* swdesc, ubyte status, void* hwhdr, uint ms
     enum uint raw_80211 = 1 << 1;
     if ((flags & raw_80211) || (fw_vif != _bl_hw.vif_index_sta && fw_vif != _bl_hw.vif_index_ap))
         return -1;
-    WifiVif vif = wifi_vif_from_fw_index(cast(ubyte)fw_vif);
+    receive_frame(cast(ubyte)fw_vif, (cast(const(ubyte)*)cast(size_t)wp.pkt[0])[msdu_offset .. wp.len[0]]);
+    return -1;
+}
 
-    auto eth = (cast(const(ubyte)*)cast(size_t)wp.pkt[0])[msdu_offset .. wp.len[0]];
+void receive_frame(ubyte fw_vif, const(ubyte)[] eth)
+{
+    WifiVif vif = wifi_vif_from_fw_index(fw_vif);
     ushort ethertype = cast(ushort)(eth[12] << 8 | eth[13]);
     if (ethertype == eth_p_eapol)
     {
         if (_sta_ops && _sta_ops.receive_eapol(vif, eth.ptr, cast(uint)eth.length))
-            return -1;
+            return;
     }
     else if (vif == WifiVif.ap)
     {
@@ -1062,12 +1066,11 @@ extern(C) int tcpip_stack_input(void* swdesc, ubyte status, void* hwhdr, uint ms
         if (group || to_client)
             wifi_hw_tx(0, WifiVif.ap, eth);
         if (to_client)
-            return -1;
+            return;
     }
 
     if (_rx_cb !is null)
         queue_rx(vif, eth);
-    return -1;
 }
 
 // The firmware drops a beacon of the station's network here if nothing in it changed.

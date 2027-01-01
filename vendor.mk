@@ -26,6 +26,11 @@ ifeq ($(PLATFORM),bl808)
   BL_WIFI_LIBS := $(BL_WIFI_DIR)/lib/libwifi.a $(BL_WIFI_DIR)/lib/libbl606p_phyrf.a
   DFLAGS := $(DFLAGS) $(addprefix -L,$(BL_WIFI_LIBS)) -L--wrap=assert_err -L--wrap=rxu_cntrl_frame_handle -L--wrap=mm_check_beacon
 
+  # Replaces the library's station and access point code with wifi_mac.d.
+  ifeq ($(BL_WIFI_OWN_MAC),1)
+    DFLAGS := $(DFLAGS) -d-version=BL808_OwnMac
+  endif
+
   BL_STD_DIR  := $(URT_ROOT)platforms/bl808_m0/vendor/bl808_std
   BL_STD_INC  := $(BL_STD_DIR)/include
   BL_STD_SRCS := $(wildcard $(BL_STD_DIR)/src/*.c)

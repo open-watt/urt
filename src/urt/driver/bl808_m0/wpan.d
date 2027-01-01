@@ -48,7 +48,6 @@ void wpan_hw_close(uint port)
     if (up)
     {
         report();
-        show_snaps();
         irq_line_disable(irq_line);
         lmac154_disableRx();
         lmac154_disable1stStack();
@@ -304,8 +303,7 @@ __gshared
     uint head, tail, drops;
     bool transmitting, done;
     int tx_status;
-    uint interrupts, heard, bad, refused, snapped;
-    uint[40][2] snaps;
+    uint interrupts, heard, bad;
     MonoTime reported;
     void function(uint) nothrow @nogc handler;
     ubyte[wpan_max_frame] ack;
@@ -338,7 +336,6 @@ void start()
     handler = cast(void function(uint) nothrow @nogc)lmac154_getInterruptCallback();
     irq_handler_set(irq_line, &count_interrupt);
     lmac154_registerEventCallback(0, &on_received);
-    snapped = refused = 0;
     lmac154_enable1stStack();
     up = true;
     mm_active();
@@ -370,15 +367,7 @@ void count_interrupt(uint irq)
 void report()
 {
     reported = get_time();
-    log_info("wpan", "interrupts ", interrupts, " frames ", heard, " errors ", bad, " refused ", refused, " queued ", head, " taken ", tail, " status ", peek(0x2c00002c), " tx ", peek(0x2c0000b4), " rf ", peek(0x20001220), " arbiter ", peek(0x24920004), " ", peek(0x24920028), " phy ", peek(0x20002860), " ", peek(0x20002864));
-}
-
-void show_snaps()
-{
-    foreach (n, ref snap; snaps[0 .. snapped])
-        for (uint i = 0; i < snap.length; i += 8)
-            log_info("wpan", "snap ", n, " ", i, ": ", snap[i], " ", snap[i + 1], " ", snap[i + 2], " ", snap[i + 3], " ", snap[i + 4], " ", snap[i + 5], " ", snap[i + 6], " ", snap[i + 7]);
-    snapped = snaps.length;
+    log_info("wpan", "interrupts ", interrupts, " frames ", heard, " errors ", bad, " status ", peek(0x2c00002c), " tx ", peek(0x2c0000b4), " rf ", peek(0x20001220), " arbiter ", peek(0x24920004), " ", peek(0x24920028), " phy ", peek(0x20002860), " ", peek(0x20002864));
 }
 
 void tune()
@@ -504,33 +493,8 @@ void on_received(int status, Reception* info, uint* frame)
     ++heard;
     if (status != rx_done || !info || info.error)
         ++bad;
-    if (snapped < snaps.length)
-    {
-        ref snap = snaps[snapped];
-        snap[0] = status;
-        snap[1] = cast(uint)frame;
-        snap[2] = info ? *cast(uint*)info : 0;
-        snap[3] = info ? (cast(uint*)info)[1] : 0;
-        snap[4] = peek(0x2c000030);
-        snap[5] = peek(0x20002824);
-        snap[6] = frame ? frame[0] : 0;
-        snap[7] = frame ? frame[1] : 0;
-        foreach (uint i; 0 .. 4)
-            snap[8 + i] = peek(0x2c000400 + i * 4);
-        foreach (uint i; 0 .. 8)
-            snap[12 + i] = peek(0x2c0004f0 + i * 4);
-        size_t found = 20;
-        for (uint at = 0x2c000000; at < 0x2c000600 && found < snap.length; at += 4)
-            if ((at < 0x2c000200 || at >= 0x2c000480) && (peek(at) >> 24 == 59 || (peek(at) & 0xff) == 59))
-                snap[found++] = at;
-        ++snapped;
-    }
     if (status != rx_done || !frame || info.error || info.length <= wpan_fcs_length || info.length > wpan_max_frame)
-    {
-        ++refused;
-        signal();
         return;
-    }
     if (head - tail == queue.length)
         ++drops;
     else

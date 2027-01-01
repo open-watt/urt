@@ -32,18 +32,28 @@ struct WpaApHooks
 }
 
 
+// One station's handshake, and the authenticator that it belongs to.
+struct WpaApStation
+{
+    FourwayAuthContext handshake;
+    const(void)* owner;
+}
+
 // Multi-station authenticator for one BSS. Owns the PMK (from the passphrase)
 // and the group key, and routes EAPOL frames to per-station contexts by MAC.
-struct WpaApAuthenticator
+// max_stations_ bounds concurrent associations; the driver enforces its own
+// max_clients on top of this. With zero the driver supplies the list of
+// stations, which several access points can share. Every station has to leave
+// before such an authenticator is reset, or its place stays taken.
+struct WpaApAuthenticatorFor(size_t max_stations_)
 {
-    // Upper bound on concurrent associations; the driver enforces its own
-    // max_clients on top of this. Sized for a small embedded AP.
-    version (BK7258)
-        enum size_t max_stations = 4;   // all that the radio takes
-    else
-        enum size_t max_stations = 8;
+    enum size_t max_stations = max_stations_;
 
     WpaApHooks hooks;
+    static if (max_stations)
+        WpaApStation[max_stations] stations;
+    else
+        WpaApStation[] stations;
 
     ubyte[wpa_pmk_len] pmk;
     bool have_pmk;
@@ -93,20 +103,19 @@ nothrow @nogc:
     {
         if (!have_pmk)
             return false;
-        size_t idx = find(sta_mac);
-        if (idx == max_stations)
-            idx = alloc();
-        if (idx == max_stations)
+        auto station = find(sta_mac);
+        if (!station)
+            station = vacant();
+        if (!station)
             return false;
 
-        FourwayAuthContext* c = &_sta[idx];
-        *c = FourwayAuthContext.init;
+        *station = WpaApStation(FourwayAuthContext.init, &this);
+        auto c = &station.handshake;
         c.hooks.send_eapol = &fwd_send_eapol;
         c.hooks.install_pairwise_key = &fwd_install_pairwise;
         c.hooks.install_group_key = &fwd_install_group;
         c.hooks.handshake_complete = &fwd_complete;
         c.configure(pmk, ap_mac, sta_mac, ap_rsn_ie, gtk[0 .. gtk_len], gtk_key_id, gtk_rsc);
-        _active[idx] = true;
         return c.begin();
     }
 
@@ -114,41 +123,33 @@ nothrow @nogc:
     bool station_leave(const(ubyte)[6] sta_mac)
     {
         import urt.driver.wpa.fourway : FourwayAuthState;
-        size_t idx = find(sta_mac);
-        if (idx == max_stations)
+        auto station = find(sta_mac);
+        if (!station)
             return false;
-        const completed = _sta[idx].state == FourwayAuthState.completed;
-        _active[idx] = false;
-        _sta[idx] = FourwayAuthContext.init;
+        const completed = station.handshake.state == FourwayAuthState.completed;
+        *station = WpaApStation.init;
         return completed;
     }
 
     bool handle_eapol(const(ubyte)[6] sta_mac, const(ubyte)[] frame)
     {
-        size_t idx = find(sta_mac);
-        if (idx == max_stations)
-            return false;
-        return _sta[idx].handle_eapol(frame);
+        auto station = find(sta_mac);
+        return station && station.handshake.handle_eapol(frame);
     }
 
     void tick(ulong now_us)
     {
-        foreach (i; 0 .. max_stations)
-            if (_active[i])
-                _sta[i].tick(now_us);
+        foreach (ref s; stations)
+            if (s.owner is &this)
+                s.handshake.tick(now_us);
     }
 
     bool needs_tick() const pure
     {
         import urt.driver.wpa.fourway : FourwayAuthState;
-        foreach (i; 0 .. max_stations)
-        {
-            if (!_active[i])
-                continue;
-            if (_sta[i].state == FourwayAuthState.awaiting_msg2 ||
-                _sta[i].state == FourwayAuthState.awaiting_msg4)
+        foreach (ref s; stations)
+            if (s.owner is &this && (s.handshake.state == FourwayAuthState.awaiting_msg2 || s.handshake.state == FourwayAuthState.awaiting_msg4))
                 return true;
-        }
         return false;
     }
 
@@ -167,25 +168,27 @@ private:
             hooks.handshake_complete(sta, success, reason);
     }
 
-    FourwayAuthContext[max_stations] _sta;
-    bool[max_stations] _active;
-
-    size_t find(const(ubyte)[6] mac)
+    WpaApStation* find(const(ubyte)[6] mac) return
     {
-        foreach (i; 0 .. max_stations)
-            if (_active[i] && _sta[i].sta_mac[] == mac[])
-                return i;
-        return max_stations;
+        foreach (ref s; stations)
+            if (s.owner is &this && s.handshake.sta_mac == mac)
+                return &s;
+        return null;
     }
 
-    size_t alloc()
+    WpaApStation* vacant() return
     {
-        foreach (i; 0 .. max_stations)
-            if (!_active[i])
-                return i;
-        return max_stations;
+        foreach (ref s; stations)
+            if (!s.owner)
+                return &s;
+        return null;
     }
 }
+
+version (BK7258)
+    alias WpaApAuthenticator = WpaApAuthenticatorFor!4; // all that the radio takes
+else
+    alias WpaApAuthenticator = WpaApAuthenticatorFor!8; // sized for a small embedded AP
 
 unittest
 {
@@ -202,6 +205,26 @@ unittest
     assert(!a.station_leave(sta));
     assert(a.station_join(sta) && a.needs_tick && !a.station_leave(sta) && !a.needs_tick);
     a.station_join(sta);
-    a._sta[0].state = FourwayAuthState.completed;
+    a.stations[0].handshake.state = FourwayAuthState.completed;
     assert(a.station_leave(sta) && !a.station_leave(sta));
+}
+
+unittest
+{
+    // Two access points share two places.
+    WpaApStation[2] places;
+    WpaApAuthenticatorFor!0[2] aps;
+    static immutable ubyte[6] mac = [2, 0, 0, 0, 0, 1];
+    static immutable ubyte[22] rsn = [0x30, 20, 1, 0, 0, 0x0f, 0xac, 4, 1, 0, 0, 0x0f, 0xac, 4, 1, 0, 0, 0x0f, 0xac, 2, 0, 0];
+    ubyte[32] pmk = 7;
+    foreach (ref a; aps)
+    {
+        a.stations = places[];
+        a.hooks.send_eapol = (const(ubyte)[6] sta, const(ubyte)[] eapol) => true;
+        assert(a.configure_pmk(pmk, mac, rsn).succeeded);
+    }
+    static immutable ubyte[6] one = [2, 0, 0, 0, 0, 2], two = [2, 0, 0, 0, 0, 3];
+    assert(aps[0].station_join(one) && aps[1].station_join(one) && !aps[0].station_join(two));
+    aps[0].station_leave(one);
+    assert(!aps[0].needs_tick && aps[1].needs_tick && aps[1].station_join(two));
 }

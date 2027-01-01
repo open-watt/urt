@@ -350,7 +350,7 @@ version (AesSw):
 // on it (RFC 3394 key wrap), so speed is not a concern and no T-tables.
 // ====================================================================
 
-private struct AesSw
+package struct AesSw
 {
 nothrow @nogc:
     ubyte[240] rk;      // 16 * (rounds + 1), enough for AES-256

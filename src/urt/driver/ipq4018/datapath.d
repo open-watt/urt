@@ -3,6 +3,7 @@ module urt.driver.ipq4018.datapath;
 import urt.driver.dma;
 import urt.driver.ethernet : EthReadyCallback, eth_max_frame;
 import urt.driver.irq : irq_handler_set, irq_line_enable, irq_line_set_priority;
+import urt.driver.qualcomm.dma : barrier;
 import urt.driver.qualcomm.timer : GenericTimer;
 
 import core.volatile : volatileLoad, volatileStore;
@@ -192,11 +193,6 @@ void dma_write(uint reg, uint value)
 }
 
 uint dma_address(const void* pointer) => cast(uint)pointer;
-
-void barrier()
-{
-    asm nothrow @nogc { "dsb sy" ::: "memory"; }
-}
 
 // Each RX buffer opens with the engine's 16-byte return descriptor.
 ushort rrd(const(ubyte)[] buffer, uint word) => volatileLoad(cast(ushort*)buffer.ptr + word);

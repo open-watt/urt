@@ -28,6 +28,7 @@ nothrow @nogc:
 
 enum uint num_wifi = 1;
 enum bool wifi_supports_apsta = true;
+enum bool wifi_supports_scan = false;
 
 ubyte wifi_hw_supported_bands(ubyte port) pure
     => 1 << WifiBand._2_4ghz | 1 << WifiBand._5ghz;

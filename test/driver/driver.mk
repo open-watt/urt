@@ -64,6 +64,15 @@ bk7258-wlan:
 	    $(filter-out $(DRIVER_DIR)/contract.d,$(DRIVER_COMMON)) -of$(TARGETDIR)/bk7258-wlan$(if $(filter windows,$(OS)),.exe) -od$(OBJDIR)/bk7258-wlan
 	./$(TARGETDIR)/bk7258-wlan$(if $(filter windows,$(OS)),.exe)
 
+# The IPQ4018 radio driver over a model of its radio.
+.PHONY: ipq4018-radio
+driver-contract: ipq4018-radio
+ipq4018-radio:
+	mkdir -p $(TARGETDIR)
+	"$(DC)" $(filter-out -unittest,$(DFLAGS)) -i $(addprefix $(DRIVER_DIR)/,$(addprefix ipq4018/,alloc.d dma.d timer.d radio.d) model/line.d model/volatile.d) \
+	    src/object.d src/core/atomic.d src/urt/package.d -of$(TARGETDIR)/ipq4018-radio -od$(OBJDIR)/ipq4018-radio
+	./$(TARGETDIR)/ipq4018-radio
+
 # Focused host check of the BK7238 two-bank PWM mux.
 .PHONY: bk7238-pwm
 bk7238-pwm:

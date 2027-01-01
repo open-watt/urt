@@ -15,6 +15,8 @@ else version (AmebaD)
     public import urt.driver.ameba.wifi;
 else version (BK7258)
     public import urt.driver.bk7258.wifi;
+else version (IPQ4018)
+    public import urt.driver.ipq4018.wifi;
 else
     enum uint num_wifi = 0;
 
@@ -58,6 +60,11 @@ static if (!__traits(compiles, wifi_has_four_address))
     enum bool wifi_has_four_address = false;
 static if (!__traits(compiles, wifi_ap_follows_sta_channel))
     enum bool wifi_ap_follows_sta_channel = false;
+static if (!__traits(compiles, wifi_supports_scan))
+{
+    version (Espressif) enum bool wifi_supports_scan = false;
+    else enum bool wifi_supports_scan = num_wifi > 0;
+}
 static if (!__traits(compiles, wifi_selects_width))
     enum bool wifi_selects_width = false;
 static if (!__traits(compiles, wifi_selects_country))

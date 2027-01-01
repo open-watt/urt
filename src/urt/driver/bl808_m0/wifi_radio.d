@@ -9,7 +9,7 @@ module urt.driver.bl808_m0.wifi_radio;
 version (BL808_M0):
 version (WifiMacOwn):
 
-import urt.driver.bl808_m0.bl_ops : trial_called, trial_mark, wifi_set_ready_callback, wifi_signal_ready;
+import urt.driver.bl808_m0.bl_ops : wifi_set_ready_callback, wifi_signal_ready;
 import urt.driver.bl808_m0.frame;
 import urt.driver.bl808_m0.rates : RateChoice;
 import urt.driver.bl808_m0.wifi;
@@ -38,15 +38,6 @@ enum wifi_has_four_address = true;
 enum bool wifi_ap_follows_sta_channel = true;
 
 static assert(check_radio!WifiRadio);
-
-// Trial: calls of advance() after a ready callback and without one, and the frames that each found.
-__gshared uint[2] trial_advances, trial_frames;
-__gshared uint[3] trial_returns;     // zero, a number, uint.max
-__gshared uint[4] trial_lowered;     // the same when a link went down
-__gshared uint[4] trial_queued;      // steps, frames to send, frames received, when stop() came
-private __gshared uint trial_polled;
-__gshared uint trial_hold;             // set: frames stay in the queue until a link goes down
-__gshared uint[4] trial_goodbye;      // deauthentications to everybody: asked, refused, reported, sent
 
 void wifi_hw_set_ready_callback(WifiReadyCallback callback)
 {
@@ -101,7 +92,6 @@ nothrow @nogc:
     {
         if (!_open || _closing)
             return;
-        trial_queued = [_step_count, _pending, _arrived_count, _item_count];
         running = false;
         _closing = true;
         _deadline = getTime() + seconds(2);
@@ -125,9 +115,6 @@ nothrow @nogc:
 
     uint advance()
     {
-        trial_polled = !trial_called;
-        trial_called = false;
-        ++trial_advances[trial_polled];
         if (!_open)
             return 100;
         foreach (_; 0 .. 8)
@@ -146,10 +133,7 @@ nothrow @nogc:
         if (_closing)
         {
             if (getTime() > _deadline)
-            {
-                trial_mark('x');
                 close();
-            }
             return 10;
         }
         update_rx_filter(_links[monitor_link].raised, _shared);
@@ -166,9 +150,7 @@ nothrow @nogc:
             _scan_ended = false;
             _events.scan_done(!_scan_failed);
         }
-        const work = _messages || _arrived_count || _done != none, soon = _closing || _step_count || _awaited || _scanning || _first != none;
-        ++trial_returns[work ? 0 : soon ? 1 : 2];
-        if (work)
+        if (_messages || _arrived_count || _done != none)
             return 0;
         // The library's answer raises an interrupt, and this only bounds the wait for one that is lost.
         return _closing || _step_count || _awaited || _scanning || _first != none ? 10 : uint.max;
@@ -237,8 +219,6 @@ nothrow @nogc:
     void lower_link(uint link)
     {
         Link* l = &_links[link];
-        trial_lowered = [_step_count, _pending, _arrived_count, _item_count];
-        trial_hold = 0;
         l.raised = false;
         l.group_keyed = false;
         if (l.index == monitor_link)
@@ -330,13 +310,8 @@ nothrow @nogc:
     int transmit(uint link, scope const(ubyte)[] frame, Encapsulation type, bool plain, uint tid)
     {
         const l = &_links[link];
-        const goodbye = frame.length > 24 && frame[0] == 0xC0 && frame[4] & 1;
-        trial_goodbye[0] += goodbye;
         if (!running || !l.joined || _free == none)
-        {
-            trial_goodbye[1] += goodbye;
             return -1;
-        }
         ubyte to = nobody;
         final switch (type)
         {
@@ -578,7 +553,6 @@ private:
 
     void run(ref const Step step)
     {
-        trial_mark('s', step.what);
         Link* l = &_links[step.link];
         final switch (step.what)
         {
@@ -1023,8 +997,6 @@ private:
 
     void pump()
     {
-        if (trial_hold)
-            return;
         bool data_full, management_full;
         foreach (ubyte i, ref link; _links)
             if (link.beacon_due && link.active)
@@ -1229,11 +1201,6 @@ private:
         {
             Frame* frame = &_frames[slot];
             const next = frame.next, arrived = frame.arrived, own = frame.own;
-            if (frame.data.length > 24 && frame.data[0] == 0xC0 && frame.data[4] & 1)
-            {
-                ++trial_goodbye[2];
-                trial_goodbye[3] += arrived;
-            }
             free(frame.data);
             *frame = Frame.init;
             frame.next = _free;
@@ -1356,7 +1323,6 @@ private:
         }
         _items[slot] = item;
         ++_item_count;
-        ++trial_frames[trial_polled];
         _arrived[(_arrived_first + _arrived_count++) % $] = cast(ubyte)slot;
         wifi_signal_ready();
     }

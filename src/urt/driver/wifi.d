@@ -126,6 +126,7 @@ enum WifiAuth : ubyte
     wpa2_wpa3_psk,
     wpa2_enterprise,
     wpa3_enterprise,
+    unknown,    // scan result without authentication information
 }
 
 enum WifiBand : ubyte

@@ -2,7 +2,6 @@ module urt.driver.bl808_m0.wifi;
 
 version (BL808_M0):
 
-import core.volatile : volatileLoad, volatileStore;
 import urt.driver.bl808_m0.bl_ops;
 import urt.driver.bl808_m0.wifi_lmac;
 import urt.driver.bl808_m0.wifi_pm;
@@ -97,25 +96,11 @@ bool wifi_hw_open(ubyte port, ref const WifiConfig cfg)
 }
 }
 
-package void* trial_hw() => &_bl_hw;
-
 // Starts the library, without any interface.
 package bool bring_up()
 {
-    import urt.driver.bl618.timer : mtime_freq_hz, mtime_read;
-    import urt.driver.bl808_m0.bl_ops : trial_mark, trial_next_tail, trial_shown, trial_since, trial_tail, trial_task;
-    import urt.driver.bl618.irq : clic_irq_tail;
-    trial_mark('b');
-    if (clic_irq_tail !is &trial_tail)
-    {
-        trial_next_tail = clic_irq_tail;
-        clic_irq_tail = &trial_tail;
-    }
-    trial_shown = 0;
-    trial_since = mtime_read();
-    scope (exit)
-        trial_since = 0;
     import urt.driver.irq : irq_handler_set, irq_line_enable;
+    import urt.driver.bl618.timer : mtime_freq_hz, mtime_read;
 
     enum uint GLB_WIFI_PLL_CFG0 = 0x2000_0810;
     enum uint PU_WIFIPLL_POSTDIV = 1u << 4;
@@ -129,17 +114,14 @@ package bool bring_up()
     version (WifiMacOwn) {} else
         bl_wifi_register_wpa_cb_internal(&_wpa_stub_table);
 
-    trial_mark('b', 1);
     install_msg_hdlrs();
 
     foreach (ref slot; _tx_slots)
         slot.used = false;
-    trial_mark('b', 2);
     if (bl_shim_ipc_init(&_bl_hw, &ipc_shared_env) != 0)
         return failed("ipc_init");
     ipc_emb2app_ack_clear(0xFFFFFFFF);
 
-    trial_mark('b', 3);
     if (bl_irqs_init(&_bl_hw) != 0)
         return failed("irqs_init");
 
@@ -166,7 +148,6 @@ package bool bring_up()
         bl_tpc_update_power_rate_11n(tpc_11n.ptr);
     }
 
-    trial_mark('b', 4);
     wifi_hosal_pm_init();
 
     // The LMAC task never exits, so it stays across close and reopen.
@@ -189,15 +170,9 @@ package bool bring_up()
     _bl_hw.vifs.next = &_bl_hw.vifs;
     _bl_hw.vifs.prev = &_bl_hw.vifs;
 
-    trial_task = _wifi_task;
-    trial_mark('b', 5);
-    {
-        import urt.driver.bl808_m0.bl_ops : ke_env;
-        const left = ke_env[0];
-        ke_evt_clear(1u << 31);
-        if (left)
-            trial_mark('x', left >> 24);
-    }
+    // A hardware error while stopping leaves the library a reset of its own to do.
+    // Done right before this one, it can hang with interrupts off.
+    ke_evt_clear(1u << 31);
     if (bl_send_reset(&_bl_hw) != 0)
         return failed("bl_send_reset");
 
@@ -209,30 +184,23 @@ package bool bring_up()
     }
 
     ubyte[128] version_cfm = 0;
-    trial_mark('b', 6);
     if (bl_send_version_req(&_bl_hw, version_cfm.ptr) != 0)
         return failed("bl_send_version_req");
 
-    trial_mark('b', 7);
     if (bl_handle_dynparams(&_bl_hw) != 0)
         return failed("bl_handle_dynparams");
 
-    trial_mark('b', 8);
     if (bl_send_me_config_req(&_bl_hw) != 0)
         return failed("bl_send_me_config_req");
 
-    trial_mark('b', 9);
     bl_msg_update_channel_cfg("CN".ptr);
 
-    trial_mark('b', 10);
     if (bl_send_me_chan_config_req(&_bl_hw) != 0)
         return failed("bl_send_me_chan_config_req");
 
-    trial_mark('b', 11);
     if (bl_send_start(&_bl_hw) != 0)
         return failed("bl_send_start");
 
-    trial_mark('b', 12);
     _bl_hw.is_up = 1;
     return true;
 }
@@ -475,7 +443,8 @@ bool wifi_hw_scan_start(ubyte port, ref const WifiScanConfig cfg)
 
 void wifi_hw_scan_stop(ubyte port)
 {
-    _scan_in_progress = false;
+    // The firmware cannot cancel a scan. Keep its slot until we consume the queued confirmation.
+    _scan_cancelled = _scan_in_progress;
 }
 
 size_t wifi_hw_scan_get_results(ubyte port, WifiScanResult[] buf)
@@ -846,7 +815,7 @@ __gshared ubyte     _ap_channel;
 __gshared bool      _ap_hidden;
 __gshared bool      _ap_deriving;
 
-__gshared bool _scan_in_progress;
+__gshared bool _scan_in_progress, _scan_cancelled;
 __gshared WifiScanResult[16] _scan_results;
 __gshared size_t _scan_results_count;
 __gshared ushort[1] _scan_channel_one;
@@ -1229,6 +1198,7 @@ version (WifiMacOwn) {} else
 {
 private void reset_queues()
 {
+    _scan_in_progress = _scan_cancelled = false;
     ++_queue_generation;
     _wifi_evt_head = 0;
     _wifi_evt_tail = 0;
@@ -1318,7 +1288,7 @@ package void queue_event(WifiEvent event, const(void)* data)
 {
     if (_wifi_evt_head - _wifi_evt_tail >= wifi_evt_cap)
     {
-        _wifi_evt_tail++;
+        consume_event();
         ++_wifi_evt_drops;
     }
     auto slot = &_wifi_evt_queue[_wifi_evt_head & (wifi_evt_cap - 1)];
@@ -1340,8 +1310,6 @@ package void queue_event(WifiEvent event, const(void)* data)
 
 private size_t dispatch_queued_callbacks(size_t budget, uint generation)
 {
-    if (_event_cb is null)
-        _wifi_evt_tail = _wifi_evt_head;
     if (_rx_cb is null)
         _wifi_rx_tail = _wifi_rx_head;
 
@@ -1365,20 +1333,25 @@ private size_t dispatch_queued_callbacks(size_t budget, uint generation)
     return dispatched;
 }
 
+private bool consume_event()
+{
+    const event = _wifi_evt_queue[_wifi_evt_tail++ & (wifi_evt_cap - 1)].event;
+    if (event != WifiEvent.scan_done && event != WifiEvent.scan_failed)
+        return true;
+    const deliver = _scan_in_progress && !_scan_cancelled;
+    _scan_in_progress = _scan_cancelled = false;
+    return deliver;
+}
+
 private bool dispatch_one_event()
 {
-    auto cb = _event_cb;
-    if (cb is null)
-    {
-        _wifi_evt_tail = _wifi_evt_head;
-        return false;
-    }
     if (_wifi_evt_head == _wifi_evt_tail)
         return false;
 
-    auto slot = &_wifi_evt_queue[_wifi_evt_tail & (wifi_evt_cap - 1)];
-    WifiQueuedEvent queued = *slot;
-    _wifi_evt_tail++;
+    WifiQueuedEvent queued = _wifi_evt_queue[_wifi_evt_tail & (wifi_evt_cap - 1)];
+    auto cb = _event_cb;
+    if (!consume_event() || cb is null)
+        return true;
     const(void)* event_data;
     if (queued.event == WifiEvent.sta_disconnected)
         event_data = &queued.disconnect;
@@ -1526,7 +1499,7 @@ extern (C) int on_scanu_result_ind(bl_hw* hw, bl_cmd* cmd, ipc_e2a_msg* msg)
     r.channel   = freq_to_channel(body_.center_freq);
     r.band      = body_.band == 0 ? WifiBand._2_4ghz : WifiBand._5ghz;
     r.bandwidth = WifiBandwidth.bw_20mhz;
-    r.auth      = WifiAuth.open;
+    r.auth      = WifiAuth.unknown;
     r.ssid_len  = ssid.length > r.ssid_buf.length ? cast(ubyte)r.ssid_buf.length : cast(ubyte)ssid.length;
     if (r.ssid_len)
         r.ssid_buf[0 .. r.ssid_len] = cast(char[])ssid[0 .. r.ssid_len];
@@ -1538,8 +1511,9 @@ extern (C) int on_scanu_result_ind(bl_hw* hw, bl_cmd* cmd, ipc_e2a_msg* msg)
 
 extern (C) int on_scanu_start_cfm(bl_hw* hw, bl_cmd* cmd, ipc_e2a_msg* msg)
 {
-    _scan_in_progress = false;
-    queue_event(WifiEvent.scan_done, null);
+    // SCANU_START_CFM carries a one-byte status (CO_OK is zero).
+    const ok = msg.param_len != 0 && *cast(const(ubyte)*)msg.param.ptr == 0;
+    queue_event(ok ? WifiEvent.scan_done : WifiEvent.scan_failed, null);
     return 0;
 }
 

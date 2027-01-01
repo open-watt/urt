@@ -16,7 +16,6 @@ version (BL808_M0):
 
 import urt.driver.bl618.timer : mtime_freq_hz, mtime_read;
 import urt.driver.bl_common.uart : uart0_hw_puts;
-import urt.driver.bl618.irq : clic_irq_tail, ClicFrame;
 import urt.driver.irq : irq_global_disable, irq_global_set;
 import urt.driver.vendor_tasks;
 import urt.mem.alloc : alloc, free;
@@ -33,13 +32,8 @@ void wifi_set_ready_callback(WifiReadyHandler cb)
         cb();
 }
 
-__gshared uint trial_ready;
-__gshared bool trial_called;
-
 void wifi_signal_ready()
 {
-    ++trial_ready;
-    trial_called = true;
     auto cb = cast(WifiReadyHandler)atomicLoad!(MemoryOrder.seq)(_wifi_ready_callback_bits);
     if (cb !is null)
         cb();
@@ -119,126 +113,6 @@ void wifi_firmware_log(int level, const(char)* text, size_t length)
 }
 
 // The firmware's own version prints and then spins until the watchdog fires.
-// Where the processor is, if a start takes over a second.
-__gshared ulong trial_since;
-__gshared uint trial_shown;
-__gshared typeof(clic_irq_tail) trial_next_tail;
-
-extern(C) void trial_tail(ClicFrame* frame) nothrow @nogc
-{
-    if (trial_since && trial_shown < 2 && mtime_read() - trial_since > mtime_freq_hz)
-    {
-        trial_since = mtime_read();
-        ++trial_shown;
-        uint sp;
-        asm nothrow @nogc { "csrr %0, mscratch" : "=r" (sp); }
-        uint[3] place = [frame.mepc, frame.x[0], sp];
-        trial_words('P', place[]);
-        uint found;
-        foreach (i; 0 .. 400)
-        {
-            const word = (cast(uint*)cast(size_t)sp)[i];
-            if (word >= 0x5800_0000 && word < 0x5820_0000)
-            {
-                trial_words('S', [i, word]);
-                if (++found == 16)
-                    break;
-            }
-        }
-        trial_state();
-        trial_state();    // the console can lose bytes
-    }
-    if (trial_next_tail)
-        trial_next_tail(frame);
-}
-
-extern(C) extern __gshared uint[8] ke_env;
-extern(C) extern __gshared uint[8] ipc_emb_env;
-__gshared Task* trial_task;
-
-void trial_dump(uint number, const(void)* from, uint count) nothrow @nogc
-{
-    import core.volatile : volatileLoad;
-    uint[9] line = void;
-    for (uint i = 0; i < count; i += 8)
-    {
-        line[0] = number << 16 | i;
-        foreach (j; 0 .. 8)
-            line[j + 1] = volatileLoad(cast(uint*)from + i + j);
-        trial_words('P', line[]);
-    }
-}
-
-void trial_state() nothrow @nogc
-{
-    import urt.driver.bl808_m0.wifi : trial_hw;
-    trial_dump(1, cast(void*)0x2480_0000, 8);       // messages, our side
-    trial_dump(2, cast(void*)0x2480_0100, 8);       // messages, the library's side
-    trial_dump(3, cast(void*)0x2491_0000, 24);      // interrupt sources
-    trial_dump(4, cast(void*)(0xE080_1000 + 70 * 4), 1);
-    trial_dump(5, cast(void*)(0xE080_1000 + 79 * 4), 1);
-    trial_dump(6, ke_env.ptr, 8);
-    trial_dump(7, ipc_emb_env.ptr, 8);
-    trial_dump(8, trial_hw(), 16);
-    const command = (cast(uint*)trial_hw())[1 .. 10];
-    foreach (word; command)
-        if (word >= 0x2200_0000 && word < 0x6300_0000 && (word < 0x5800_0000 || word >= 0x6200_0000) && !(word & 3))
-            trial_dump(9, cast(void*)cast(size_t)word, 8);
-    if (!trial_task)
-        return;
-    trial_dump(10, trial_task, 16);
-    auto stack = cast(uint*)cast(void*)trial_task.waiting;
-    if (!stack)
-        return;
-    trial_dump(11, stack, 16);
-    uint found;
-    foreach (uint i; 0 .. 400)
-        if (stack[i] >= 0x5800_0000 && stack[i] < 0x5820_0000)
-        {
-            uint[2] line = [0xF000_0000 | i, stack[i]];
-            trial_words('S', line[]);
-            if (++found == 24)
-                break;
-        }
-}
-
-void trial_words(char kind, scope const(uint)[] words) nothrow @nogc
-{
-    char[1] k = kind;
-    uart0_hw_puts("~");
-    uart0_hw_puts(k[]);
-    foreach (w; words)
-    {
-        char[9] text = void;
-        text[0] = ' ';
-        foreach (i; 0 .. 8)
-            text[8 - i] = "0123456789abcdef"[w >> i * 4 & 15];
-        uart0_hw_puts(text[]);
-    }
-    uart0_hw_puts("\n");
-}
-
-void trial_mark(char stage, uint number = 0)
-{
-    import core.volatile : volatileLoad;
-    char[32] line = void;
-    size_t n;
-    void hex(uint v, uint digits)
-    {
-        foreach_reverse (i; 0 .. digits)
-            line[n++] = "0123456789abcdef"[v >> i * 4 & 15];
-    }
-    line[n++] = '~';
-    line[n++] = stage;
-    hex(number, 2);
-    line[n++] = ':';
-    hex(volatileLoad(cast(uint*)0x24B0_0038), 4);       // states of the MAC: now, and wanted
-    line[n++] = ':';
-    hex(volatileLoad(cast(uint*)0x24B0_8050), 2);       // soft reset
-    line[n++] = '\n';
-    uart0_hw_puts(line[0 .. n]);
-}
-
 void __wrap_assert_err(const(char)* condition, const(char)* file, int line)
 {
     bl_ops_assert(file, line, null, condition);

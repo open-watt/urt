@@ -226,6 +226,14 @@ bool wpan_hw_service(uint port, size_t budget)
 
     if (get_time() - reported > 2.seconds)
         report();
+    if (restart_wanted && !transmitting)
+    {
+        restart_wanted = false;
+        ++freed;
+        auto guard = irq_critical();
+        irq_line_disable(irq_line);
+        bring_up();
+    }
     if (wifi_idle)
     {
         wifi_idle = false;
@@ -330,8 +338,13 @@ void start()
     auto clocks = cast(uint*)0x20000588;
     volatileStore(clocks, volatileLoad(clocks) | 1 << 9);
     dump("clocked");
+    bring_up();
+    dump("running");
+}
+
+void bring_up()
+{
     lmac154_init();
-    dump("init");
     lmac154_txParam_list = null;
     lmac154_enableCoex();
     // Acknowledgements come from the library. Ones that the radio sends by itself never reach the air.
@@ -356,7 +369,6 @@ void start()
     tune();
     take_turn();
     irq_line_enable(irq_line);
-    dump("running");
 }
 
 uint peek(uint address)
@@ -377,7 +389,7 @@ void count_interrupt(uint irq)
     foreach (i, ref n; causes)
         n += cause >> i & 1;
     if (cause & 1 << 28)
-        answering = false;
+        answering = sending = false;
     if (cause & (1 << 26 | 1 << 27 | 1u << 31))
         abort_log[aborts++ % 8] = [peek(0x2c000040), cause, switched_at, answered_at, listening | answering << 1, peek(0x2c000180)];
     handler(irq);
@@ -391,12 +403,14 @@ void count_interrupt(uint irq)
 
 // Trial: the radio hears Wi-Fi or 802.15.4, never both, and whichever listens with the higher priority keeps it.
 enum uint turn_alarm = 5;
-__gshared uint[2] turns = [312, 375];   // 16 us symbols for Wi-Fi, then 802.15.4
+__gshared uint[2] turns = [312, 500];   // 16 us symbols for Wi-Fi, then 802.15.4
 __gshared uint vary = 127, random = 1;
 __gshared bool listening, answering;
 __gshared uint finish_first = 1, extensions, extended, aborts;
 __gshared uint[6][8] abort_log;     // time, cause, last switch, last answer, listening, sharing register
-__gshared uint alarm_at, lost_alarms;
+__gshared uint alarm_at, lost_alarms, late_answers, answer_late, unfinished, freed;
+__gshared uint free_stuck = 1;
+__gshared bool sending, restart_wanted;
 __gshared uint switched_at, answered_at;
 
 void take_turn()
@@ -411,6 +425,17 @@ void take_turn()
     }
     extensions = 0;
     answering = false;
+    if (sending && cast(int)(peek(0x2c000040) - answered_at) > 625)
+    {
+        sending = false;
+        ++unfinished;
+        abort_log[unfinished % 8] = [peek(0x2c000040), peek(0x2c0000b4), switched_at, answered_at, listening | 0x100, peek(0x20001004)];
+        if (free_stuck)
+        {
+            restart_wanted = true;
+            signal();
+        }
+    }
     version (WifiMacOwn)
     {
         if (!listening && turns[1] && !asked && wifi_in_use())
@@ -695,7 +720,16 @@ int LMAC154_SET_MPDU(const(ubyte)* frame, int length)
 /// air, so this drops the time and starts it by hand. Received frames have up to 192 us to be answered.
 int lmac154_writeTxAckFrame(const(ubyte)* frame, int length)
 {
-    if (config.promiscuous || LMAC154_SET_MPDU(frame, length) < 0)
+    if (config.promiscuous)
+        return -1;
+    // Trial: a send that starts in Wi-Fi's turn can stop halfway and keep the radio for good.
+    if (!listening)
+    {
+        ++late_answers;
+        if (!answer_late)
+            return -1;
+    }
+    if (LMAC154_SET_MPDU(frame, length) < 0)
         return -1;
     // The frame leaves about 83 us after the start.
     const received_at = peek(0x2c000054);
@@ -703,7 +737,7 @@ int lmac154_writeTxAckFrame(const(ubyte)* frame, int length)
     auto control = cast(uint*)0x2c0000b4;
     volatileStore(control, (volatileLoad(control) & ~at_set_time) | start_now);
     ++answered;
-    answering = true;
+    answering = sending = true;
     answered_at = peek(0x2c000040);
     return 0;
 }

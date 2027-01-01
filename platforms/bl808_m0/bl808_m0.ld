@@ -311,8 +311,9 @@ SECTIONS
      * 4K was tried (vendor-style, DTCM-only)
      * and overflowed once the AP path reached the main loop. 16K is the
      * smallest size that's stayed safe; revisit with the high-water-mark
-     * scan before shrinking. */
-    _irq_stack_top = ORIGIN(OCRAM) + (ORIGIN(ITCM) - 0x62020000);
+     * scan before shrinking. Both are used through the cached alias, as
+     * no DMA touches them. */
+    _irq_stack_top = ORIGIN(ITCM);
     _stack_top = _irq_stack_top - 2K;
     _stack_low = _stack_top - 16K;
     __StackTop = _stack_top;
@@ -320,7 +321,7 @@ SECTIONS
     /* OCRAM heap pool: between fast data and stack. DMA-reachable; the
      * allocator's MemFlags.dma routes here. */
     __ocram_heap_start = ALIGN(_sram_data_end, 8);
-    __ocram_heap_end   = _stack_low;
+    __ocram_heap_end   = _stack_low - (0x62020000 - ORIGIN(OCRAM));
 
     ASSERT(__ocram_heap_start <= __ocram_heap_end, "OCRAM overflow: .ramfunc + .sram_data + heap + stack don't fit in 64K")
     ASSERT(_sram_data_tail_end <= ORIGIN(WIFIRAM) + LENGTH(WIFIRAM), "WIFIRAM overflow: .wifibss + .got + .sram_data_tail don't fit in 96K")

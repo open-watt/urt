@@ -377,7 +377,8 @@ void count_interrupt(uint irq)
 
 // Trial: the radio hears Wi-Fi or 802.15.4, never both, and whichever listens with the higher priority keeps it.
 enum uint turn_alarm = 5;
-__gshared uint[2] turns = [375, 375];   // 16 us symbols for Wi-Fi, then 802.15.4
+__gshared uint[2] turns = [312, 375];   // 16 us symbols for Wi-Fi, then 802.15.4
+__gshared uint vary = 127, random = 1;
 __gshared bool listening;
 
 void take_turn()
@@ -390,8 +391,16 @@ void take_turn()
     volatileStore(alarm, now - 1);
     auto mask = cast(uint*)0x2c000020;
     volatileStore(mask, volatileLoad(mask) | 1 << turn_alarm);
-    const length = turns[listening];
-    volatileStore(alarm, now + (length ? length : 625));
+    uint length = turns[listening];
+    if (!length)
+        length = 625;
+    else if (!listening)
+    {
+        // Turns of a fixed length would fall in step with a device that sends at regular times, and never hear it.
+        random = random * 1_103_515_245 + 12_345;
+        length += random >> 16 & vary;
+    }
+    volatileStore(alarm, now + length);
 }
 
 void report()

@@ -226,6 +226,9 @@ private bool bring_up()
     _bl_hw.vifs.next = &_bl_hw.vifs;
     _bl_hw.vifs.prev = &_bl_hw.vifs;
 
+    // A hardware error while stopping leaves the library a reset of its own to do.
+    // Done right before this one, it can hang with interrupts off.
+    ke_evt_clear(1u << 31);
     if (bl_send_reset(&_bl_hw) != 0)
         return failed("bl_send_reset");
 
@@ -1079,6 +1082,7 @@ extern(C) void bl_rx_e2a_handler(void* arg)
 }
 
 extern(C) void mac_irq();
+extern(C) void ke_evt_clear(uint events);
 extern(C) void bl_irq_handler();
 
 extern(C) void phy_powroffset_set(byte* power_offset);

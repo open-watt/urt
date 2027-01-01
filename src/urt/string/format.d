@@ -43,6 +43,7 @@ struct ConcatArg
 }
 
 enum max_concat_args = size_t.sizeof * 8 - 1;
+enum max_format_args = 15;
 
 ptrdiff_t toString(T)(ref const T value, char[] buffer, const(char)[] format = null, const(FormatArg)[] formatArgs = null)
 {
@@ -174,13 +175,9 @@ char[] concat_impl(char* buffer, size_t capacity, const ConcatArg* args, size_t 
 
 char[] format(Args...)(char[] buffer, const(char)[] fmt, auto ref Args args)
 {
-    debug InFormatFunction = true;
-    FormatArg[Args.length] argArr = void;
-    static foreach(i, arg; args)
-        argArr[i] = FormatArg(arg);
-    char[] r = formatImpl(buffer, fmt, argArr);
-    debug InFormatFunction = false;
-    return r;
+    FormatArg[Args.length] packed = void;
+    make_format_args(args, packed.ptr);
+    return format_packed(buffer, fmt, expand_format_args(packed.ptr, format_layout!Args));
 }
 
 struct FormatArg
@@ -188,9 +185,7 @@ struct FormatArg
     private this(T)(ref T value) pure nothrow @nogc
     {
         getString = get_to_string_func(value);
-
-        static if (can_default_int!T)
-            _to_int_fun = &DefInt!T.to_int;
+        _int_kind = int_kind!T;
     }
 
     StringifyFunc getString;
@@ -199,22 +194,96 @@ struct FormatArg
         => getString(null, format, args);
 
     bool canInt() const pure nothrow @nogc
-        => _to_int_fun !is null;
+        => _int_kind != IntKind.none;
 
     ptrdiff_t getInt() const pure nothrow @nogc
     {
-        ptrdiff_t delegate() pure nothrow @nogc to_int;
-        to_int.ptr = getString.ptr;
-        to_int.funcptr = _to_int_fun;
-        return to_int();
+        debug assert(int_fits());
+        static if (size_t.sizeof < 8)
+        {
+            if (_int_kind >= IntKind.signed_wide)
+                return cast(ptrdiff_t)*cast(const(long)*)getString.ptr;
+        }
+        return cast(ptrdiff_t)getString.ptr;
     }
 
 private:
-    // only store the function pointer, since 'this' will be common
-    ptrdiff_t function() pure nothrow @nogc _to_int_fun;
+    IntKind _int_kind;
+
+    bool int_fits() const pure nothrow @nogc
+    {
+        static if (size_t.sizeof < 8)
+        {
+            if (_int_kind == IntKind.signed_wide)
+                return *cast(const(long)*)getString.ptr <= ptrdiff_t.max;
+            if (_int_kind == IntKind.unsigned_wide)
+                return *cast(const(ulong)*)getString.ptr <= ptrdiff_t.max;
+        }
+        return _int_kind != IntKind.unsigned_word || cast(size_t)getString.ptr <= ptrdiff_t.max;
+    }
+}
+
+// Two bits per argument hold its FormatArgKind. The top set bit marks the end.
+enum FormatArgLayout : uint
+{
+    empty = 1,
+}
+
+enum format_layout(Args...) = () {
+    static assert(Args.length <= max_format_args, "Too many format arguments");
+    uint layout = 1u << (Args.length * 2);
+    static foreach (i, Arg; Args)
+        layout |= uint(format_arg_kind!Arg) << (i * 2);
+    return cast(FormatArgLayout)layout;
+}();
+
+// Integers and text store one word here. expand_format_args completes them in shared code.
+void make_format_args(Args...)(ref Args args, FormatArg* result)
+{
+    pragma(inline, true);
+
+    static foreach (i, Arg; Args)
+    {
+        static if (format_arg_kind!Arg == FormatArgKind.text)
+            result[i].getString.ptr = cast(void*)&args[i];
+        else static if (format_arg_kind!Arg == FormatArgKind.signed_int)
+            result[i].getString.ptr = cast(void*)cast(ptrdiff_t)args[i];
+        else static if (format_arg_kind!Arg == FormatArgKind.unsigned_int)
+            result[i].getString.ptr = cast(void*)cast(size_t)args[i];
+        else
+            result[i] = FormatArg(args[i]);
+    }
 }
 
 package(urt):
+
+const(FormatArg)[] expand_format_args(FormatArg* args, FormatArgLayout layout)
+{
+    size_t count = 0;
+    for (uint kinds = layout; kinds > 1; kinds >>= 2, ++count)
+    {
+        FormatArg* arg = args + count;
+        FormatArgKind kind = cast(FormatArgKind)(kinds & 3);
+        if (kind == FormatArgKind.complete)
+            continue;
+        if (kind == FormatArgKind.text)
+        {
+            arg._int_kind = IntKind.none;
+            arg.getString.funcptr = &DefFormat!(char[]).toString;
+        }
+        else if (kind == FormatArgKind.signed_int)
+        {
+            arg._int_kind = IntKind.signed_word;
+            arg.getString.funcptr = &DefFormat!ptrdiff_t.toString;
+        }
+        else
+        {
+            arg._int_kind = IntKind.unsigned_word;
+            arg.getString.funcptr = &DefFormat!size_t.toString;
+        }
+    }
+    return args[0 .. count];
+}
 
 // The low half is the concat layout. The upper half marks signed integer arguments.
 enum ConcatWordLayout : size_t
@@ -273,15 +342,6 @@ ConcatArgLayout expand_concat_word_args(ConcatArg* args, ConcatWordLayout layout
     return cast(ConcatArgLayout)mask;
 }
 
-FormatArg[Args.length] pack_format_args(Args...)(ref Args args)
-{
-    pragma(inline, true);
-    FormatArg[Args.length] packed = void;
-    static foreach (i, arg; args)
-        packed[i] = FormatArg(arg);
-    return packed;
-}
-
 char[] format_packed(char[] buffer, const(char)[] fmt, const(FormatArg)[] args)
 {
     debug InFormatFunction = true;
@@ -294,6 +354,45 @@ enum has_custom_stringifier(T) = to_string_overload_index!T >= 0;
 
 
 private:
+
+enum FormatArgKind : ubyte
+{
+    complete,
+    text,
+    signed_int,
+    unsigned_int,
+}
+
+template format_arg_kind(T)
+{
+    static if (concat_word_kind!T == ConcatWordKind.text)
+        enum format_arg_kind = FormatArgKind.text;
+    else static if (concat_word_kind!T == ConcatWordKind.signed_int)
+        enum format_arg_kind = FormatArgKind.signed_int;
+    else static if (concat_word_kind!T == ConcatWordKind.unsigned_int)
+        enum format_arg_kind = FormatArgKind.unsigned_int;
+    else
+        enum format_arg_kind = FormatArgKind.complete;
+}
+
+enum IntKind : ubyte
+{
+    none,
+    signed_word,
+    unsigned_word,
+    signed_wide,
+    unsigned_wide,
+}
+
+template int_kind(T)
+{
+    static if (is_signed_int!T)
+        enum int_kind = T.sizeof > size_t.sizeof ? IntKind.signed_wide : IntKind.signed_word;
+    else static if (is_unsigned_int!T || is(T == bool))
+        enum int_kind = T.sizeof > size_t.sizeof ? IntKind.unsigned_wide : IntKind.unsigned_word;
+    else
+        enum int_kind = IntKind.none;
+}
 
 enum concat_word_layout_bits = size_t.sizeof * 4;
 
@@ -325,8 +424,6 @@ import urt.array;
 
 alias StringifyFuncReduced = ptrdiff_t delegate(char[] buffer, const(char)[] format) nothrow @nogc;
 alias StringifyFuncReduced2 = ptrdiff_t delegate(char[] buffer) nothrow @nogc;
-
-enum can_default_int(T) = is_some_int!T || is(T == bool);
 
 template to_string_overload_index(T)
 {
@@ -449,25 +546,6 @@ struct ToStringShim
         else
             T _this = cast(T)cast(void*)&this;
         return _this.toString(buffer);
-    }
-}
-
-struct DefInt(T)
-{
-    static if (T.sizeof > size_t.sizeof)
-        T value;
-
-    ptrdiff_t to_int() const pure nothrow @nogc
-    {
-        static if (T.sizeof <= size_t.sizeof)
-        {
-            size_t bits = cast(size_t)cast(void*)&this;
-            ref T value = *cast(T*)&bits;
-        }
-
-        static if (T.max > ptrdiff_t.max)
-            debug assert(value <= ptrdiff_t.max);
-        return cast(ptrdiff_t)value;
     }
 }
 
@@ -1203,6 +1281,51 @@ unittest
     else
         assert(r == "00 00 00 01 00 00 00 02 00 00 00 1E");
 
+    r = format(tmp, "{0} {1} {2} {3}", byte.min, short.min, int.min, -5L);
+    assert(r == "-128 -32768 -2147483648 -5");
+    r = format(tmp, "{0} {1} {2} {3}", ubyte.max, ushort.max, uint.max, ulong.max);
+    assert(r == "255 65535 4294967295 18446744073709551615");
+    r = format(tmp, "{0,x} {1,X} {2,04x} {3,b} {4,o}", ubyte(0xAB), ushort(0xBEEF), ubyte(0xC), ubyte(5), ushort(8));
+    assert(r == "ab BEEF 000c 101 10");
+    r = format(tmp, "{0,x} {1,X} {2,5} {3,05} {4,+}", byte(-1), short(-10), byte(-7), short(-7), byte(7));
+    assert(r == "-1 -A    -7 -0007 +7");
+    r = format(tmp, "{0} {1} {2} {3}", 'c', wchar('w'), dchar('d'), true);
+    assert(r == "c w d true");
+
+    enum Small : byte { low = -1, high = 1 }
+    r = format(tmp, "{0} {1} {2}", Small.low, Small.high, cast(Small)5);
+    assert(r == "Small.low Small.high Small(5)");
+
+    r = format(tmp, "{0,*1}|{0,*2}|{0,*3}|{0,*4}|{0,*5}", 42, byte(3), ubyte(4), short(5), ushort(6), 7L);
+    assert(r == " 42|  42|   42|    42|     42");
+    r = format(tmp, "{0,*1}|{0,-*2}", "ab", ubyte(4), 5UL);
+    assert(r == "  ab|ab   ");
+    r = format(tmp, "{*0} {'n',?4}{'z',!5}{'w',?6}", ubyte(2), "one", "two", "three", byte(-1), ushort(0), 1L);
+    assert(r == "two nzw");
+
+    size_t largest = ptrdiff_t.max;
+    size_t too_large = largest + 1;
+    ulong wide_too_large = ulong.max;
+    long wide_negative = -1;
+    FormatArg[4] packed = void;
+    make_format_args(largest, too_large, wide_too_large, wide_negative, packed.ptr);
+    auto params = expand_format_args(packed.ptr, format_layout!(size_t, size_t, ulong, long));
+    assert(params[0].int_fits && !params[1].int_fits && !params[2].int_fits && params[3].int_fits);
+    assert(params[0].getInt == ptrdiff_t.max && params[3].getInt == -1);
+
+    const ubyte const_byte = 200;
+    immutable short immutable_short = -200;
+    const(char[]) const_text = "text";
+    r = format(tmp, "{0} {1} {2}", const_byte, immutable_short, const_text);
+    assert(r == "200 -200 text");
+    assert(tformat("{0} {1}", const_byte, immutable_short) == "200 -200");
+
+    r = format(tmp, "{0}{1}{2}{3}{4}{5}{6}{7}{8}{9}{10}{11}{12}{13,*14}", 0, 1, 2, 3, 4, 5, 6, 7, "a", 'b', true, ubyte(11), byte(-12), "c", 3);
+    assert(r == "01234567abtrue11-12  c");
+
+    ubyte[3] bytes = [ 1, 20, 255 ];
+    r = format(tmp, "{0} {1}", bytes, bytes[1 .. $]);
+    assert(r == "[1,20,255] [20,255]");
 }
 
 template EnumKeyIsDuplicate(Enum, size_t item)

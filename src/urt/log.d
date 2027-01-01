@@ -1,7 +1,7 @@
 module urt.log;
 
 import urt.mem.temp : tconcat_impl, tformat, tformat_packed;
-import urt.string.format : ConcatArg, ConcatArgLayout, ConcatWordLayout, FormatArg, make_concat_args, pack_format_args;
+import urt.string.format : ConcatArg, ConcatArgLayout, ConcatWordLayout, FormatArg, FormatArgLayout, format_layout, make_concat_args, make_format_args;
 import urt.time;
 
 nothrow @nogc:
@@ -181,10 +181,14 @@ void write_log_from(Source, T...)(Severity severity, Source source, ref T args)
 
 void write_logf_from(Source, T...)(Severity severity, Source source, const(char)[] fmt, ref T args)
 {
-    if (severity > g_max_severity)
+    pragma(inline, true);
+    static assert(T.length <= max_logf_args, "Too many format arguments");
+
+    if (severity > Severity.max)
         return;
-    auto packed = pack_format_args(args);
-    write_source_format(severity, source, fmt, packed[]);
+    FormatArg[T.length] packed = void;
+    make_format_args(args, packed.ptr);
+    write_source_format(uint(format_layout!T) << severity_bits | severity, source, fmt, packed.ptr);
 }
 
 void write_log(scope ref const LogMessage msg)
@@ -345,12 +349,20 @@ void write_source_concat_words(Source)(Severity severity, Source source, ConcatA
     write_source_concat(severity, source, args, expand_concat_word_args(args, layout));
 }
 
+// The severity shares a word with the argument layout, so that each call passes one parameter less.
+enum severity_bits = 4;
+enum max_logf_args = (32 - severity_bits - 1) / 2;
+static assert(Severity.max < 1 << severity_bits);
+
 pragma(inline, false)
-void write_source_format(Source)(Severity severity, Source source, const(char)[] fmt, const(FormatArg)[] args)
+void write_source_format(Source)(uint layout_and_severity, Source source, const(char)[] fmt, FormatArg* args)
 {
+    auto severity = cast(Severity)(layout_and_severity & ((1 << severity_bits) - 1));
+    if (severity > g_max_severity)
+        return;
     auto tag = source_tag(source);
     auto name = source_name(source);
-    const(char)[] message = tformat_packed(fmt, args);
+    const(char)[] message = tformat_packed(fmt, args, cast(FormatArgLayout)(layout_and_severity >> severity_bits));
     write_log_message(severity, tag.ptr, tag.length, name[].ptr, name[].length, message.ptr, message.length);
 }
 
@@ -400,6 +412,7 @@ version (unittest)
 {
     struct TestLogCapture
     {
+        Severity severity;
         const(char)[] tag;
         const(char)[] message;
         bool named_object;
@@ -423,6 +436,7 @@ version (unittest)
     void test_log_sink(void* context, scope ref const LogMessage message)
     {
         TestLogCapture* capture = cast(TestLogCapture*)context;
+        capture.severity = message.severity;
         capture.tag = message.tag;
         capture.message = message.message;
         capture.named_object = message.object_name == "object";
@@ -445,6 +459,10 @@ unittest
     assert(capture.tag == "test" && !capture.named_object && capture.message == "value=13");
     writeInfof("value={0}", 14);
     assert(capture.tag.length == 0 && !capture.named_object && capture.message == "value=14");
+    log_warningf("test", "{0}{1}{2}{3}{4}{5}{6}{7}{8}{9}{10}{11}{12}", 0, 1, 2, 3, 4, 5, 6, 7, "a", 'b', true, ubyte(11), byte(-12));
+    assert(capture.severity == Severity.warning && capture.message == "01234567abtrue11-12");
+    log_debugf("test", "value={0}", 15);
+    assert(capture.severity == Severity.warning);
 
     char[6] label_storage = "value=";
     char[] mutable_label = label_storage[];
@@ -486,6 +504,9 @@ unittest
     write_logf_from(Severity.info, &source, "value={0}", 12);
     assert(capture.message == "value=12");
     assert(source.lookups == 3);
+    foreach (invalid; Severity.max + 1 .. 256)
+        write_logf_from(cast(Severity)invalid, &source, "value={0}", 13);
+    assert(source.lookups == 3 && capture.message == "value=12");
 
     unregister_log_sink(sink);
     g_max_severity = old_max_severity;

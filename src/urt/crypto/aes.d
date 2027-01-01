@@ -2,8 +2,8 @@ module urt.crypto.aes;
 
 import urt.result;
 
-// AesLib: a library backs every AES entry point. Without it only the single-block ECB
-// primitive is available, on the software cipher at the bottom of this module.
+// AesLib: a library backs every AES entry point. Without it there is only AesKey and what is
+// built on it, over the software cipher at the bottom of this module.
 version (MbedTLS)      version = AesLib;
 else version (Windows) version = AesLib;
 version (AesLib) { version (unittest) version = AesSw; }
@@ -193,83 +193,210 @@ Result aes_gcm_decrypt(const(ubyte)[] key,
 }
 
 
-// Raw AES-ECB on a single 16-byte block (no padding, no IV). The building
-// block for RFC 3394 key wrap; not a general-purpose cipher mode. key is
-// 16/24/32 bytes. This is the one entry point that works without a library (AesSw);
-// the GCM functions above still return unsupported there.
-Result aes_ecb_encrypt(const(ubyte)[] key, ref const ubyte[16] input, ref ubyte[16] output)
-{
-    if (key.length != 16 && key.length != 24 && key.length != 32)
-        return InternalResult.invalid_parameter;
+// Raw AES-ECB, one 16-byte block at a time (no padding, no IV): the building block for other
+// modes, not one to use alone. key is 16/24/32 bytes, set up once. Each direction is a type of
+// its own, so that a build links only what it uses. Unlike the GCM functions above, this works
+// without a library (AesSw).
+alias AesKey = AesBlock!false;
+alias AesDecryptKey = AesBlock!true;
 
+struct AesBlock(bool decrypt)
+{
+nothrow @nogc:
+    @disable this();
+    @disable this(ref AesBlock);
+    @disable this(AesBlock);
+    @disable void opAssign(ref AesBlock);
+    @disable void opAssign(AesBlock);
+
+    // A key that could not be set up fails every crypt. So does one that has moved, because
+    // mbedtls 2.x keeps a pointer into its own context.
+    this(const(ubyte)[] key)
+    {
+        _error = key.length == 16 || key.length == 24 || key.length == 32 ? open(key) : InternalResult.invalid_parameter;
+        if (_error.succeeded)
+            _home = &this;
+    }
+
+    version (AesLib)
+    {
+        ~this()
+        {
+            // an argument passed with __rvalue is destroyed by the callee and again by its owner
+            if (_home)
+                close();
+            _home = null;
+        }
+    }
+
+    Result crypt(ref const ubyte[16] input, ref ubyte[16] output)
+    {
+        if (_home !is &this)
+            return _error.failed ? _error : InternalResult.invalid_parameter;
+        version (MbedTLS)
+            return urt_aes_crypt_block(&_ctx, decrypt, input.ptr, output.ptr) == 0 ? Result.success : InternalResult.failed;
+        else version (Windows)
+        {
+            uint result_len;
+            static if (decrypt)
+                alias transform = BCryptDecrypt;
+            else
+                alias transform = BCryptEncrypt;
+            NTSTATUS status = transform(_key, cast(ubyte*)input.ptr, 16, null, null, 0, output.ptr, 16, &result_len, 0);
+            return status == 0 ? Result.success : Result(cast(uint)status);
+        }
+        else
+        {
+            static if (decrypt)
+                _aes.decrypt(input, output);
+            else
+                _aes.encrypt(input, output);
+            return Result.success;
+        }
+    }
+
+private:
     version (MbedTLS)
     {
-        import urt.internal.mbedtls : urt_aes_ecb_encrypt;
-        return urt_aes_ecb_encrypt(key.ptr, key.length, input.ptr, output.ptr) == 0 ? Result.success : InternalResult.failed;
+        import urt.internal.mbedtls;
+
+        urt_aes_context _ctx;
+
+        Result open(const(ubyte)[] key)
+        {
+            static if (decrypt)
+                return urt_aes_open_decrypt(&_ctx, key.ptr, key.length) == 0 ? Result.success : InternalResult.failed;
+            else
+                return urt_aes_open_encrypt(&_ctx, key.ptr, key.length) == 0 ? Result.success : InternalResult.failed;
+        }
+
+        void close()
+        {
+            urt_aes_close(&_ctx);
+        }
     }
     else version (Windows)
-        return aes_ecb_block_win(key, input, output, false);
+    {
+        BCRYPT_ALG_HANDLE _alg;
+        BCRYPT_KEY_HANDLE _key;
+
+        Result open(const(ubyte)[] key)
+        {
+            BCRYPT_ALG_HANDLE alg;
+            NTSTATUS status = BCryptOpenAlgorithmProvider(&alg, BCRYPT_AES_ALGORITHM.ptr, null, 0);
+            if (status != 0)
+                return Result(cast(uint)status);
+            BCRYPT_KEY_HANDLE handle;
+            status = BCryptSetProperty(alg, BCRYPT_CHAINING_MODE.ptr, cast(ubyte*)BCRYPT_CHAIN_MODE_ECB.ptr,
+                cast(uint)(BCRYPT_CHAIN_MODE_ECB.length * wchar.sizeof), 0);
+            if (status == 0)
+                status = BCryptGenerateSymmetricKey(alg, &handle, null, 0, cast(ubyte*)key.ptr, cast(uint)key.length, 0);
+            if (status != 0)
+            {
+                BCryptCloseAlgorithmProvider(alg, 0);
+                return Result(cast(uint)status);
+            }
+            _alg = alg;
+            _key = handle;
+            return Result.success;
+        }
+
+        void close()
+        {
+            BCryptDestroyKey(_key);
+            BCryptCloseAlgorithmProvider(_alg, 0);
+        }
+    }
     else
     {
-        AesSw a;
-        if (!a.expand(key))
-            return InternalResult.invalid_parameter;
-        a.encrypt(input, output);
-        return Result.success;
+        AesSw _aes;
+
+        Result open(const(ubyte)[] key)
+            => _aes.expand(key) ? Result.success : InternalResult.invalid_parameter;
     }
+
+    Result _error;
+    const(AesBlock)* _home;
+}
+
+// For a single block under a key. To do several, keep an AesKey.
+Result aes_ecb_encrypt(const(ubyte)[] key, ref const ubyte[16] input, ref ubyte[16] output)
+{
+    auto k = AesKey(key);
+    return k.crypt(input, output);
 }
 
 Result aes_ecb_decrypt(const(ubyte)[] key, ref const ubyte[16] input, ref ubyte[16] output)
 {
-    if (key.length != 16 && key.length != 24 && key.length != 32)
-        return InternalResult.invalid_parameter;
-
-    version (MbedTLS)
-    {
-        import urt.internal.mbedtls : urt_aes_ecb_decrypt;
-        return urt_aes_ecb_decrypt(key.ptr, key.length, input.ptr, output.ptr) == 0 ? Result.success : InternalResult.failed;
-    }
-    else version (Windows)
-        return aes_ecb_block_win(key, input, output, true);
-    else
-    {
-        AesSw a;
-        if (!a.expand(key))
-            return InternalResult.invalid_parameter;
-        a.decrypt(input, output);
-        return Result.success;
-    }
+    auto k = AesDecryptKey(key);
+    return k.crypt(input, output);
 }
 
-version (Windows)
-private Result aes_ecb_block_win(const(ubyte)[] key, ref const ubyte[16] input, ref ubyte[16] output, bool decrypt)
+
+unittest
 {
-    BCRYPT_ALG_HANDLE halg;
-    NTSTATUS status = BCryptOpenAlgorithmProvider(&halg, BCRYPT_AES_ALGORITHM.ptr, null, 0);
-    if (status != 0)
-        return Result(cast(uint)status);
-    scope(exit) BCryptCloseAlgorithmProvider(halg, 0);
+    import urt.encoding : HexDecode;
+    import urt.lifetime : move;
 
-    status = BCryptSetProperty(halg, BCRYPT_CHAINING_MODE.ptr,
-        cast(ubyte*)BCRYPT_CHAIN_MODE_ECB.ptr,
-        cast(uint)(BCRYPT_CHAIN_MODE_ECB.length * wchar.sizeof), 0);
-    if (status != 0)
-        return Result(cast(uint)status);
+    // FIPS-197 C.1, several blocks under one key, each way
+    static immutable ubyte[16] raw = HexDecode!"000102030405060708090a0b0c0d0e0f";
+    static immutable ubyte[16] plain = HexDecode!"00112233445566778899aabbccddeeff";
+    static immutable ubyte[16] sealed = HexDecode!"69c4e0d86a7b0430d8cdb78070b4c55a";
+    ubyte[16] block;
+    {
+        auto seal = AesKey(raw[]);
+        auto open = AesDecryptKey(raw[]);
+        foreach (i; 0 .. 3)
+        {
+            assert(seal.crypt(plain, block).succeeded && block == sealed);
+            assert(open.crypt(block, block).succeeded && block == plain);
+        }
+    }
 
-    BCRYPT_KEY_HANDLE hkey;
-    status = BCryptGenerateSymmetricKey(halg, &hkey, null, 0, cast(ubyte*)key.ptr, cast(uint)key.length, 0);
-    if (status != 0)
-        return Result(cast(uint)status);
-    scope(exit) BCryptDestroyKey(hkey);
+    // no key, or one of the wrong length, does nothing and leaves nothing to free
+    {
+        AesKey none = AesKey.init;
+        auto empty = AesKey(null), odd = AesKey(raw[0 .. 15]);
+        assert(none.crypt(plain, block).failed && empty.crypt(plain, block).failed && odd.crypt(plain, block).failed);
+    }
+    assert(block == plain);
 
-    uint result_len;
-    if (decrypt)
-        status = BCryptDecrypt(hkey, cast(ubyte*)input.ptr, 16, null, null, 0, output.ptr, 16, &result_len, 0);
-    else
-        status = BCryptEncrypt(hkey, cast(ubyte*)input.ptr, 16, null, null, 0, output.ptr, 16, &result_len, 0);
-    return status == 0 ? Result.success : Result(cast(uint)status);
+    // the backend refuses a key after it has begun, cleans up after itself, and its error is the one reported
+    foreach (i; 0 .. 100)
+    {
+        AesKey k = AesKey.init;
+        k._error = k.open(raw[0 .. 5]);
+        assert(k._error.failed && k.crypt(plain, block) == k._error);
+        version (MbedTLS)
+            assert(k._error == InternalResult.failed);
+        else version (Windows)
+            assert(k._error != InternalResult.invalid_parameter && !k._alg && !k._key);
+    }
+
+    // urt's move relocates a key without asking the type, and the compiler's own moves are refused
+    {
+        auto from = AesKey(raw[]);
+        auto to = from.move;
+        assert(to.crypt(plain, block).failed && from.crypt(plain, block).failed);
+    }
+    version (AesLib)
+    {
+        // a key given away as an argument works there, and is released there and only there
+        static bool take(AesKey key, ref const ubyte[16] input)
+        {
+            ubyte[16] sealed = void;
+            return key.crypt(input, sealed).succeeded;
+        }
+
+        auto given = AesKey(raw[]);
+        assert(take(__rvalue(given), plain));
+        assert(!given._home && given.crypt(plain, block).failed);
+    }
+    static assert(!__traits(isCopyable, AesKey));
+    static assert(!__traits(compiles, (ref AesKey a) { AesKey b = __rvalue(a); }));
+    static assert(!__traits(compiles, (ref AesKey a, ref AesKey b) { b = __rvalue(a); }));
+    static assert(!__traits(compiles, (const(ubyte)[] key) { return AesKey(key); }));
 }
-
 
 version (HasCryptoBackend)
 unittest
@@ -346,8 +473,7 @@ version (AesSw):
 
 // ====================================================================
 // Software block cipher (FIPS-197), byte-oriented; the backend when no
-// crypto library is compiled in. Only the single-block ECB primitives sit
-// on it (RFC 3394 key wrap), so speed is not a concern and no T-tables.
+// crypto library is compiled in. Small rather than fast: no T-tables.
 // ====================================================================
 
 private struct AesSw

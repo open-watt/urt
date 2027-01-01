@@ -61,10 +61,18 @@ int urt_gcm_encrypt(const(ubyte)* key, size_t key_len, const(ubyte)* iv, size_t 
 int urt_gcm_decrypt(const(ubyte)* key, size_t key_len, const(ubyte)* iv, size_t iv_len, const(ubyte)* aad, size_t aad_len, const(ubyte)* ciphertext, size_t ct_len, const(ubyte)* tag, size_t tag_len, ubyte* plaintext);
 
 
-// --- AES single-block ECB (RFC 3394 key-wrap building blocks) ---
+// --- AES ECB, a block at a time (from urt/internal/mbedtls.c) ---
 
-int urt_aes_ecb_encrypt(const(ubyte)* key, size_t key_len, const(ubyte)* plain_block, ubyte* cipher_block);
-int urt_aes_ecb_decrypt(const(ubyte)* key, size_t key_len, const(ubyte)* cipher_block, ubyte* plain_block);
+// room for mbedtls_aes_context, whose layout varies; the C side checks that it fits
+struct urt_aes_context
+{
+    align(8) ubyte[288] data;
+}
+
+int urt_aes_open_encrypt(urt_aes_context* ctx, const(ubyte)* key, size_t key_len);
+int urt_aes_open_decrypt(urt_aes_context* ctx, const(ubyte)* key, size_t key_len);
+int urt_aes_crypt_block(urt_aes_context* ctx, bool decrypt, const(ubyte)* input, ubyte* output);
+void urt_aes_close(urt_aes_context* ctx);
 
 
 // --- X.509 certificate ---

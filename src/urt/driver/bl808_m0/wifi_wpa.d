@@ -38,6 +38,8 @@ nothrow @nogc:
     extern(C) void   function() wpa3_clear_sae;
 }
 
+version (WifiMacOwn) {} else:
+
 extern(C) int bl_wifi_register_wpa_cb_internal(const(wpa_funcs)* cb);
 extern(C) bool bl_wifi_auth_done_internal(ubyte sta_idx, ushort reason_code);
 private __gshared ubyte _ap_hapd_sentinel;

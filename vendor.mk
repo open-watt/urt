@@ -1,5 +1,18 @@
 # Embedded C dependencies included through platforms.mk.
 
+# Who runs a Wi-Fi radio's stations and access points: the chip vendor's code, or ours on the bare radio.
+# A chip that offers only one of them needs no choice. The BL808's library can only be linked for one.
+ifeq ($(PLATFORM),bl808)
+  WIFI_MAC ?= vendor
+endif
+ifeq ($(WIFI_MAC),own)
+  DFLAGS := $(DFLAGS) -d-version=WifiMacOwn
+else ifeq ($(WIFI_MAC),vendor)
+  DFLAGS := $(DFLAGS) -d-version=WifiMacVendor
+else ifneq ($(WIFI_MAC),)
+  $(error WIFI_MAC must be vendor or own)
+endif
+
 ifeq ($(OS),baremetal)
 TLSF_DIR  := $(URT_ROOT)third_party/tlsf
 TLSF_SRCS := $(TLSF_DIR)/tlsf.c

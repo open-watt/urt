@@ -101,10 +101,20 @@ bool wifi_hw_open(ubyte port, ref const WifiConfig cfg)
 // Starts the library, without any interface.
 package bool bring_up()
 {
-    import urt.driver.bl808_m0.bl_ops : trial_mark;
-    trial_mark('b');
-    import urt.driver.irq : irq_handler_set, irq_line_enable;
     import urt.driver.bl618.timer : mtime_freq_hz, mtime_read;
+    import urt.driver.bl808_m0.bl_ops : trial_mark, trial_next_tail, trial_shown, trial_since, trial_tail;
+    import urt.driver.bl618.irq : clic_irq_tail;
+    trial_mark('b');
+    if (clic_irq_tail !is &trial_tail)
+    {
+        trial_next_tail = clic_irq_tail;
+        clic_irq_tail = &trial_tail;
+    }
+    trial_shown = 0;
+    trial_since = mtime_read();
+    scope (exit)
+        trial_since = 0;
+    import urt.driver.irq : irq_handler_set, irq_line_enable;
 
     enum uint GLB_WIFI_PLL_CFG0 = 0x2000_0810;
     enum uint PU_WIFIPLL_POSTDIV = 1u << 4;

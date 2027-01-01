@@ -16,6 +16,7 @@ version (BL808_M0):
 
 import urt.driver.bl618.timer : mtime_freq_hz, mtime_read;
 import urt.driver.bl_common.uart : uart0_hw_puts;
+import urt.driver.bl618.irq : clic_irq_tail, ClicFrame;
 import urt.driver.irq : irq_global_disable, irq_global_set;
 import urt.driver.vendor_tasks;
 import urt.mem.alloc : alloc, free;
@@ -118,6 +119,52 @@ void wifi_firmware_log(int level, const(char)* text, size_t length)
 }
 
 // The firmware's own version prints and then spins until the watchdog fires.
+// Where the processor is, if a start takes over a second.
+__gshared ulong trial_since;
+__gshared uint trial_shown;
+__gshared typeof(clic_irq_tail) trial_next_tail;
+
+extern(C) void trial_tail(ClicFrame* frame) nothrow @nogc
+{
+    if (trial_since && trial_shown < 6 && mtime_read() - trial_since > mtime_freq_hz)
+    {
+        trial_since = mtime_read();
+        ++trial_shown;
+        uint sp;
+        asm nothrow @nogc { "csrr %0, mscratch" : "=r" (sp); }
+        trial_words('P', [frame.mepc, frame.x[0], sp, frame.x[4], frame.x[5], frame.x[6], frame.x[7], frame.x[8], frame.x[9]]);
+        uint found;
+        foreach (i; 0 .. 400)
+        {
+            const word = (cast(uint*)cast(size_t)sp)[i];
+            if (word >= 0x5800_0000 && word < 0x5820_0000)
+            {
+                trial_words('S', [i, word]);
+                if (++found == 16)
+                    break;
+            }
+        }
+    }
+    if (trial_next_tail)
+        trial_next_tail(frame);
+}
+
+void trial_words(char kind, scope const(uint)[] words) nothrow @nogc
+{
+    char[1] k = kind;
+    uart0_hw_puts("~");
+    uart0_hw_puts(k[]);
+    foreach (w; words)
+    {
+        char[9] text = void;
+        text[0] = ' ';
+        foreach (i; 0 .. 8)
+            text[8 - i] = "0123456789abcdef"[w >> i * 4 & 15];
+        uart0_hw_puts(text[]);
+    }
+    uart0_hw_puts("\n");
+}
+
 void trial_mark(char stage, uint number = 0)
 {
     import core.volatile : volatileLoad;

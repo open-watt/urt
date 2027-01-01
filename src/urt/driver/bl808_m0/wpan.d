@@ -345,6 +345,7 @@ void start()
     if (config.tx_power)
         lmac154_setTxPower(config.tx_power);
     tune();
+    take_turn();
     irq_line_enable(irq_line);
     dump("running");
 }
@@ -366,7 +367,31 @@ void count_interrupt(uint irq)
     const cause = peek(0x2c000030);
     foreach (i, ref n; causes)
         n += cause >> i & 1;
+    if (cause & 1 << turn_alarm)
+    {
+        volatileStore(cast(uint*)0x2c000024, 1 << turn_alarm);
+        take_turn();
+    }
     handler(irq);
+}
+
+// Trial: the radio hears Wi-Fi or 802.15.4, never both, and whichever listens with the higher priority keeps it.
+enum uint turn_alarm = 5;
+__gshared uint[2] turns = [375, 375];   // 16 us symbols for Wi-Fi, then 802.15.4
+__gshared bool listening;
+
+void take_turn()
+{
+    listening = !turns[0] || (turns[1] && !listening);
+    auto priorities = cast(uint*)0x2c000180;
+    volatileStore(priorities, (volatileLoad(priorities) & ~0xf) | listening);
+    auto alarm = cast(uint*)0x2c000064 + turn_alarm;
+    const now = peek(0x2c000040);
+    volatileStore(alarm, now - 1);
+    auto mask = cast(uint*)0x2c000020;
+    volatileStore(mask, volatileLoad(mask) | 1 << turn_alarm);
+    const length = turns[listening];
+    volatileStore(alarm, now + (length ? length : 625));
 }
 
 void report()

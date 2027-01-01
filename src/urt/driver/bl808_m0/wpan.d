@@ -317,6 +317,13 @@ void start()
     dump("clocked");
     lmac154_init();
     dump("init");
+    lmac154_disableHwAutoTxAck();
+    if (lmac154_isHwAutoTxAckEnabled())
+    {
+        log_error("wpan", "automatic acknowledgements did not turn off");
+        failed = true;
+        return;
+    }
     lmac154_txParam_list = null;
     lmac154_enableCoex();
     lmac154_setTxRetry(0);
@@ -545,6 +552,8 @@ void lmac154_enable1stStack();
 void lmac154_disable1stStack();
 bool lmac154_registerEventCallback(int, void function(int, Reception*, uint*) nothrow @nogc);
 void* lmac154_getInterruptCallback();
+void lmac154_disableHwAutoTxAck();
+bool lmac154_isHwAutoTxAckEnabled();
 void lmac154_enableRx();
 void lmac154_disableRx();
 void lmac154_setChannel(int);

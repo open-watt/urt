@@ -266,7 +266,8 @@ static int cmd_mgr_msgind(struct bl_cmd_mgr *cmd_mgr, struct ipc_e2a_msg *msg, m
 void bl_cmd_mgr_init(struct bl_cmd_mgr *cmd_mgr)
 {
     INIT_LIST_HEAD(&cmd_mgr->cmds);
-    cmd_mgr->lock = bl_os_mutex_create();
+    if (!cmd_mgr->lock)
+        cmd_mgr->lock = bl_os_mutex_create();
     ASSERT_ERR(NULL != cmd_mgr->lock);
 
     cmd_mgr->max_queue_sz = RWNX_CMD_MAX_QUEUED;

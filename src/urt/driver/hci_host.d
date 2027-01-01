@@ -5,6 +5,10 @@
 /// callbacks included, runs in the caller's context. A callback may close the host.
 module urt.driver.hci_host;
 
+// ESP-IDF brings its own host.
+version (Espressif) {}
+else:
+
 import urt.driver.ble;
 import urt.log : log_error, log_warning;
 import urt.mem.alloc : alloc, free;

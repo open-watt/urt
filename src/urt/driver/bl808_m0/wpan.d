@@ -371,13 +371,21 @@ void count_interrupt(uint irq)
     const cause = peek(0x2c000030);
     foreach (i, ref n; causes)
         n += cause >> i & 1;
-    if (cause & frame_heard && peek(rx_buffer) & fcf_ack_request)
+    if (own_ack && cause & (tx_finished | 1 << 26 | 1 << 27 | 1u << 31))
     {
-        if (ack_mode)
-            software_ack();
-        else
-            trace(Traced.hardware_ack, 330, 800);
+        own_ack = false;
+        volatileStore(cast(uint*)0x2c000024, cause & (tx_finished | 1 << 26 | 1 << 27 | 1u << 31));
+        if (!(cause & tx_finished))
+            ++acks_stuck;
+        handler(irq);
+        auto receiver = cast(uint*)0x2c0000e4;
+        volatileStore(receiver, volatileLoad(receiver) | 0x1000);
+        if (lmac154_txParam_list)
+            lmac154_triggerParamTxExt(0);
+        return;
     }
+    if (ack_mode == 4 && cause & frame_heard && peek(rx_buffer) & fcf_ack_request)
+        direct_ack();
     handler(irq);
 }
 
@@ -389,7 +397,8 @@ immutable uint[2][5] ranges = [[0x20001000, 192], [0x2c000000, 128], [0x24920000
 
 __gshared
 {
-    uint ack_mode, ack_delay = 100, acks_sent, acks_stuck;
+    uint ack_mode, ack_delay = 6, acks_sent, acks_stuck;
+    bool own_ack;
     uint[3] traced;
     uint[10][40][3] traces;
     uint[640][3] snapshots;
@@ -429,31 +438,23 @@ void trace(Traced kind, uint snapshot_at, uint end)
     traced[kind] = n;
 }
 
-// Sends the acknowledgement as an ordinary frame, and waits for it before the library sees the interrupt.
-void software_ack()
+void send_now()
 {
-    const began = cycles();
-    const sequence = peek(rx_buffer) >> 16 & 0xff;
-    align(4) ubyte[4] frame = [2, 0, cast(ubyte)sequence, 0];
+    while (cast(int)(peek(0x2c000040) - peek(0x2c000054)) < cast(int)ack_delay) {}
+    auto trigger = cast(uint*)0x2c0000b4;
+    volatileStore(trigger, (volatileLoad(trigger) & ~6) | 1);
+    ++acks_sent;
+}
+
+// The library is told that the frame wants no acknowledgement.
+void direct_ack()
+{
+    align(4) ubyte[4] frame = [2, 0, cast(ubyte)(peek(rx_buffer) >> 16), 0];
     LMAC154_SET_MPDU(frame.ptr, 3);
     auto check = cast(uint*)0x2c000090;
     volatileStore(check, volatileLoad(check) & ~1);
-    auto receiver = cast(uint*)0x2c0000e4;
-    if (ack_mode & 2)
-        volatileStore(receiver, volatileLoad(receiver) | 0x100);
-    while (cycles() - began < ack_delay * cycles_per_us) {}
-    auto trigger = cast(uint*)0x2c0000b4;
-    volatileStore(trigger, volatileLoad(trigger) | 1);
-    trace(Traced.software_ack, 330, 1000);
-    while (!(peek(0x2c000030) & tx_finished))
-        if (cycles() - began > 2000 * cycles_per_us)
-        {
-            ++acks_stuck;
-            break;
-        }
-    ++acks_sent;
-    volatileStore(cast(uint*)0x2c000024, tx_finished);
-    volatileStore(receiver, volatileLoad(receiver) | 0x1000);
+    own_ack = true;
+    send_now();
 }
 
 void report()
@@ -497,7 +498,7 @@ bool configure(uint port)
     else
     {
         lmac154_disableRxPromiscuousMode();
-        lmac154_enableHwAutoTxAck();
+        lmac154_disableHwAutoTxAck(); // trial
     }
     return true;
 }
@@ -633,6 +634,8 @@ int LMAC154_GET_MPDU(uint* frame, ubyte* length)
     const payload = *length - wpan_fcs_length;
     for (uint i = 0; i < payload; i += 4)
         frame[i / 4] = peek(rx_buffer + i);
+    if (ack_mode == 4)
+        *frame &= ~fcf_ack_request;
     auto fcs = cast(ubyte*)frame + payload;
     fcs[0] = cast(ubyte)(info >> 8);
     fcs[1] = cast(ubyte)(info >> 16);
@@ -653,6 +656,28 @@ int LMAC154_SET_MPDU(const(ubyte)* frame, int length)
     }
     auto info = cast(uint*)(tx_buffer + buffer_length);
     volatileStore(info, (volatileLoad(info) & 0xffffff) | (length + wpan_fcs_length) << 24);
+    return 0;
+}
+
+// Trial: the library has set the acknowledgement to go at a set time, which never leaves the antenna.
+int lmac154_writeTxAckFrame(const(ubyte)* frame, int length)
+{
+    LMAC154_SET_MPDU(frame, length);
+    if (ack_mode == 1)
+    {
+        auto trigger = cast(uint*)0x2c0000b4;
+        volatileStore(trigger, volatileLoad(trigger) & ~4);
+        volatileStore(cast(uint*)0x2c000008, 8);
+    }
+    if (ack_mode == 1 || ack_mode == 2)
+    {
+        send_now();
+        trace(Traced.software_ack, 330, 800);
+    }
+    else if (ack_mode == 3)
+        volatileStore(cast(uint*)0x2c0000b8, peek(0x2c000054) + ack_delay);
+    else
+        trace(Traced.hardware_ack, 330, 800);
     return 0;
 }
 
@@ -703,6 +728,7 @@ void lmac154_setLongAddr(ubyte*);
 void lmac154_enableRxPromiscuousMode(ubyte, ubyte);
 void lmac154_disableRxPromiscuousMode();
 int lmac154_triggerParamTx(Transmission*);
+int lmac154_triggerParamTxExt(int);
 int lmac154_getRSSI();
 int lmac154_getLQI();
 void zb_timer_cfg(uint);

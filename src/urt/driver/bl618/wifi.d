@@ -1,6 +1,6 @@
 module urt.driver.bl618.wifi;
 
-version (BL618WifiAdapter):
+version (BL618):
 
 import urt.driver.bl618.wifi_probe : radio_ready, set_radio_country, start_radio, start_radio_ap;
 import urt.driver.bl618.wifi_rtos : rtos_task_create, service_radio_tasks;

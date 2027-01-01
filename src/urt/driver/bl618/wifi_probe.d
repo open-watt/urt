@@ -1,8 +1,9 @@
 module urt.driver.bl618.wifi_probe;
 
-version (BL618RadioProbe):
+version (BL618):
 
 import core.volatile : volatileLoad, volatileStore;
+import urt.driver.bl618.wifi : wifi_vendor_event;
 import urt.driver.bl618.wifi_rtos : rtos_task_create, service_radio_tasks;
 import urt.driver.bl_common.uart : uart0_hw_puts;
 import urt.driver.irq : irq_handler_set, irq_line_enable;
@@ -18,10 +19,6 @@ nothrow @nogc:
 void service_wifi_probe()
 {
     version (BL618WifiTrace) trace_service();
-    version (BL618WifiAdapter) {}
-    else if (!attempted)
-        start_radio();
-
     if (radio_started)
         service_radio_tasks();
 
@@ -125,26 +122,14 @@ extern(C)
                 uart0_hw_puts("BL618 Wi-Fi manager ready\r\n");
                 manager_ready = true;
                 version (BL618WifiTrace) trace_phase(TracePhase.manager_ready);
-                version (BL618WifiAdapter) {}
-                else rtos_task_create(&start_ap, "ap".ptr, 0, 2048, null, 10, null);
                 break;
             case 11:
                 uart0_hw_puts("BL618 Wi-Fi AP started\r\n");
                 goto default;
             default:
-                version (BL618WifiAdapter)
-                {
-                    import urt.driver.bl618.wifi : wifi_vendor_event;
-                    wifi_vendor_event(code);
-                }
+                wifi_vendor_event(code);
                 break;
         }
-    }
-
-    void start_ap(void*)
-    {
-        if (start_radio_ap("OpenWatt-BL618".ptr, null, null, 6))
-            uart0_hw_puts("BL618 Wi-Fi AP start failed\r\n");
     }
 }
 

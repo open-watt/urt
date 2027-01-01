@@ -28,6 +28,11 @@ ifeq ($(CONFIG),unittest)
     BAREMETAL_LD := platforms/bl808_d0/bl808_d0.ld
   else ifeq ($(PLATFORM),bl618)
     BAREMETAL_LD := platforms/bl618/bl618.ld
+    # The vendor's radio libraries need its SDK, and this image only has to link.
+    DFLAGS := $(DFLAGS) $(patsubst %,-L--defsym=%=0,bl618_client bl618_send_ethernet bl618_set_frame_receiver cntrl_link \
+        fhost_set_vif_type interrupt0_handler pbuf_copy_partial rfparam_init wifi_main wifi_mgmr_ap_mac_get wifi_mgmr_ap_stop \
+        wifi_mgmr_set_country_code wifi_mgmr_sniffer_disable wifi_mgmr_sniffer_enable wifi_mgmr_sta_channel_get \
+        wifi_mgmr_sta_get_bssid wifi_mgmr_sta_mac_get wifi_sta_disconnect)
   else ifneq ($(filter $(BK7231_PLATFORMS),$(PLATFORM)),)
     BAREMETAL_LD := platforms/bk7231/$(PLATFORM).ld
     DFLAGS := $(DFLAGS) -L--defsym=__test_stack_size=16384

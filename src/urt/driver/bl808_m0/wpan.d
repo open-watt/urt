@@ -167,8 +167,6 @@ bool wpan_hw_tx(uint port, const(ubyte)[] frame, bool cca)
     transmitting = true;
     if (lmac154_triggerParamTx(&transmission) < 0)
         transmitting = false;
-    else if (!cca && frame.length > 90)
-        trace(Traced.send, 1500, 2500);
     return transmitting;
 }
 
@@ -237,6 +235,8 @@ private:
 
 enum uint irq_line = 64;
 enum uint tx_buffer = 0x2c000200, rx_buffer = 0x2c000400, buffer_length = 0xfc;
+enum uint ack_start = 7;            // 16 us symbols
+enum uint start_now = 1 << 0, at_set_time = 3 << 1;
 enum byte max_power = 14;           // dBm
 enum uint max_backoffs = 4;         // macMaxCsmaBackoffs
 enum ubyte fcf_ack_request = 1 << 5, fcf_version = 3 << 4, fcf_version_2015 = 2 << 4;
@@ -305,7 +305,7 @@ __gshared
     uint head, tail, drops;
     bool transmitting, done;
     int tx_status;
-    uint interrupts, heard, bad;
+    uint interrupts, heard, bad, answered;
     uint[8] statuses;
     uint[32] causes;
     MonoTime reported;
@@ -323,15 +323,10 @@ void start()
     dump("clocked");
     lmac154_init();
     dump("init");
-    lmac154_disableHwAutoTxAck();
-    if (lmac154_isHwAutoTxAckEnabled())
-    {
-        log_error("wpan", "automatic acknowledgements did not turn off");
-        failed = true;
-        return;
-    }
     lmac154_txParam_list = null;
     lmac154_enableCoex();
+    // Acknowledgements come from the library. Ones that the radio sends by itself never reach the air.
+    lmac154_setStd2015Extra(true);
     // Both calls replace the priorities that the radio library set for all three radios.
     volatileStore(cast(uint*)0x24920028, 10);
     volatileStore(cast(uint*)0x24920004, 0x5010001f);
@@ -371,90 +366,7 @@ void count_interrupt(uint irq)
     const cause = peek(0x2c000030);
     foreach (i, ref n; causes)
         n += cause >> i & 1;
-    if (own_ack && cause & (tx_finished | 1 << 26 | 1 << 27 | 1u << 31))
-    {
-        own_ack = false;
-        volatileStore(cast(uint*)0x2c000024, cause & (tx_finished | 1 << 26 | 1 << 27 | 1u << 31));
-        if (!(cause & tx_finished))
-            ++acks_stuck;
-        handler(irq);
-        auto receiver = cast(uint*)0x2c0000e4;
-        volatileStore(receiver, volatileLoad(receiver) | 0x1000);
-        if (lmac154_txParam_list)
-            lmac154_triggerParamTxExt(0);
-        return;
-    }
-    if (ack_mode == 4 && cause & frame_heard && peek(rx_buffer) & fcf_ack_request)
-        direct_ack();
     handler(irq);
-}
-
-// Trial: what the radio does during an acknowledgement and during an ordinary send.
-enum Traced : uint { hardware_ack, software_ack, send }
-enum uint frame_heard = 1 << 21, tx_finished = 1 << 28, cycles_per_us = 320;
-immutable uint[9] watched = [0x2c0000b0, 0x2c0000b4, 0x2c0000b8, 0x2c0000bc, 0x2c0000c0, 0x2c0000e4, 0x2c000030, 0x2c000180, 0x24920004];
-immutable uint[2][5] ranges = [[0x20001000, 192], [0x2c000000, 128], [0x24920000, 32], [0x24920400, 32], [0x20002800, 256]];
-
-__gshared
-{
-    uint ack_mode, ack_delay = 6, acks_sent, acks_stuck;
-    bool own_ack;
-    uint[3] traced;
-    uint[10][40][3] traces;
-    uint[640][3] snapshots;
-}
-
-uint cycles()
-{
-    uint now = void;
-    asm @nogc nothrow { "rdcycle %0" : "=r" (now); }
-    return now;
-}
-
-void trace(Traced kind, uint snapshot_at, uint end)
-{
-    if (traced[kind])
-        return;
-    const began = cycles();
-    bool taken;
-    uint n;
-    for (uint now = 0; now < end * cycles_per_us; now = cycles() - began)
-    {
-        uint[10] row = void;
-        row[0] = now / cycles_per_us;
-        foreach (i, address; watched)
-            row[i + 1] = peek(address);
-        if (n < traces[kind].length && (!n || row[1 .. $] != traces[kind][n - 1][1 .. $]))
-            traces[kind][n++] = row;
-        if (!taken && now >= snapshot_at * cycles_per_us)
-        {
-            taken = true;
-            uint at;
-            foreach (ref range; ranges)
-                foreach (i; 0 .. range[1])
-                    snapshots[kind][at++] = peek(range[0] + i * 4);
-        }
-    }
-    traced[kind] = n;
-}
-
-void send_now()
-{
-    while (cast(int)(peek(0x2c000040) - peek(0x2c000054)) < cast(int)ack_delay) {}
-    auto trigger = cast(uint*)0x2c0000b4;
-    volatileStore(trigger, (volatileLoad(trigger) & ~6) | 1);
-    ++acks_sent;
-}
-
-// The library is told that the frame wants no acknowledgement.
-void direct_ack()
-{
-    align(4) ubyte[4] frame = [2, 0, cast(ubyte)(peek(rx_buffer) >> 16), 0];
-    LMAC154_SET_MPDU(frame.ptr, 3);
-    auto check = cast(uint*)0x2c000090;
-    volatileStore(check, volatileLoad(check) & ~1);
-    own_ack = true;
-    send_now();
 }
 
 void report()
@@ -464,7 +376,7 @@ void report()
         " 28-31: ", causes[28], " ", causes[29], " ", causes[30], " ", causes[31]);
     log_info("wpan", "causes 7, 8, 9, 16: ", causes[7], " ", causes[8], " ", causes[9], " ", causes[16], " coex ", peek(0x2c000180));
     log_info("wpan", "received with status 0-4: ", statuses[0], " ", statuses[1], " ", statuses[2], " ", statuses[3], " ", statuses[4]);
-    log_info("wpan", "interrupts ", interrupts, " frames ", heard, " errors ", bad, " status ", peek(0x2c00002c), " tx ", peek(0x2c0000b4), " rf ", peek(0x20001220), " arbiter ", peek(0x24920004), " ", peek(0x24920028), " phy ", peek(0x20002860), " ", peek(0x20002864));
+    log_info("wpan", "interrupts ", interrupts, " frames ", heard, " answered ", answered, " errors ", bad, " status ", peek(0x2c00002c), " tx ", peek(0x2c0000b4), " rf ", peek(0x20001220), " arbiter ", peek(0x24920004), " ", peek(0x24920028), " phy ", peek(0x20002860), " ", peek(0x20002864));
 }
 
 void tune()
@@ -492,14 +404,10 @@ bool configure(uint port)
     {
         // The library hands a frame to the stack that this names, and only filtered frames set it.
         lmac154_recvInfo[0] |= first_stack;
-        lmac154_disableHwAutoTxAck();
         lmac154_enableRxPromiscuousMode(0, 0);
     }
     else
-    {
         lmac154_disableRxPromiscuousMode();
-        lmac154_disableHwAutoTxAck(); // trial
-    }
     return true;
 }
 
@@ -634,8 +542,6 @@ int LMAC154_GET_MPDU(uint* frame, ubyte* length)
     const payload = *length - wpan_fcs_length;
     for (uint i = 0; i < payload; i += 4)
         frame[i / 4] = peek(rx_buffer + i);
-    if (ack_mode == 4)
-        *frame &= ~fcf_ack_request;
     auto fcs = cast(ubyte*)frame + payload;
     fcs[0] = cast(ubyte)(info >> 8);
     fcs[1] = cast(ubyte)(info >> 16);
@@ -659,25 +565,18 @@ int LMAC154_SET_MPDU(const(ubyte)* frame, int length)
     return 0;
 }
 
-// Trial: the library has set the acknowledgement to go at a set time, which never leaves the antenna.
+/// Called in the interrupt, with the send already set for a fixed time. On the BL808 such a send never reaches the
+/// air, so this drops the time and starts it by hand. Received frames have up to 192 us to be answered.
 int lmac154_writeTxAckFrame(const(ubyte)* frame, int length)
 {
-    LMAC154_SET_MPDU(frame, length);
-    if (ack_mode == 1)
-    {
-        auto trigger = cast(uint*)0x2c0000b4;
-        volatileStore(trigger, volatileLoad(trigger) & ~4);
-        volatileStore(cast(uint*)0x2c000008, 8);
-    }
-    if (ack_mode == 1 || ack_mode == 2)
-    {
-        send_now();
-        trace(Traced.software_ack, 330, 800);
-    }
-    else if (ack_mode == 3)
-        volatileStore(cast(uint*)0x2c0000b8, peek(0x2c000054) + ack_delay);
-    else
-        trace(Traced.hardware_ack, 330, 800);
+    if (config.promiscuous || LMAC154_SET_MPDU(frame, length) < 0)
+        return -1;
+    // The frame leaves about 83 us after the start.
+    const received_at = peek(0x2c000054);
+    while (peek(0x2c000040) - received_at < ack_start) {}
+    auto control = cast(uint*)0x2c0000b4;
+    volatileStore(control, (volatileLoad(control) & ~at_set_time) | start_now);
+    ++answered;
     return 0;
 }
 
@@ -714,9 +613,7 @@ void lmac154_enable1stStack();
 void lmac154_disable1stStack();
 bool lmac154_registerEventCallback(int, void function(int, Reception*, uint*) nothrow @nogc);
 void* lmac154_getInterruptCallback();
-void lmac154_disableHwAutoTxAck();
-void lmac154_enableHwAutoTxAck();
-bool lmac154_isHwAutoTxAckEnabled();
+void lmac154_setStd2015Extra(bool);
 void lmac154_enableRx();
 void lmac154_disableRx();
 void lmac154_setChannel(int);
@@ -728,7 +625,6 @@ void lmac154_setLongAddr(ubyte*);
 void lmac154_enableRxPromiscuousMode(ubyte, ubyte);
 void lmac154_disableRxPromiscuousMode();
 int lmac154_triggerParamTx(Transmission*);
-int lmac154_triggerParamTxExt(int);
 int lmac154_getRSSI();
 int lmac154_getLQI();
 void zb_timer_cfg(uint);

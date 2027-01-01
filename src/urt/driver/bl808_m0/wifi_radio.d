@@ -136,11 +136,8 @@ nothrow @nogc:
     {
         clear();
         error = null;
-        if (!bring_up())
-        {
-            take_down();
+        if (!library_acquire(LibraryUser.wifi))
             return false;
-        }
         _open = running = true;
         return true;
     }
@@ -558,7 +555,7 @@ private:
     void close()
     {
         running = _open = false;
-        take_down();
+        library_release(LibraryUser.wifi);
         clear();
     }
 

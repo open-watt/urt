@@ -5,14 +5,13 @@ module urt.driver.bl808_m0.wpan;
 version (BL808Wpan):
 
 import core.volatile : volatileLoad, volatileStore;
-import urt.driver.bl808_m0.wifi : wifi_library_up;
+import urt.driver.bl808_m0.wifi : library_acquire, library_release, library_service, LibraryUser;
 version (WifiMacOwn)
     import urt.driver.bl808_m0.wifi_radio : wifi_in_use, wifi_pause, wifi_pause_expired, wifi_resume;
-import urt.driver.vendor_tasks : service_tasks;
 import urt.driver.bl_common.identity : chip_mac_address;
 import urt.driver.irq : irq_critical, irq_handler_set, irq_line_disable, irq_line_enable;
 import urt.driver.wpan;
-import urt.log : log_error, log_info;
+import urt.log : log_info;
 import urt.mem.pagepool : Page, page_alloc, page_free;
 import urt.time : get_time, MonoTime, seconds;
 
@@ -22,7 +21,7 @@ enum uint num_wpan = 1;
 
 bool wpan_hw_open(uint port, ref const WpanConfig cfg)
 {
-    if (port || opened || cfg.tx_power < 0 || cfg.tx_power > max_power || !wifi_library_up())
+    if (port || opened || cfg.tx_power < 0 || cfg.tx_power > max_power)
         return false;
     config = cfg;
     if (config.extended_address == typeof(config.extended_address).init &&
@@ -37,9 +36,13 @@ bool wpan_hw_open(uint port, ref const WpanConfig cfg)
             return false;
         }
     }
+    if (!library_acquire(LibraryUser.wpan))
+    {
+        clear_queue();
+        return false;
+    }
     opened = true;
     failed = false;
-    began = get_time();
     return true;
 }
 
@@ -65,6 +68,7 @@ void wpan_hw_close(uint port)
     received = null;
     completed = null;
     clear_queue();
+    library_release(LibraryUser.wpan);
 }
 
 bool wpan_hw_set_channel(uint port, ubyte channel)
@@ -211,17 +215,11 @@ bool wpan_hw_service(uint port, size_t budget)
 {
     if (port || !opened || failed || servicing)
         return false;
+    library_service();
     if (!up)
     {
-        service_tasks();
-        if (wifi_library_up())
-            start();
-        else if (get_time() - began > 3.seconds)
-        {
-            log_error("wpan", "radio did not start");
-            failed = true;
-        }
-        return !up && !failed;
+        start();
+        return false;
     }
 
     if (get_time() - reported > 2.seconds)
@@ -310,7 +308,6 @@ __gshared
 {
     WpanConfig config;
     bool opened, up, failed, servicing, wifi_idle;
-    MonoTime began;
     WpanRxCallback received;
     WpanTxCallback completed;
     WpanReadyCallback ready;

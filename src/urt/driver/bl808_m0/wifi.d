@@ -77,8 +77,38 @@ private bool failed(const(char)[] step)
     return false;
 }
 
-package bool wifi_library_up()
-    => _bl_hw.is_up != 0;
+// Wi-Fi, Bluetooth and 802.15.4 share the library. It runs while any of them is open.
+package enum LibraryUser : ubyte { wifi = 1, ble = 2, wpan = 4 }
+
+package bool library_acquire(LibraryUser user)
+{
+    if (!_library_users && !bring_up())
+    {
+        take_down();
+        return false;
+    }
+    _library_users |= user;
+    return true;
+}
+
+package void library_release(LibraryUser user)
+{
+    if (!(_library_users & user))
+        return;
+    _library_users &= ~user;
+    if (!_library_users)
+        take_down();
+}
+
+// For the others. The Wi-Fi driver does this itself while it is open.
+package void library_service()
+{
+    if (_library_users && !(_library_users & LibraryUser.wifi))
+        bl_irq_bottomhalf(&_bl_hw);
+    service_tasks();
+}
+
+private __gshared ubyte _library_users;
 
 version (WifiMacOwn) {} else
 {
@@ -91,16 +121,19 @@ bool wifi_hw_open(ubyte port, ref const WifiConfig cfg)
     _current_channel = 0;
     if (_sta_ops)
         _sta_ops.reset();
-    if (!bring_up())
+    if (!library_acquire(LibraryUser.wifi))
         return false;
     if (!add_vif_sta())
+    {
+        library_release(LibraryUser.wifi);
         return failed("add_vif_sta");
+    }
     return true;
 }
 }
 
 // Starts the library, without any interface.
-package bool bring_up()
+private bool bring_up()
 {
     import urt.driver.irq : irq_handler_set, irq_line_enable;
     import urt.driver.bl618.timer : mtime_freq_hz, mtime_read;
@@ -205,7 +238,7 @@ package bool bring_up()
     return true;
 }
 
-package void take_down()
+private void take_down()
 {
     import urt.driver.irq : irq_handler_set, irq_line_disable, irq_line_unpend;
 
@@ -239,7 +272,7 @@ void wifi_hw_close(ubyte port)
     }
 
     wifi_hw_set_raw_rx_callback(port, null);
-    take_down();
+    library_release(LibraryUser.wifi);
     if (_ap_ops)
         _ap_ops.reset();
     _event_cb = null;

@@ -5,9 +5,8 @@ version (BL808Ble):
 
 import urt.driver.ble;
 import urt.driver.bl808_m0.ble_port : controller_send, dump, start_controller;
-import urt.driver.bl808_m0.wifi : wifi_library_up;
+import urt.driver.bl808_m0.wifi : library_acquire, library_release, library_service, LibraryUser;
 import urt.driver.hci_host;
-import urt.driver.vendor_tasks : service_tasks;
 import urt.log : log_error;
 import urt.time : get_time, MonoTime, msecs, seconds;
 
@@ -17,7 +16,7 @@ enum uint num_ble = 1;
 
 bool ble_hw_open(uint port, ref const BLEConfig cfg)
 {
-    if (port || opened || cfg.tx_power || cfg.preferred_phy != BLEPhy.phy_1m || !wifi_library_up())
+    if (port || opened || cfg.tx_power || cfg.preferred_phy != BLEPhy.phy_1m || !library_acquire(LibraryUser.ble))
         return false;
     opened = true;
     began = get_time();
@@ -52,6 +51,7 @@ void ble_hw_close(uint port)
         return;
     ble_hw_stop(port);
     opened = stopping = false;
+    library_release(LibraryUser.ble);
 }
 
 bool ble_hw_service(uint port, size_t budget)
@@ -60,8 +60,8 @@ bool ble_hw_service(uint port, size_t budget)
         return false;
     servicing = true;
     scope(exit) servicing = false;
-    service_tasks();
-    if (phase == Phase.radio && wifi_library_up())
+    library_service();
+    if (phase == Phase.radio)
     {
         if (start_controller())
             reset();

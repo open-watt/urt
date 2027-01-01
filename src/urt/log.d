@@ -1,7 +1,7 @@
 module urt.log;
 
 import urt.mem.temp : tconcat_impl, tformat, tformat_packed;
-import urt.string.format : ConcatArg, ConcatArgLayout, ConcatWordLayout, FormatArg, make_concat_args, pack_format_args;
+import urt.string.format : ConcatArg, ConcatArgLayout, ConcatWordLayout, FormatArg, FormatArgLayout, format_layout, make_concat_args, make_format_args;
 import urt.time;
 
 nothrow @nogc:
@@ -181,10 +181,9 @@ void write_log_from(Source, T...)(Severity severity, Source source, ref T args)
 
 void write_logf_from(Source, T...)(Severity severity, Source source, const(char)[] fmt, ref T args)
 {
-    if (severity > g_max_severity)
-        return;
-    auto packed = pack_format_args(args);
-    write_source_format(severity, source, fmt, packed[]);
+    FormatArg[T.length] packed = void;
+    make_format_args(args, packed.ptr);
+    write_source_format(severity, source, fmt, packed.ptr, format_layout!T);
 }
 
 void write_log(scope ref const LogMessage msg)
@@ -346,11 +345,13 @@ void write_source_concat_words(Source)(Severity severity, Source source, ConcatA
 }
 
 pragma(inline, false)
-void write_source_format(Source)(Severity severity, Source source, const(char)[] fmt, const(FormatArg)[] args)
+void write_source_format(Source)(Severity severity, Source source, const(char)[] fmt, FormatArg* args, FormatArgLayout layout)
 {
+    if (severity > g_max_severity)
+        return;
     auto tag = source_tag(source);
     auto name = source_name(source);
-    const(char)[] message = tformat_packed(fmt, args);
+    const(char)[] message = tformat_packed(fmt, args, layout);
     write_log_message(severity, tag.ptr, tag.length, name[].ptr, name[].length, message.ptr, message.length);
 }
 

@@ -2,7 +2,7 @@ module urt.mem.temp;
 
 import urt.attribute : fast_data;
 import urt.mem;
-import urt.string.format : FormatArg;
+import urt.string.format : FormatArg, FormatArgLayout;
 
 version = DebugTempAlloc;
 
@@ -194,18 +194,20 @@ const(char)[] tconcat_impl(const(void)* raw_args, size_t arg_mask)
 
 char[] tformat(Args...)(const(char)[] fmt, ref Args args)
 {
-    import urt.string.format : pack_format_args;
+    import urt.string.format : format_layout, make_format_args;
 
-    auto packed = pack_format_args(args);
-    return tformat_packed(fmt, packed[]);
+    FormatArg[Args.length] packed = void;
+    make_format_args(args, packed.ptr);
+    return tformat_packed(fmt, packed.ptr, format_layout!Args);
 }
 
 package(urt):
 
-char[] tformat_packed(const(char)[] fmt, const(FormatArg)[] args)
+char[] tformat_packed(const(char)[] fmt, FormatArg* raw_args, FormatArgLayout layout)
 {
-    import urt.string.format : format_packed;
+    import urt.string.format : expand_format_args, format_packed;
 
+    const(FormatArg)[] args = expand_format_args(raw_args, layout);
     char[] r = format_packed(cast(char[])tempMem[alloc_offset..$], fmt, args);
     if (!r)
     {

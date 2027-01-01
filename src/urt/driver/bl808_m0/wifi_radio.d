@@ -51,6 +51,13 @@ ref WifiRadio wifi_radio(uint)
 // Trial: 0 pauses without a word, 1 holds data back, 2 also reserves the channel.
 __gshared uint pause_mode = 2;
 __gshared uint pause_control = 1 << 28;     // leaves the duration in the frame alone
+__gshared uint pause_queue = 3;             // ahead of data, which is in 0
+__gshared uint pause_drain = 0;             // waits until the data is out
+struct Seen
+{
+    uint rate, more, count, retries;
+}
+__gshared Seen[12] seen;                    // large frames that came in, by rate
 __gshared uint[4] pause_counts;             // asked, reserved, no buffer, refused
 private __gshared uint _pause_length;
 private __gshared void function() nothrow @nogc _paused;
@@ -1110,9 +1117,10 @@ private:
     {
         if (!_pause_wanted)
             return;
-        foreach (ref slot; _tx_slots)
-            if (slot.used)
-                return;
+        if (pause_drain && pause_mode)
+            foreach (ref slot; _tx_slots)
+                if (slot.used)
+                    return;
         ubyte vif = none;
         foreach (ref link; _links)
             if (link.active && link.vif != none && txl_cntrl_tx_check(&vif_info_tab[link.vif]))
@@ -1136,7 +1144,7 @@ private:
         descriptor.hardware.acknowledge = 0;
         descriptor.hardware.control = pause_control;
         descriptor.hardware.status = 0;
-        if (!txl_cntrl_push_int(descriptor, 0))
+        if (!txl_cntrl_push_int(descriptor, cast(ubyte)pause_queue))
         {
             ++pause_counts[3];
             _paused();
@@ -1370,6 +1378,20 @@ private:
             ours |= link.kind != LinkKind.monitor && link.joined && frame[4 .. 10] == link.mac;
         if (!ours)
             return;
+        if (kind == 8 && header.length > 1000)
+        {
+            const rate = header.rate[0] >> 12 & 0xf;
+            foreach (ref s; seen)
+            {
+                if (s.count && (s.rate != rate || s.more != header.rate[1]))
+                    continue;
+                s.rate = rate;
+                s.more = header.rate[1];
+                ++s.count;
+                s.retries += frame[1] >> 3 & 1;
+                break;
+            }
+        }
         if (kind == 8)
         {
             // Nothing in it, or in pieces.

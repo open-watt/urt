@@ -397,7 +397,7 @@ void take_turn()
             // Wi-Fi sends what it has and reserves the channel first. This is how long it may take.
             asked = true;
             asked_at = peek(0x2c000040);
-            set_alarm(250);
+            set_alarm(patience);
             wifi_pause(turns[1] * 16 + 1000, &wifi_paused);
             return;
         }
@@ -419,6 +419,7 @@ void take_turn()
 version (WifiMacOwn)
 {
     __gshared bool asked;
+    __gshared uint patience = 1000;
     __gshared uint asked_at, forced, waited, longest_wait;
 
     void wifi_paused()

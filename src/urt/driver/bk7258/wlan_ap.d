@@ -72,7 +72,7 @@ bool ap_transmit(WifiVif vif, const(ubyte)[] frame)
 {
     const slot = slot_of(vif);
     bridges.learn(slot, bridges.host, frame[6 .. 12]);
-    return forward(vif, bridges.route(slot, bridges.host, frame[0 .. 6]), frame);
+    return forward(vif, bridges.route(slot, bridges.host, frame[0 .. 6]), bridges.host, frame);
 }
 
 /// The MAC leaves frames between clients to the host. Returns whether the frame is also for this device.
@@ -89,8 +89,7 @@ bool ap_receive(WifiVif vif, ubyte peer, const(ubyte)[] frame)
     const slot = slot_of(vif);
     bridges.learn(slot, peer, frame[6 .. 12]);
     const route = bridges.route(slot, peer, frame[0 .. 6]);
-    if (route.bridges || route.air)
-        forward(vif, route, frame);
+    forward(vif, route, peer, frame);
     return route.host;
 }
 
@@ -146,12 +145,13 @@ Client* find(const(ubyte)[6] mac)
 ubyte slot_of(WifiVif vif)
     => cast(ubyte)(vif - WifiVif.ap);
 
-bool forward(WifiVif vif, Route route, const(ubyte)[] frame)
+bool forward(WifiVif vif, Route route, ubyte from, const(ubyte)[] frame)
 {
     bool sent;
-    foreach (ubyte peer; 0 .. max_clients + 1)
-        if (route.bridges >> peer & 1)
-            sent |= transmit(vif, frame, peer);
+    if (route.has_copies)
+        foreach (ubyte peer; 0 .. max_clients + 1)
+            if (bridges.sends(route, slot_of(vif), from, peer))
+                sent |= transmit(vif, frame, peer);
     if (route.air)
         sent |= transmit(vif, frame);
     return sent;

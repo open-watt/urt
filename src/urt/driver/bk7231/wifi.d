@@ -1197,18 +1197,19 @@ static if (native_ap)
         bool ap_transmit(ubyte slot, const(ubyte)[] frame)
         {
             _clients.learn(slot, _clients.host, frame[6 .. 12]);
-            return ap_send(slot, _clients.route(slot, _clients.host, frame[0 .. 6]), frame);
+            return ap_send(slot, _clients.route(slot, _clients.host, frame[0 .. 6]), _clients.host, frame);
         }
 
-        bool ap_send(ubyte slot, Route route, const(ubyte)[] frame)
+        bool ap_send(ubyte slot, Route route, ubyte from, const(ubyte)[] frame)
         {
             immutable vif = ap_running_vif(slot);
             if (vif == no_vif)
                 return false;
             bool sent;
-            foreach (ubyte client; 0 .. wifi_max_ap_clients)
-                if (route.bridges >> client & 1)
-                    sent |= urt_rw_transfer_four_address(vif, client, frame.ptr, cast(uint)frame.length) == 0;
+            if (route.has_copies)
+                foreach (ubyte client; 0 .. wifi_max_ap_clients)
+                    if (_clients.sends(route, slot, from, client))
+                        sent |= urt_rw_transfer_four_address(vif, client, frame.ptr, cast(uint)frame.length) == 0;
             if (route.air && ap_security.permit_tx(slot, frame))
                 sent |= urt_rw_transfer(vif, cast(ubyte*)frame.ptr, cast(uint)frame.length) == 0;
             return sent;
@@ -1238,8 +1239,7 @@ static if (native_ap)
             }
             _clients.learn(slot, station, frame[6 .. 12]);
             immutable route = _clients.route(slot, station, frame[0 .. 6]);
-            if (route.bridges || route.air)
-                ap_send(slot, route, frame);
+            ap_send(slot, route, station, frame);
             return route.host;
         }
     }

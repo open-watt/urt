@@ -173,7 +173,7 @@ package void controller_received(const(ubyte)[] packet, bool advert)
         {
             rx_used = 0;
             phase = Phase.running;
-            host_start(&controller_send, null, true);
+            host_start(&controller_send, null, null, true);
             // Leaves the shared antenna to Wi-Fi for beacons and association.
             host_scan_limit(100, 10);
         }

@@ -16,6 +16,13 @@ import urt.util : InPlace;
 
 nothrow @nogc:
 
+// For vendor code that deletes what its tasks wait on, or keeps the handles of tasks that have ended.
+version (BK7258)
+    enum bool tracks_tasks = true;
+else version (unittest)
+    enum bool tracks_tasks = true;
+else
+    enum bool tracks_tasks = false;
 
 alias TaskEntry = extern(C) void function(void*) nothrow @nogc;
 
@@ -31,6 +38,12 @@ struct Task
     ubyte id;
     AwakenEvent waiting;
     Queue* read_queue;
+    static if (tracks_tasks)
+    {
+        size_t token;
+        void* wait_target;
+        ulong deadline = ulong.max;
+    }
     char[16] name = 0;
 }
 
@@ -54,6 +67,25 @@ struct Mutex
 /// Brackets each resume for tracing. The value `trace_enter` returns is passed back to `trace_exit`.
 __gshared uint function(ubyte id) nothrow @nogc trace_enter;
 __gshared void function(uint previous) nothrow @nogc trace_exit;
+
+/// Monotonic ticks until which the caller may idle if no driver wakes it.
+/// Zero requests another pass. An infinite wait needs an external wake.
+/// Polling ready() here would consume a queued message before resume.
+static if (tracks_tasks)
+ulong next_task_deadline()
+{
+    ulong earliest = ulong.max;
+    for (auto task = tasks; task; task = task.next)
+    {
+        if (task.stopped || task.fibre.is_finished)
+            continue;
+        if (!task.waiting)
+            return 0;
+        if (task.deadline < earliest)
+            earliest = task.deadline;
+    }
+    return earliest;
+}
 
 void service_tasks()
 {
@@ -91,6 +123,9 @@ void service_tasks()
 /// Higher priorities run first within a service pass. Returns null when out of memory.
 Task* task_create(TaskEntry entry, const(char)* name, size_t stack_bytes, void* context, uint priority, ubyte id = 0)
 {
+    static if (tracks_tasks)
+        if (last_token == size_t.max)
+            return null;
     auto task = alloc!Task();
     if (!task)
         return null;
@@ -104,6 +139,8 @@ Task* task_create(TaskEntry entry, const(char)* name, size_t stack_bytes, void* 
         return null;
     }
 
+    static if (tracks_tasks)
+        task.token = ++last_token;
     task.entry = entry;
     task.context = context;
     task.priority = priority;
@@ -133,6 +170,19 @@ void task_stop(Task* task)
     task.stopped = true;
     if (task is running)
         yield();
+}
+
+// SDK task handles can outlive the fibre. Never reuse a retired token.
+static if (tracks_tasks)
+size_t task_token(Task* task) => task ? task.token : 0;
+
+static if (tracks_tasks)
+Task* task_by_token(size_t token)
+{
+    for (auto task = tasks; task; task = task.next)
+        if (task.token == token && !task.stopped && !task.fibre.is_finished)
+            return task;
+    return null;
 }
 
 /// The running vendor task, or a stand-in for the main loop.
@@ -177,7 +227,7 @@ void task_sleep(int milliseconds)
 }
 
 /// Retries `try_operation` until it succeeds or `milliseconds` pass; negative waits forever and zero tries once.
-bool wait_for(int milliseconds, scope bool delegate() nothrow @nogc try_operation)
+bool wait_for(int milliseconds, scope bool delegate() nothrow @nogc try_operation, void* target = null)
 {
     if (try_operation())
         return true;
@@ -186,7 +236,17 @@ bool wait_for(int milliseconds, scope bool delegate() nothrow @nogc try_operatio
 
     assert(running, "A blocking vendor call must run in a vendor task");
     auto event = InPlace!TaskWait(milliseconds, try_operation);
+    static if (tracks_tasks)
+    {
+        running.deadline = event.deadline;
+        running.wait_target = target;
+    }
     yield(event);
+    static if (tracks_tasks)
+    {
+        running.wait_target = null;
+        running.deadline = ulong.max;
+    }
     running.waiting = null;
     return event.succeeded;
 }
@@ -210,6 +270,7 @@ Queue* queue_create(uint width, uint capacity)
 
 void queue_delete(Queue* queue)
 {
+    cancel_waiters(queue);
     free(queue.ring.buffer);
     free(queue);
 }
@@ -226,12 +287,14 @@ uint queue_pending(Queue* queue)
     return cast(uint)(queue.ring.pending() / queue.width);
 }
 
-bool queue_write(Queue* queue, const(void)* message, int milliseconds, bool isr)
+bool queue_write(Queue* queue, const(void)* message, int milliseconds, bool isr, bool front = false)
 {
     const written = wait_for(isr ? 0 : milliseconds, () {
         auto guard = irq_critical();
+        if (front)
+            return queue.ring.try_prepend(message[0 .. queue.width]);
         return queue.ring.write(message[0 .. queue.width]) == queue.width;
-    });
+    }, queue);
     if (written && !isr && running)
     {
         // Vendor task code can use the state set by a higher-priority
@@ -258,10 +321,16 @@ bool queue_read(Queue* queue, void* message, int milliseconds, bool isr)
         if (queue.ring.pending() < queue.width)
             return false;
         return queue.ring.read(message[0 .. queue.width]) == queue.width;
-    });
+    }, queue);
     if (reader)
         reader.read_queue = null;
     return read;
+}
+
+void semaphore_delete(Semaphore* sem)
+{
+    cancel_waiters(sem);
+    free(sem);
 }
 
 bool semaphore_signal(Semaphore* sem)
@@ -281,7 +350,13 @@ bool semaphore_wait(Semaphore* sem, int milliseconds)
             return false;
         --sem.count;
         return true;
-    });
+    }, sem);
+}
+
+void mutex_delete(Mutex* mutex)
+{
+    cancel_waiters(mutex);
+    free(mutex);
 }
 
 bool mutex_lock(Mutex* mutex, int milliseconds = -1)
@@ -292,7 +367,7 @@ bool mutex_lock(Mutex* mutex, int milliseconds = -1)
             return false;
         mutex.owner = owner;
         return true;
-    });
+    }, mutex);
 }
 
 void mutex_unlock(Mutex* mutex)
@@ -301,9 +376,24 @@ void mutex_unlock(Mutex* mutex)
     mutex.owner = null;
 }
 
-
 private:
 
+// The adapter removes the interrupt-visible handle first. Resume cancelled
+// waits as failures without polling a delegate that captured freed storage.
+void cancel_waiters(void* target)
+{
+    static if (tracks_tasks)
+        for (auto task = tasks; task; task = task.next)
+            if (task.wait_target is target)
+            {
+                task.wait_target = null;
+                task.read_queue = null;
+                task.waiting = null;
+            }
+}
+
+static if (tracks_tasks)
+    __gshared size_t last_token;
 __gshared Task main_task;
 __gshared Task* tasks;
 __gshared Task* running;
@@ -345,7 +435,6 @@ extern(C++) final class TaskWait : AwakenEvent
     bool succeeded;
 }
 
-
 unittest
 {
     __gshared Semaphore sem = Semaphore(1, 0);
@@ -376,18 +465,27 @@ unittest
         record('S');
     }
 
+    // Radio tasks can outlive their tests. Only run the tasks under test here.
+    auto saved = tasks;
+    tasks = null;
+    scope (exit) tasks = saved;
+
     assert(task_create(&signaller, "low", 16 * 1024, null, 1));
     assert(task_create(&waiter, "high", 16 * 1024, null, 2));
     assert(find_task("high") && !find_task("none"));
 
+    assert(next_task_deadline() == 0);
     service_tasks();
     assert(log[0 .. logged] == "ws");
+    assert(next_task_deadline() == 0);
     service_tasks();
     assert(log[0 .. logged] == "wsWS");
+    assert(next_task_deadline() != ulong.max);
 
     for (uint i = 0; tasks && i < 100_000; ++i)
         service_tasks();
     assert(!tasks && timed_out);
+    assert(next_task_deadline() == ulong.max);
     assert(log[0 .. logged] == "wsWS");
 }
 
@@ -402,6 +500,11 @@ else unittest
     {
         ++runs;
     }
+
+    // Radio tasks can outlive their tests. Only run the tasks under test here.
+    auto saved = tasks;
+    tasks = null;
+    scope (exit) tasks = saved;
 
     // co_create rejects a stack too small for the saved registers before it allocates.
     assert(!task_create(&run, "short", 16, null, 1) && !tasks);
@@ -428,4 +531,120 @@ else unittest
     service_tasks();
     service_tasks();
     assert(runs == 1 && !tasks);
+}
+
+unittest
+{
+    __gshared uint received;
+    extern(C) static void reader(void* arg) nothrow @nogc
+    {
+        auto queue = cast(Queue*)arg;
+        assert(queue_read(queue, &received, 10_000, false));
+        queue_read(queue, &received, -1, false);
+    }
+
+    // Radio tasks can outlive their tests. Only run the tasks under test here.
+    auto saved = tasks;
+    tasks = null;
+    scope (exit) tasks = saved;
+
+    auto queue = queue_create(uint.sizeof, 1);
+    assert(queue);
+    scope (exit) queue_delete(queue);
+    auto task = task_create(&reader, "reader", 4096, queue, 1);
+    assert(task);
+    service_tasks();
+    immutable deadline = next_task_deadline();
+    assert(deadline > now() && deadline < ulong.max);
+    uint word = 23;
+    assert(queue_write(queue, &word, 0, true));
+    assert(next_task_deadline() == deadline && queue_pending(queue) == 1);
+    service_tasks();
+    assert(received == word && queue_is_empty(queue));
+    assert(next_task_deadline() == ulong.max);
+    task_stop(task);
+    service_tasks();
+    task = task_create(&reader, "cancel", 4096, queue, 1);
+    assert(task && next_task_deadline() == 0);
+    task_stop(task);
+    assert(next_task_deadline() == ulong.max);
+    service_tasks();
+}
+
+unittest
+{
+    auto queue = queue_create(uint.sizeof, 2);
+    assert(queue);
+    scope (exit) queue_delete(queue);
+    uint a = 0x11223344, b = 0x55667788, got;
+    foreach (i; 0 .. 9)
+    {
+        assert(queue_write(queue, &a, 0, false));
+        assert(queue_write(queue, &b, 0, true, true));
+        assert(!queue_write(queue, &a, 0, true, true));
+        assert(queue_read(queue, &got, 0, false) && got == b);
+        assert(queue_read(queue, &got, 0, false) && got == a);
+        assert(queue_is_empty(queue));
+    }
+}
+
+unittest
+{
+    __gshared Queue* empty, full;
+    __gshared Semaphore* gate;
+    __gshared Mutex* lock;
+    __gshared uint cancelled;
+
+    extern(C) static void waiter(void* arg) nothrow @nogc
+    {
+        uint word;
+        switch (cast(size_t)arg)
+        {
+            case 0: assert(!queue_read(empty, &word, -1, false)); break;
+            case 1: assert(!queue_write(full, &word, 5000, false)); break;
+            case 2: assert(!semaphore_wait(gate, -1)); break;
+            case 3: assert(!mutex_lock(lock)); break;
+            default: assert(false);
+        }
+        ++cancelled;
+    }
+
+    auto saved = tasks;
+    tasks = null;
+    scope (exit) tasks = saved;
+    empty = queue_create(uint.sizeof, 1);
+    full = queue_create(uint.sizeof, 1);
+    gate = alloc!Semaphore();
+    lock = alloc!Mutex();
+    assert(empty && full && gate && lock);
+    gate.maximum = 1;
+    uint word;
+    assert(queue_write(full, &word, 0, true) && mutex_lock(lock));
+    size_t[4] tokens;
+    foreach (i, ref token; tokens)
+    {
+        auto t = task_create(&waiter, "blocked", 4096, cast(void*)i, 1);
+        token = task_token(t);
+        assert(token && task_by_token(token) is t);
+    }
+    service_tasks();
+    assert(!cancelled);
+    assert(queue_write(empty, &word, 0, true) && semaphore_signal(gate));
+    mutex_unlock(lock);
+    queue_delete(empty);
+    queue_delete(full);
+    semaphore_delete(gate);
+    mutex_delete(lock);
+    assert(next_task_deadline() == 0);
+    service_tasks();
+    assert(cancelled == 4 && !tasks);
+    auto replacement = task_create(&waiter, "replacement", 4096, null, 1);
+    assert(replacement);
+    foreach (token; tokens)
+        assert(!task_by_token(token));
+    immutable token = task_token(replacement);
+    task_stop(replacement);
+    assert(!task_by_token(token));
+    service_tasks();
+    assert(!tasks && !task_by_token(token));
 }

@@ -8,16 +8,32 @@ version (Espressif)
 else version (Beken)
     public import urt.driver.bk7231.wifi;
 else version (BL808_M0)
-    public import urt.driver.bl808_m0.wifi;
+{
+    version (WifiMacOwn)
+        public import urt.driver.bl808_m0.wifi_radio;
+    else
+        public import urt.driver.bl808_m0.wifi;
+}
 else version (BL618WifiAdapter)
     public import urt.driver.bl618.wifi;
 else version (AmebaWlan)
     public import urt.driver.ameba.wifi;
+else version (BK7258Wlan)
+    public import urt.driver.bk7258.wifi;
 else
     enum uint num_wifi = 0;
 
 nothrow @nogc:
 
+
+/// How a chip offers its Wi-Fi.
+enum WifiApi : ubyte
+{
+    managed = 1,    // its firmware or library runs stations and access points, behind the functions of this module
+    radio = 2,      // urt.driver.wifi_radio, for a Wi-Fi MAC above it. Without managed, the functions below do not exist.
+}
+static if (!__traits(compiles, wifi_api))
+    enum wifi_api = WifiApi.managed;
 
 static if (!__traits(compiles, wifi_min_ap_clients))
     enum ubyte wifi_min_ap_clients = 0;
@@ -26,14 +42,31 @@ static if (!__traits(compiles, wifi_default_ap_clients))
 static if (!__traits(compiles, wifi_max_ap_clients))
     enum ubyte wifi_max_ap_clients = ubyte.max;
 static assert(wifi_min_ap_clients <= wifi_default_ap_clients && wifi_default_ap_clients <= wifi_max_ap_clients);
+static if (wifi_max_ap_clients > ubyte.max)
+    alias WifiClientCount = ushort;
+else
+    alias WifiClientCount = ubyte;
 
 static if (!__traits(compiles, wifi_supports_apsta))
 {
     version (Espressif) enum bool wifi_supports_apsta = true;
     else enum bool wifi_supports_apsta = false;
 }
+// Access points one radio can run at the same time while it has no station.
+static if (!__traits(compiles, wifi_max_aps))
+    enum ubyte wifi_max_aps = 1;
+// And beside a station.
+static if (!__traits(compiles, wifi_max_aps_beside_sta))
+    enum ubyte wifi_max_aps_beside_sta = wifi_supports_apsta ? 1 : 0;
+// Whether a station can bridge other devices, by sending frames with four addresses.
+static if (!__traits(compiles, wifi_has_four_address))
+    enum bool wifi_has_four_address = false;
 static if (!__traits(compiles, wifi_ap_follows_sta_channel))
     enum bool wifi_ap_follows_sta_channel = false;
+static if (!__traits(compiles, wifi_selects_width))
+    enum bool wifi_selects_width = false;
+static if (!__traits(compiles, wifi_selects_country))
+    enum bool wifi_selects_country = false;
 
 // May be called from task or interrupt context after deferred work becomes
 // ready, and synchronously during registration. The callback must be IRQ-safe,
@@ -70,6 +103,7 @@ enum WifiVif : ubyte
 {
     sta,
     ap,
+    ap2,    // a second access point, where wifi_max_aps allows it, and any others count on from here
 }
 
 enum WifiMode : ubyte
@@ -135,6 +169,7 @@ enum WifiEvent : ubyte
     sta_started,
     sta_stopped,
     sta_start_failed,
+    scan_failed,
 }
 
 static assert(WifiEvent.sta_connected == 0);
@@ -150,6 +185,7 @@ struct WifiConfig
 {
     byte tx_power;       // dBm (0 = platform default)
     ubyte channel;       // fixed channel (0 = auto)
+    ubyte max_width;     // widest channel to use in MHz, where wifi_selects_width (0 = platform default)
     WifiBand band;
     ubyte[2] country;    // ISO 3166-1 alpha-2 (e.g. "US"), 0 = default
 }
@@ -161,6 +197,7 @@ struct WifiStaConfig
     ubyte[6] bssid;       // filter by BSSID (all zeros = any)
     WifiBand band;
     bool pmf_required;    // protected management frames
+    bool four_address;    // carry other devices' frames; the access point must support it too
 }
 
 struct WifiApConfig
@@ -169,8 +206,9 @@ struct WifiApConfig
     const(char)[] password;
     WifiAuth auth = WifiAuth.wpa2_wpa3_psk;
     ubyte channel;        // 0 = auto
-    ubyte max_clients = wifi_default_ap_clients;
+    WifiClientCount max_clients = wifi_default_ap_clients;
     bool hidden;          // suppress SSID broadcast
+    bool client_isolation; // clients cannot reach each other, where the driver forwards for them
     WifiBandwidth bandwidth;
 }
 
@@ -239,7 +277,8 @@ alias WifiRawRxCallback = void function(Wifi wifi, const(ubyte)[] frame, byte rs
 // Called when a wifi event occurs. Replaces per-event callbacks
 // to match the single-callback pattern used by the router layer.
 // data points to WifiStaDisconnectInfo for sta_disconnected, six MAC bytes
-// for AP station join/leave events, and is null for other events. Its lifetime
+// for AP station join/leave events, the WifiVif for ap_started and ap_stopped
+// where wifi_max_aps is above one, and is null for other events. Its lifetime
 // ends when the callback returns.
 alias WifiEventCallback = void function(Wifi wifi, WifiEvent event, const(void)* data) nothrow @nogc;
 
@@ -330,6 +369,9 @@ bool wifi_band_supported(ubyte port, WifiBand band) pure
         : (supported & (1 << band)) != 0;
 }
 
+static if (wifi_api & WifiApi.managed)
+{
+
 Result wifi_open(ref Wifi wifi, ubyte port, ref const WifiConfig cfg)
 {
     static if (num_wifi == 0)
@@ -405,7 +447,7 @@ Result wifi_sta_configure(ref Wifi wifi, ref const WifiStaConfig cfg)
         assert(false, "no WiFi on this platform");
     else
     {
-        if (!wifi_hw_sta_configure(wifi.port, cfg))
+        if ((cfg.four_address && !wifi_has_four_address) || !wifi_hw_sta_configure(wifi.port, cfg))
             return InternalResult.failed;
         return Result.success;
     }
@@ -449,27 +491,37 @@ Result wifi_sta_disconnect(ref Wifi wifi)
 
 // Success can mean only that the settings were accepted. The driver then sends ap_started when the access point is
 // up, or ap_stopped if it could not start.
-Result wifi_ap_configure(ref Wifi wifi, ref const WifiApConfig cfg)
+Result wifi_ap_configure(ref Wifi wifi, ref const WifiApConfig cfg, WifiVif vif = WifiVif.ap)
 {
     static if (num_wifi == 0)
         assert(false, "no WiFi on this platform");
     else
     {
-        if (!wifi_hw_ap_configure(wifi.port, cfg))
-            return InternalResult.failed;
-        return Result.success;
+        static if (__traits(compiles, wifi_hw_ap_configure(wifi.port, vif, cfg)))
+            immutable configured = wifi_hw_ap_configure(wifi.port, vif, cfg);
+        else
+            immutable configured = vif == WifiVif.ap && wifi_hw_ap_configure(wifi.port, cfg);
+        return configured ? Result.success : InternalResult.failed;
     }
 }
 
-Result wifi_ap_set_max_clients(ref Wifi wifi, ubyte max_clients)
+// Stops one access point and leaves the other running. WifiEvent.ap_stopped
+// follows, after which it can be configured again.
+static if (wifi_max_aps > 1)
+Result wifi_ap_stop(ref Wifi wifi, WifiVif vif)
+    => wifi_hw_ap_stop(wifi.port, vif) ? Result.success : InternalResult.failed;
+
+Result wifi_ap_set_max_clients(ref Wifi wifi, WifiClientCount max_clients, WifiVif vif = WifiVif.ap)
 {
     static if (num_wifi == 0)
         assert(false, "no WiFi on this platform");
     else
     {
-        if (!wifi_hw_ap_set_max_clients(wifi.port, max_clients))
-            return InternalResult.failed;
-        return Result.success;
+        static if (__traits(compiles, wifi_hw_ap_set_max_clients(wifi.port, vif, max_clients)))
+            immutable changed = wifi_hw_ap_set_max_clients(wifi.port, vif, max_clients);
+        else
+            immutable changed = wifi_hw_ap_set_max_clients(wifi.port, max_clients);
+        return changed ? Result.success : InternalResult.failed;
     }
 }
 
@@ -525,7 +577,7 @@ Result wifi_tx(ref Wifi wifi, WifiVif vif, const(ubyte)[] data)
         assert(false, "no WiFi on this platform");
     else
     {
-        if (!wifi_hw_tx(wifi.port, vif, data))
+        if (!has_vif(vif) || !wifi_hw_tx(wifi.port, vif, data))
             return InternalResult.failed;
         return Result.success;
     }
@@ -601,7 +653,7 @@ Result wifi_get_mac(ref Wifi wifi, WifiVif vif, ref ubyte[6] mac)
         assert(false, "no WiFi on this platform");
     else
     {
-        if (!wifi_hw_get_mac(wifi.port, vif, mac))
+        if (!has_vif(vif) || !wifi_hw_get_mac(wifi.port, vif, mac))
             return InternalResult.failed;
         return Result.success;
     }
@@ -614,7 +666,7 @@ Result wifi_set_mac(ref Wifi wifi, WifiVif vif, ref const ubyte[6] mac)
         assert(false, "no WiFi on this platform");
     else static if (__traits(compiles, wifi_hw_set_mac(wifi.port, vif, mac)))
     {
-        if (!wifi_hw_set_mac(wifi.port, vif, mac))
+        if (!has_vif(vif) || !wifi_hw_set_mac(wifi.port, vif, mac))
             return InternalResult.failed;
         return Result.success;
     }
@@ -724,6 +776,8 @@ MonoTime wifi_service_deadline(ref Wifi wifi)
         return MonoTime.init;
 }
 
+}
+
 
 // ====================================================================
 // Tests
@@ -731,7 +785,10 @@ MonoTime wifi_service_deadline(ref Wifi wifi)
 
 unittest
 {
-    static if (num_wifi > 0)
+    assert(has_vif(WifiVif.sta) && has_vif(WifiVif.ap));
+    assert(has_vif(WifiVif.ap2) == (wifi_max_aps > 1));
+
+    static if (num_wifi > 0 && (wifi_api & WifiApi.managed))
     {
         Wifi w;
         WifiConfig cfg;
@@ -767,5 +824,8 @@ unittest
 
 
 private:
+
+bool has_vif(WifiVif vif) pure
+    => vif < WifiVif.ap + wifi_max_aps;
 
 __gshared ubyte _init_refcount;

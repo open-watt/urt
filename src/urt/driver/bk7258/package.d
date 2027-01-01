@@ -66,6 +66,8 @@ extern(C) void bk7258_init()
 
     console_init();
     latch_reset_cause();
+    version (BK7258Wlan)
+        sram_uncache();
     data_cache_enable();
     timer_init();
     analog_init();
@@ -90,6 +92,25 @@ uint analog_read(uint reg)
 
 
 private:
+
+// The radio's DMA does not see the data cache, and the vendor's drivers do not maintain it.
+version (BK7258Wlan) void sram_uncache()
+{
+    version (BK7239N)
+        enum uint sram_last = 0x2807_ffe0;
+    else
+        enum uint sram_last = 0x2809_ffe0;
+    enum uint mpu_control = 0xe000_ed94, mpu_region = 0xe000_ed98, mpu_base = 0xe000_ed9c, mpu_limit = 0xe000_eda0;
+    enum uint mpu_attributes = 0xe000_edc0, uncached = 0x44;
+    enum uint read_write = 1 << 1, enable = 1, others_default = 1 << 2;
+
+    reg_write(mpu_region, 0);
+    reg_write(mpu_attributes, uncached);
+    reg_write(mpu_base, 0x2800_0000 | read_write);
+    reg_write(mpu_limit, sram_last | enable);
+    reg_write(mpu_control, others_default | enable);
+    asm nothrow @nogc { "dsb sy; isb" ::: "memory"; }
+}
 
 void data_cache_enable()
 {

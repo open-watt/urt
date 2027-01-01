@@ -5,6 +5,7 @@ version (BL808_M0):
 import urt.driver.bl808_m0.bl_ops;
 import urt.driver.bl808_m0.wifi_lmac;
 import urt.driver.bl808_m0.wifi_pm;
+version (WifiMacOwn) import urt.driver.bl808_m0.wifi_radio : radio_message, radio_sent;
 import urt.driver.bl808_m0.wifi_wpa;
 import urt.attribute : fast_data, section;
 import urt.driver.vendor_tasks : service_tasks, Task, task_create;
@@ -44,6 +45,8 @@ nothrow @nogc:
 // WiFi driver API
 // ====================================================================
 
+version (WifiMacOwn) {} else
+{
 void wifi_hw_sta_init()
 {
     wpa_sta_install();
@@ -59,6 +62,7 @@ void wifi_hw_ap_init()
     apm_hdlrs[MSG_I(APM_STA_DEL_IND)]             = &on_apm_sta_del_ind;
     apm_hdlrs[MSG_I(APM_STA_CONNECT_TIMEOUT_IND)] = &on_apm_sta_connect_timeout_ind;
     _ap_ops = &ap_ops;
+}
 }
 
 void wifi_hw_set_ready_callback(WifiReadyCallback cb)
@@ -76,11 +80,10 @@ private bool failed(const(char)[] step)
 package bool wifi_library_up()
     => _bl_hw.is_up != 0;
 
+version (WifiMacOwn) {} else
+{
 bool wifi_hw_open(ubyte port, ref const WifiConfig cfg)
 {
-    import urt.driver.irq : irq_handler_set, irq_line_enable;
-    import urt.driver.bl618.timer : mtime_freq_hz, mtime_read;
-
     if (port != 0)
         return false;
     reset_queues();
@@ -88,6 +91,19 @@ bool wifi_hw_open(ubyte port, ref const WifiConfig cfg)
     _current_channel = 0;
     if (_sta_ops)
         _sta_ops.reset();
+    if (!bring_up())
+        return false;
+    if (!add_vif_sta())
+        return failed("add_vif_sta");
+    return true;
+}
+}
+
+// Starts the library, without any interface.
+package bool bring_up()
+{
+    import urt.driver.irq : irq_handler_set, irq_line_enable;
+    import urt.driver.bl618.timer : mtime_freq_hz, mtime_read;
 
     enum uint GLB_WIFI_PLL_CFG0 = 0x2000_0810;
     enum uint PU_WIFIPLL_POSTDIV = 1u << 4;
@@ -98,7 +114,8 @@ bool wifi_hw_open(ubyte port, ref const WifiConfig cfg)
         while (mtime_read() - start < 100 * (mtime_freq_hz / 1_000_000)) {}
     }
 
-    bl_wifi_register_wpa_cb_internal(&_wpa_stub_table);
+    version (WifiMacOwn) {} else
+        bl_wifi_register_wpa_cb_internal(&_wpa_stub_table);
 
     install_msg_hdlrs();
 
@@ -184,17 +201,30 @@ bool wifi_hw_open(ubyte port, ref const WifiConfig cfg)
     if (bl_send_start(&_bl_hw) != 0)
         return failed("bl_send_start");
 
-    if (!add_vif_sta())
-        return failed("add_vif_sta");
-
     _bl_hw.is_up = 1;
     return true;
 }
 
-void wifi_hw_close(ubyte port)
+package void take_down()
 {
     import urt.driver.irq : irq_handler_set, irq_line_disable, irq_line_unpend;
 
+    irq_line_disable(70);
+    irq_line_disable(79);
+    irq_line_unpend(70);
+    irq_line_unpend(79);
+    irq_handler_set(70, null);
+    irq_handler_set(79, null);
+    ipc_emb2app_unmask_set(0);
+    ipc_emb2app_ack_clear(0xFFFFFFFF);
+    wifi_hosal_pm_deinit();
+    _bl_hw.is_up = 0;
+}
+
+version (WifiMacOwn) {} else
+{
+void wifi_hw_close(ubyte port)
+{
     if (_bl_hw.vif_index_sta >= 0)
     {
         bl_send_remove_if(&_bl_hw, cast(ubyte)_bl_hw.vif_index_sta);
@@ -208,20 +238,10 @@ void wifi_hw_close(ubyte port)
         _bl_hw.vif_index_ap = -1;
     }
 
-    irq_line_disable(70);
-    irq_line_disable(79);
-    irq_line_unpend(70);
-    irq_line_unpend(79);
-    irq_handler_set(70, null);
-    irq_handler_set(79, null);
-    ipc_emb2app_unmask_set(0);
-    ipc_emb2app_ack_clear(0xFFFFFFFF);
-    wifi_hosal_pm_deinit();
+    wifi_hw_set_raw_rx_callback(port, null);
+    take_down();
     if (_ap_ops)
         _ap_ops.reset();
-    wifi_hw_set_raw_rx_callback(port, null);
-
-    _bl_hw.is_up = 0;
     _event_cb = null;
     _rx_cb = null;
     reset_queues();
@@ -391,7 +411,10 @@ size_t wifi_hw_ap_get_clients(ubyte port, WifiStaInfo[] buf)
     }
     return n;
 }
+}
 
+version (WifiMacOwn) {} else
+{
 bool wifi_hw_scan_start(ubyte port, ref const WifiScanConfig cfg)
 {
     if (_scan_in_progress)
@@ -564,7 +587,7 @@ void wifi_hw_set_raw_rx_callback(ubyte port, WifiRawRxCallback cb)
     _raw_rx_cb = cb;
     if (!cb)
         discard_raw_rx();
-    update_rx_filter();
+    update_rx_filter(_raw_rx_cb !is null);
 }
 
 uint wifi_hw_take_raw_rx_drops(ubyte port)
@@ -654,7 +677,7 @@ bool wifi_hw_service(ubyte port, size_t budget)
     service_tasks();
     if (_sta_deriving)
         _sta_ops.derive_slice();
-    update_rx_filter();
+    update_rx_filter(_raw_rx_cb !is null);
     send_queued();
     uint generation = _queue_generation;
     dispatch_queued_callbacks(budget, generation);
@@ -664,7 +687,7 @@ bool wifi_hw_service(ubyte port, size_t budget)
     _servicing = false;
     return pending;
 }
-
+}
 
 
 package:
@@ -819,6 +842,8 @@ struct ApOps
 __gshared const(StaOps)* _sta_ops;
 __gshared const(ApOps)* _ap_ops;
 
+version (WifiMacOwn) {} else
+{
 immutable StaOps sta_ops = StaOps(&sta_reset, &sta_derive_pmk, &sta_derive_slice, &sta_receive_eapol, &sta_flush_pending_auth, &sta_status_message, &sta_scan_result);
 immutable ApOps ap_ops = ApOps(&ap_auth_reset, &ap_auth_tick, &ap_stop);
 
@@ -911,7 +936,7 @@ void sta_scan_result(const(ubyte)[] ssid, ubyte channel)
     if (bytes_equal(ssid, _sta_cfg_ssid_buf[0 .. _sta_cfg_ssid_len]))
         _sta_candidate_channel = channel;
 }
-
+}
 
 package:
 
@@ -973,10 +998,15 @@ extern(C) int   bl_txdatacfm(void* pthis, void* host_id)
             continue;
         if (slot.used && !slot.hdr.status)
             return -1;
-        slot.used = false;
         const sent = (slot.hdr.status & tx_successful) != 0;
-        if (sent && slot.hdr.host.vif_idx && slot.hdr.host.ethertype == 0x8e88 && _sta_ops)
-            _sta_ops.eapol_sent();
+        version (WifiMacOwn)
+            radio_sent(host_id);
+        else
+        {
+            slot.used = false;
+            if (sent && slot.hdr.host.vif_idx && slot.hdr.host.ethertype == 0x8e88 && _sta_ops)
+                _sta_ops.eapol_sent();
+        }
         return sent;
     }
     return 0;
@@ -992,6 +1022,9 @@ extern(C) void  bl_sec_tbtt_ind(void* pthis)             {}
 extern(C) void bl_rx_e2a_handler(void* arg)
 {
     ipc_e2a_msg* msg = cast(ipc_e2a_msg*)arg;
+    version (WifiMacOwn)
+        if (radio_message(*msg))
+            return;
     uint task = MSG_T(msg.id);
     uint idx  = MSG_I(msg.id);
 
@@ -1045,14 +1078,21 @@ extern(C) int tcpip_stack_input(void* swdesc, ubyte status, void* hwhdr, uint ms
     enum uint raw_80211 = 1 << 1;
     if ((flags & raw_80211) || (fw_vif != _bl_hw.vif_index_sta && fw_vif != _bl_hw.vif_index_ap))
         return -1;
-    WifiVif vif = wifi_vif_from_fw_index(cast(ubyte)fw_vif);
+    version (WifiMacOwn) {} else
+        receive_frame(cast(ubyte)fw_vif, (cast(const(ubyte)*)cast(size_t)wp.pkt[0])[msdu_offset .. wp.len[0]]);
+    return -1;
+}
 
-    auto eth = (cast(const(ubyte)*)cast(size_t)wp.pkt[0])[msdu_offset .. wp.len[0]];
+version (WifiMacOwn) {} else
+{
+void receive_frame(ubyte fw_vif, const(ubyte)[] eth)
+{
+    WifiVif vif = wifi_vif_from_fw_index(fw_vif);
     ushort ethertype = cast(ushort)(eth[12] << 8 | eth[13]);
     if (ethertype == eth_p_eapol)
     {
         if (_sta_ops && _sta_ops.receive_eapol(vif, eth.ptr, cast(uint)eth.length))
-            return -1;
+            return;
     }
     else if (vif == WifiVif.ap)
     {
@@ -1062,41 +1102,54 @@ extern(C) int tcpip_stack_input(void* swdesc, ubyte status, void* hwhdr, uint ms
         if (group || to_client)
             wifi_hw_tx(0, WifiVif.ap, eth);
         if (to_client)
-            return -1;
+            return;
     }
 
     if (_rx_cb !is null)
         queue_rx(vif, eth);
-    return -1;
+}
 }
 
 // The firmware drops a beacon of the station's network here if nothing in it changed.
 extern(C) bool __wrap_mm_check_beacon(rx_header* frame, void* vif, void* sta, uint* tim)
 {
-    if (_raw_rx_cb)
-        queue_raw_rx(frame);
-    bool keep = __real_mm_check_beacon(frame, vif, sta, tim);
-    _captured_beacon = keep ? frame : null;
-    return keep;
+    version (WifiMacOwn)
+    {
+        __real_mm_check_beacon(frame, vif, sta, tim);
+        return true;    // the station code above listens for its access point
+    }
+    else
+    {
+        if (_raw_rx_cb)
+            queue_raw_rx(frame);
+        bool keep = __real_mm_check_beacon(frame, vif, sta, tim);
+        _captured_beacon = keep ? frame : null;
+        return keep;
+    }
 }
 
 extern(C) int __wrap_rxu_cntrl_frame_handle(rx_descriptor* frame)
 {
-    rx_header* header = frame.header;
-    bool captured = header is _captured_beacon;
-    _captured_beacon = null;
-    if (!_raw_rx_cb || !(header.status & rx_status_success))
+    version (WifiMacOwn)
         return __real_rxu_cntrl_frame_handle(frame);
-    if (!captured)
-        queue_raw_rx(header);
+    else
+    {
+        rx_header* header = frame.header;
+        bool captured = header is _captured_beacon;
+        _captured_beacon = null;
+        if (!_raw_rx_cb || !(header.status & rx_status_success))
+            return __real_rxu_cntrl_frame_handle(frame);
+        if (!captured)
+            queue_raw_rx(header);
 
-    // Only the wider filter let the rest in. The firmware would take the network's frames to other
-    // stations as its own. Returning 0 releases the frame.
-    const(ubyte)* data = header.payload.start;
-    bool management = (data[0] & 0x0C) == 0;
-    bool wanted = data[4] & 1 ? management || (header.status & rx_status_known_sender) != 0
-                              : data[4 .. 10] == _vif_mac_sta[] || data[4 .. 10] == _vif_mac_ap[];
-    return wanted ? __real_rxu_cntrl_frame_handle(frame) : 0;
+        // Only the wider filter let the rest in. The firmware would take the network's frames to other
+        // stations as its own. Returning 0 releases the frame.
+        const(ubyte)* data = header.payload.start;
+        bool management = (data[0] & 0x0C) == 0;
+        bool wanted = data[4] & 1 ? management || (header.status & rx_status_known_sender) != 0
+                                  : data[4 .. 10] == _vif_mac_sta[] || data[4 .. 10] == _vif_mac_ap[];
+        return wanted ? __real_rxu_cntrl_frame_handle(frame) : 0;
+    }
 }
 
 struct crc32_stream_ctx { uint state; }
@@ -1124,8 +1177,11 @@ extern(C) uint utils_crc32_stream_results(crc32_stream_ctx* ctx)            { re
 
 private void install_msg_hdlrs()
 {
-    scanu_hdlrs[MSG_I(SCANU_START_CFM)]   = &on_scanu_start_cfm;
-    scanu_hdlrs[MSG_I(SCANU_RESULT_IND)]  = &on_scanu_result_ind;
+    version (WifiMacOwn) {} else
+    {
+        scanu_hdlrs[MSG_I(SCANU_START_CFM)]  = &on_scanu_start_cfm;
+        scanu_hdlrs[MSG_I(SCANU_RESULT_IND)] = &on_scanu_result_ind;
+    }
 
     msg_hdlrs[TASK_MM]    = mm_hdlrs[];
     msg_hdlrs[TASK_SCANU] = scanu_hdlrs[];
@@ -1136,6 +1192,8 @@ private void install_msg_hdlrs()
 }
 
 
+version (WifiMacOwn) {} else
+{
 private void reset_queues()
 {
     ++_queue_generation;
@@ -1521,6 +1579,7 @@ private ubyte freq_to_channel(ushort mhz) pure
         return cast(ubyte)((mhz - 5180) / 5 + 36);
     return 0;
 }
+}
 
 package bool bytes_equal(const(ubyte)[] a, const(ubyte)[] b) pure nothrow @nogc
 {
@@ -1537,6 +1596,8 @@ package bool bytes_equal(const(ubyte)[] a, const(ubyte)[] b) pure nothrow @nogc
 // ====================================================================
 
 // Linux nl80211_iftype values used by bl_send_add_if.
+version (WifiMacOwn) {} else
+{
 private enum NL80211_IFTYPE_STATION = 2;
 private enum NL80211_IFTYPE_AP      = 3;
 private enum NL80211_IFTYPE_MONITOR = 6;
@@ -1614,10 +1675,11 @@ private bool start_monitor()
     _current_channel = 6;
     return !_configured_channel || wifi_hw_set_channel(0, _configured_channel);
 }
+}
 
-// Widens the MAC's receive filter while there is a raw callback. The firmware replaces the whole filter when an
+// Widens the MAC's receive filter for a monitor. The firmware replaces the whole filter when an
 // interface comes or goes, so this runs with every service call and takes any value but ours as the firmware's.
-private void update_rx_filter()
+package void update_rx_filter(bool everything, bool networks = false)
 {
     enum uint every_network = 1 << 4, every_address = 1 << 6, all_management = 0xAF00, all_data = 0x7F00_0000;
 
@@ -1626,7 +1688,7 @@ private void update_rx_filter()
     uint filter = mm_env.host_filter;
     if (!_wide_rx_filter || filter != _wide_rx_filter)
         _normal_rx_filter = filter;
-    _wide_rx_filter = _raw_rx_cb ? _normal_rx_filter | every_network | every_address | all_management | all_data : 0;
+    _wide_rx_filter = everything ? _normal_rx_filter | every_network | every_address | all_management | all_data : networks ? _normal_rx_filter | every_network : 0;
     uint wanted = _wide_rx_filter ? _wide_rx_filter : _normal_rx_filter;
     if (wanted == filter)
         return;

@@ -68,6 +68,13 @@ primitives are funnelled through a single function-pointer table
 `g_bl_ops_funcs` (defined in `bl_os_adapter/bl_os_adapter.h`). We supply
 that table from D backed by urt -- no FreeRTOS in the build.
 
+## Building without the library's station and access point code
+
+`make ... WIFI_MAC=own` replaces the upper half of `libwifi.a` with
+`urt.driver.bl808_m0.wifi_radio`, a bare radio on the library's lower half.
+The station, access point and WPA2 code then comes from the application, as it
+does for other bare radios. Without the option, nothing changes.
+
 ## Patches applied to upstream
 
 Tracked in `PATCHES.md`.

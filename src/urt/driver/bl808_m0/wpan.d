@@ -47,6 +47,7 @@ void wpan_hw_close(uint port)
         return;
     if (up)
     {
+        report();
         irq_line_disable(irq_line);
         lmac154_disableRx();
         lmac154_disable1stStack();
@@ -393,10 +394,14 @@ bool configure(uint port)
     {
         // The library hands a frame to the stack that this names, and only filtered frames set it.
         lmac154_recvInfo[0] |= first_stack;
+        lmac154_disableHwAutoTxAck();
         lmac154_enableRxPromiscuousMode(0, 0);
     }
     else
+    {
         lmac154_disableRxPromiscuousMode();
+        lmac154_enableHwAutoTxAck();
+    }
     return true;
 }
 
@@ -553,6 +558,7 @@ void lmac154_disable1stStack();
 bool lmac154_registerEventCallback(int, void function(int, Reception*, uint*) nothrow @nogc);
 void* lmac154_getInterruptCallback();
 void lmac154_disableHwAutoTxAck();
+void lmac154_enableHwAutoTxAck();
 bool lmac154_isHwAutoTxAckEnabled();
 void lmac154_enableRx();
 void lmac154_disableRx();

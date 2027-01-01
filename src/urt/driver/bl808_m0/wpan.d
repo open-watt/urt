@@ -304,6 +304,8 @@ __gshared
     bool transmitting, done;
     int tx_status;
     uint interrupts, heard, bad;
+    uint[8] statuses;
+    uint[32] causes;
     MonoTime reported;
     void function(uint) nothrow @nogc handler;
     ubyte[wpan_max_frame] ack;
@@ -364,12 +366,19 @@ void dump(const(char)[] stage)
 void count_interrupt(uint irq)
 {
     ++interrupts;
+    const cause = peek(0x2c000030);
+    foreach (i, ref n; causes)
+        n += cause >> i & 1;
     handler(irq);
 }
 
 void report()
 {
     reported = get_time();
+    log_info("wpan", "causes 19-23: ", causes[19], " ", causes[20], " ", causes[21], " ", causes[22], " ", causes[23], " 24-27: ", causes[24], " ", causes[25], " ", causes[26], " ", causes[27],
+        " 28-31: ", causes[28], " ", causes[29], " ", causes[30], " ", causes[31]);
+    log_info("wpan", "causes 7, 8, 9, 16: ", causes[7], " ", causes[8], " ", causes[9], " ", causes[16], " coex ", peek(0x2c000180));
+    log_info("wpan", "received with status 0-4: ", statuses[0], " ", statuses[1], " ", statuses[2], " ", statuses[3], " ", statuses[4]);
     log_info("wpan", "interrupts ", interrupts, " frames ", heard, " errors ", bad, " status ", peek(0x2c00002c), " tx ", peek(0x2c0000b4), " rf ", peek(0x20001220), " arbiter ", peek(0x24920004), " ", peek(0x24920028), " phy ", peek(0x20002860), " ", peek(0x20002864));
 }
 
@@ -494,6 +503,7 @@ void __wrap_mm_hw_idle_evt()
 void on_received(int status, Reception* info, uint* frame)
 {
     ++heard;
+    ++statuses[status & 7];
     if (status != rx_done || !info || info.error)
         ++bad;
     if (status != rx_done || !frame || info.error || info.length <= wpan_fcs_length || info.length > wpan_max_frame)

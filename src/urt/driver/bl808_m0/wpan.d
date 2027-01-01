@@ -464,6 +464,7 @@ version (WifiMacOwn)
     __gshared bool asked;
     __gshared uint patience = 1000;
     __gshared uint asked_at, forced, waited, longest_wait;
+    __gshared uint[16] wait_hist;       // about 1 ms each
 
     void wifi_paused()
     {
@@ -473,6 +474,7 @@ version (WifiMacOwn)
         asked = false;
         const wait = peek(0x2c000040) - asked_at;
         waited += wait;
+        ++wait_hist[wait / 64 < 15 ? wait / 64 : 15];
         if (wait > longest_wait)
             longest_wait = wait;
         switch_turn();

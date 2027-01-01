@@ -59,7 +59,9 @@ struct Seen
 }
 __gshared Seen[12] seen;                    // large frames that came in, by rate
 __gshared uint[4] pause_counts;             // asked, reserved, no buffer, refused
-private __gshared uint _pause_length;
+__gshared uint[2] pause_late;               // ran out waiting for the main loop, or for the air
+__gshared uint[16] pause_loop;              // wait for the main loop, about 1 ms each
+private __gshared uint _pause_length, _pause_asked;
 private __gshared void function() nothrow @nogc _paused;
 private __gshared bool _holding, _pause_wanted;
 
@@ -81,6 +83,7 @@ void wifi_pause(uint microseconds, void function() nothrow @nogc paused)
 {
     ++pause_counts[0];
     _pause_length = microseconds;
+    _pause_asked = volatileLoad(cast(uint*)0x2c000040);
     _paused = paused;
     _holding = pause_mode != 0;
     _pause_wanted = true;
@@ -90,6 +93,7 @@ void wifi_pause(uint microseconds, void function() nothrow @nogc paused)
 /// The caller went ahead without the callback.
 void wifi_pause_expired()
 {
+    ++pause_late[_pause_wanted ? 0 : 1];
     _pause_wanted = false;
 }
 
@@ -1118,6 +1122,8 @@ private:
             foreach (ref slot; _tx_slots)
                 if (slot.used)
                     return;
+        const waited = (volatileLoad(cast(uint*)0x2c000040) - _pause_asked) / 64;
+        ++pause_loop[waited < 15 ? waited : 15];
         ubyte vif = none;
         foreach (ref link; _links)
             if (link.active && link.vif != none && txl_cntrl_tx_check(&vif_info_tab[link.vif]))

@@ -73,6 +73,9 @@ private bool failed(const(char)[] step)
     return false;
 }
 
+package bool wifi_library_up()
+    => _bl_hw.is_up != 0;
+
 bool wifi_hw_open(ubyte port, ref const WifiConfig cfg)
 {
     import urt.driver.irq : irq_handler_set, irq_line_enable;

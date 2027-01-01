@@ -5,6 +5,8 @@ import urt.mem.page : Page;
 
 version (Espressif)
     public import urt.driver.esp32.wpan;
+else version (BL808Wpan)
+    public import urt.driver.bl808_m0.wpan;
 else
     enum uint num_wpan = 0;
 

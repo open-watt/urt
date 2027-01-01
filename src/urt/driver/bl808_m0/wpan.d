@@ -49,6 +49,8 @@ void wpan_hw_close(uint port)
         return;
     if (up)
     {
+        listening = false;
+        listen(false);
         report();
         irq_line_disable(irq_line);
         lmac154_disableRx();
@@ -374,6 +376,10 @@ void count_interrupt(uint irq)
     const cause = peek(0x2c000030);
     foreach (i, ref n; causes)
         n += cause >> i & 1;
+    if (cause & 1 << 28)
+        answering = false;
+    if (cause & (1 << 26 | 1 << 27 | 1u << 31))
+        abort_log[aborts++ % 8] = [peek(0x2c000040), cause, switched_at, answered_at, listening | answering << 1, peek(0x2c000180)];
     if (cause & 1 << turn_alarm)
     {
         volatileStore(cast(uint*)0x2c000024, 1 << turn_alarm);
@@ -386,10 +392,23 @@ void count_interrupt(uint irq)
 enum uint turn_alarm = 5;
 __gshared uint[2] turns = [312, 375];   // 16 us symbols for Wi-Fi, then 802.15.4
 __gshared uint vary = 127, random = 1;
-__gshared bool listening;
+__gshared bool listening, answering;
+__gshared uint finish_first = 1, extensions, extended, aborts;
+__gshared uint[6][8] abort_log;     // time, cause, last switch, last answer, listening, sharing register
+__gshared uint switched_at, answered_at;
 
 void take_turn()
 {
+    // Trial: taking the radio away from a frame that is being sent may leave it stuck.
+    if (listening && finish_first && (answering || transmitting) && extensions < 8)
+    {
+        ++extensions;
+        ++extended;
+        set_alarm(32);
+        return;
+    }
+    extensions = 0;
+    answering = false;
     version (WifiMacOwn)
     {
         if (!listening && turns[1] && !asked && wifi_in_use())
@@ -439,8 +458,8 @@ version (WifiMacOwn)
 void switch_turn()
 {
     listening = !turns[0] || (turns[1] && !listening);
-    auto priorities = cast(uint*)0x2c000180;
-    volatileStore(priorities, (volatileLoad(priorities) & ~0xf) | listening);
+    switched_at = peek(0x2c000040);
+    listen(listening);
     uint length = turns[listening];
     if (!length)
         length = 625;
@@ -454,6 +473,12 @@ void switch_turn()
     version (WifiMacOwn)
         if (!listening)
             wifi_resume();
+}
+
+// The register can't be changed in place, because it also shows the radio's state when read.
+void listen(bool on)
+{
+    volatileStore(cast(uint*)0x2c000180, 0x1cb30 | on);
 }
 
 void set_alarm(uint symbols)
@@ -675,6 +700,8 @@ int lmac154_writeTxAckFrame(const(ubyte)* frame, int length)
     auto control = cast(uint*)0x2c0000b4;
     volatileStore(control, (volatileLoad(control) & ~at_set_time) | start_now);
     ++answered;
+    answering = true;
+    answered_at = peek(0x2c000040);
     return 0;
 }
 

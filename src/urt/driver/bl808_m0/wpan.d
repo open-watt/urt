@@ -390,6 +390,10 @@ void count_interrupt(uint irq)
     // The library clears the time at which the frame ended.
     if (cause & 1 << 21)
         received_at = peek(0x2c000054);
+    else if (cause & frame_failed)
+        received_at = peek(0x2c000040);
+    last_entry = entry;
+    entry = [peek(0x2c000040), peek(0x2c000044), cause];
     foreach (i, ref n; causes)
         n += cause >> i & 1;
     if (cause & 1 << 28)
@@ -403,44 +407,61 @@ void count_interrupt(uint irq)
         lost_alarms += !(cause & 1 << turn_alarm);
         take_turn();
     }
+    else if (turn_over && !occupied())
+        take_turn();
 }
+
+enum uint frame_failed = 1 << 20 | 1 << 22 | 1 << 23;
+enum uint longest_exchange = 300;   // 16 us symbols for a frame and its acknowledgement
+
+// Trial: what the interrupts before an answer saw.
+__gshared uint[3] entry, last_entry;    // clock in symbols, its fraction, causes
+__gshared uint coincided;               // answers to frames that ended as the turn's alarm fired
+__gshared bool turn_over;
+
+bool occupied()
+    => answering || transmitting || hearing();
 
 // Trial: the radio hears Wi-Fi or 802.15.4, never both, and whichever listens with the higher priority keeps it.
 enum uint turn_alarm = 5;
 __gshared uint[2] turns = [312, 500];   // 16 us symbols for Wi-Fi, then 802.15.4
 __gshared uint vary = 127, random = 1;
 __gshared bool listening, answering;
-__gshared uint finish_first = 1, finish_hearing = 1, heard_out, extensions, extended, aborts;
+__gshared uint repeat_alarm, extensions, extended, aborts;     // the alarm again every 32 symbols, as before
 __gshared uint[6][8] abort_log;     // time, cause, last switch, last answer, listening, sharing register
 __gshared uint alarm_at, lost_alarms, late_answers, answer_late, unfinished, freed;
 __gshared uint free_stuck = 1;
 __gshared bool sending, restart_wanted;
 __gshared uint switched_at, answered_at;
-// Trial: the Wi-Fi clock at the answer, which shows how near the beacon was, and the turn around it.
-__gshared uint[6] answer_times;     // Wi-Fi clock in us, reservation beyond the turn, turn's start, answer, turn's end, extensions
-__gshared uint[6][32] stuck_log;
-__gshared uint extend_by = 40, reserve_more = 1000;     // 16 us symbols, us
+__gshared uint[10] answer_times;    // turn's start, answer, turn's end, frame's end, then the last two interrupts
+__gshared uint[10][32] stuck_log;
 
 /// The longest frame is 266 symbols, and the start stays readable after a frame that failed.
 bool hearing()
 {
     const started = peek(0x2c000050);
-    return finish_hearing && cast(int)(started - received_at) > 0 && peek(0x2c000040) - started < 280;
+    return cast(int)(started - received_at) > 0 && peek(0x2c000040) - started < 280;
 }
 
 void take_turn()
 {
-    // Trial: taking the radio away from a frame that is being sent may leave it stuck.
-    if (listening && finish_first && (answering || transmitting || hearing()) && extensions < 8)
+    // The turn ends once the frame that is arriving or being sent is done, from its own interrupt.
+    if (listening && repeat_alarm && extensions < 8 && occupied())
     {
-        heard_out += !extensions && !answering && !transmitting;
         ++extensions;
         ++extended;
-        answer_times[5] = extensions;
-        set_alarm(extend_by);
+        set_alarm(32);
         return;
     }
     extensions = 0;
+    if (listening && !repeat_alarm && !turn_over && occupied())
+    {
+        turn_over = true;
+        ++extended;
+        set_alarm(longest_exchange);
+        return;
+    }
+    turn_over = false;
     answering = false;
     if (sending && cast(int)(peek(0x2c000040) - answered_at) > 625)
     {
@@ -462,7 +483,7 @@ void take_turn()
             asked = true;
             asked_at = peek(0x2c000040);
             set_alarm(patience);
-            wifi_pause(turns[1] * 16 + reserve_more, &wifi_paused);
+            wifi_pause((turns[1] + (repeat_alarm ? 62 : longest_exchange)) * 16, &wifi_paused);
             return;
         }
         if (asked && !listening)
@@ -506,8 +527,8 @@ void switch_turn()
 {
     listening = !turns[0] || (turns[1] && !listening);
     switched_at = peek(0x2c000040);
-    if (!listening && !answer_times[4])
-        answer_times[4] = switched_at;
+    if (!listening && !answer_times[2])
+        answer_times[2] = switched_at;
     listen(listening);
     uint length = turns[listening];
     if (!length)
@@ -753,28 +774,23 @@ int lmac154_writeTxAckFrame(const(ubyte)* frame, int length)
     }
     if (LMAC154_SET_MPDU(frame, length) < 0)
         return -1;
+    // The frame can end between this driver's look at the causes and the library's.
+    if (!(entry[2] & 1 << 21))
+        received_at = entry[0];
     // The frame leaves about 83 us after the start, and is due 192 us after the one it answers.
     if (peek(0x2c000040) - received_at > ack_start)
     {
         ++too_late;
         return -1;
     }
+    answer_times = [switched_at, received_at + ack_start, 0, received_at, entry[0], entry[1], entry[2], last_entry[0], last_entry[1], last_entry[2]];
+    coincided += received_at - (switched_at + turns[1]) + 1 < 3;
     while (peek(0x2c000040) - received_at < ack_start) {}
     auto control = cast(uint*)0x2c0000b4;
     volatileStore(control, (volatileLoad(control) & ~at_set_time) | start_now);
     ++answered;
     answering = sending = true;
     answered_at = peek(0x2c000040);
-    answer_times = 0;
-    version (WifiMacOwn)
-        if (wifi_in_use())
-        {
-            answer_times[0] = peek(0x24b00120);
-        }
-    version (WifiMacOwn)
-        answer_times[1] = reserve_more;
-    answer_times[2] = switched_at;
-    answer_times[3] = answered_at;
     return 0;
 }
 

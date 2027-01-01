@@ -57,7 +57,8 @@ extern void vnd_cal_overlay(void);
 extern void bk_phy_adapter_init(void);
 extern void bk_rf_adapter_init(void);
 extern int bmsg_tx_sender_ext(struct pbuf *p, uint32_t vif, void *cb, void *param);
-extern void urt_four_address_heard(uint8_t peer, bool encrypted);
+extern void urt_four_address_heard(uint8_t peer, bool encrypted, bool broadcast);
+extern bool urt_ignores_broadcast(uint8_t peer, const uint8_t *source);
 extern void bmsg_skt_tx_sender(void *request);
 
 /* The order is the vendor's: the MAC before calibration, which it takes part in. */
@@ -454,14 +455,7 @@ static bool is_ours(const uint8_t *header)
     return receiver[0] & 1 ? is_management || sta_mgmt_get_sta(sender) : vif_get_entry_by_mac_addr(receiver) != NULL;
 }
 
-static uint8_t four_address_uplink = 0xff;
-
-void bk7258_wlan_set_uplink(uint8_t peer)
-{
-    four_address_uplink = peer;
-}
-
-/* An access point also sends its broadcasts with four addresses to each client that bridges, so such a client ignores
+/* An access point may also send its broadcasts with four addresses to each client that bridges. Such a client then ignores
  * the ordinary ones. */
 static bool is_repeated(const uint8_t *header, uint32_t status)
 {
@@ -470,25 +464,25 @@ static bool is_repeated(const uint8_t *header, uint32_t status)
     if ((header[0] & 0x0c) != 0x08 || !(header[1] & from_network))
         return false;
     const bool four_address = header[1] & to_network;
-    if (!four_address && (four_address_uplink == 0xff || !(header[4] & 1)))
+    if (!four_address && !(header[4] & 1))
         return false;
     void *entry = sta_mgmt_get_sta(header + 10);
-    const uint8_t peer = entry ? mac_sta_mgmt_get_staid(entry) : 0xff;
-    if (!entry || (!four_address && peer != four_address_uplink))
+    if (!entry)
         return false;
-    if (four_address)
-    {
-        const uint32_t cipher = status >> 2 & 0x1f;
-        urt_four_address_heard(peer, cipher >= ccmp_128 && cipher <= gcmp_256);
-    }
-    return !four_address;
+    const uint8_t peer = mac_sta_mgmt_get_staid(entry);
+    const uint8_t *third = header + 16; /* the destination with four addresses, the source with three */
+    if (!four_address)
+        return urt_ignores_broadcast(peer, third);
+    const uint32_t cipher = status >> 2 & 0x1f;
+    urt_four_address_heard(peer, cipher >= ccmp_128 && cipher <= gcmp_256, third[0] & 1);
+    return false;
 }
 
 bool __wrap_rxu_cntrl_frame_handle(struct received *frame)
 {
     /* The vendor's code discards a frame it could not decrypt, which has no success bit. */
     const uint32_t success = 1 << 13;
-    if ((frame->status & success) && frame->length >= 16 &&
+    if ((frame->status & success) && frame->length >= 24 &&
         ((tapping && !is_ours(frame->payload->first)) || is_repeated(frame->payload->first, frame->status)))
         return false;
     return __real_rxu_cntrl_frame_handle(frame);

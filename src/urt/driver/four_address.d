@@ -67,8 +67,20 @@ nothrow @nogc:
             return;
         _clients[client] = Client.init;
         _bridges &= ~(1u << client);
+        // Nothing is learned without a bridge, so what the host's devices do would go unnoticed.
         foreach (ref d; _devices)
-            if (d.used && d.via == client)
+            if (d.used && (d.via == client || !_bridges))
+                d = Device.init;
+    }
+
+    /// An access point has closed. The next one may have other devices behind its host.
+    void close(ubyte ap)
+    {
+        foreach (ubyte i, ref c; _clients)
+            if (c.joined && c.ap == ap)
+                leave(i);
+        foreach (ref d; _devices)
+            if (d.used && d.ap == ap)
                 d = Device.init;
     }
 
@@ -162,6 +174,53 @@ private:
     }
 }
 
+/// What a bridging station knows of its access point.
+struct Uplink
+{
+nothrow @nogc:
+    bool bridges;   // it sends frames with four addresses
+    bool repeats;   // broadcasts too, so the ordinary copies are spare
+
+    /// Notes a broadcast, which the access point may send back to all its clients.
+    void sent(ref const ubyte[6] source, uint now_ms)
+    {
+        auto oldest = &_echoes[0];
+        foreach (ref e; _echoes)
+        {
+            if (e.source == source)
+            {
+                oldest = &e;
+                break;
+            }
+            if (now_ms - e.sent_ms > now_ms - oldest.sent_ms)
+                oldest = &e;
+        }
+        *oldest = Echo(source, now_ms);
+    }
+
+    /// Whether to ignore an ordinary broadcast.
+    bool spare(ref const ubyte[6] source, uint now_ms) const
+    {
+        if (repeats)
+            return true;
+        foreach (ref e; _echoes)
+            if (e.source == source && now_ms - e.sent_ms < echo_ms)
+                return true;
+        return false;
+    }
+
+private:
+    enum uint echo_ms = 1_000;
+
+    struct Echo
+    {
+        ubyte[6] source;
+        uint sent_ms;
+    }
+
+    Echo[8] _echoes;
+}
+
 private immutable ubyte[2] announcement_type = [0x88, 0xb5];
 
 unittest
@@ -221,6 +280,49 @@ unittest
     assert(!t.address(1) && t.route(0, 0, mac(130)) == Route(0, false, true));
     t.clear();
     assert(!t.active);
+
+    // The next network on a slot starts afresh, and the other one keeps what it learned.
+    t.join(0, 0, plain);
+    t.join(1, 0, bridge);
+    t.join(2, 1, other);
+    t.bridging(1);
+    t.bridging(2);
+    t.learn(0, Table.host, wired);
+    t.learn(1, Table.host, wired);
+    t.close(0);
+    assert(!t.address(0) && !t.address(1) && t.route(1, 2, wired) == Route(0, false, true));
+    t.join(0, 0, plain);
+    t.join(1, 0, bridge);
+    t.bridging(1);
+    assert(t.route(0, 0, wired) == Route(2, false, true));
+
+    // A device seen behind the host may have moved while nobody bridged.
+    t.learn(0, Table.host, wired);
+    t.leave(2);
+    t.leave(1);
+    t.join(1, 0, bridge);
+    t.bridging(1);
+    assert(t.route(0, 0, wired) == Route(2, false, true));
+}
+
+unittest
+{
+    static ubyte[6] mac(ubyte n)
+        => [2, 0, 0, 0, 0, n];
+    Uplink u;
+    assert(!u.spare(mac(1), 5));
+    u.sent(mac(1), uint.max - 10);
+    assert(u.spare(mac(1), 5) && !u.spare(mac(2), 5) && !u.spare(mac(1), 2_000));
+
+    // More senders than it holds push out the one heard from longest ago.
+    foreach (ubyte n; 1 .. 9)
+        u.sent(mac(n), 100 + n);
+    u.sent(mac(1), 200);
+    u.sent(mac(9), 201);
+    assert(u.spare(mac(1), 202) && !u.spare(mac(2), 202) && u.spare(mac(3), 202) && u.spare(mac(9), 202));
+
+    u.repeats = true;
+    assert(u.spare(mac(2), 202));
 }
 
 unittest

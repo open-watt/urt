@@ -369,6 +369,7 @@ nothrow @nogc:
         foreach (ref c; clients)
             if (c.peer != no_vif && c.vif == vif)
                 drop(c);
+        bridges.close(slot_of(vif));
         if (side.vif != no_vif)
             bk7258_wlan_stop_ap(side.vif);
         close_interface(vif);

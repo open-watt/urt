@@ -6,6 +6,7 @@ version (BK7258Wlan):
 import urt.driver.bk7258.wlan_link;
 import urt.driver.bk7258.wlan_monitor : monitor_busy;
 import urt.driver.bk7258.wpan : wifi_may_sleep, wifi_uses_radio;
+import urt.driver.four_address : is_announcement, Uplink;
 import urt.driver.vendor_tasks : task_create, task_sleep;
 import urt.driver.wifi;
 import urt.driver.wpa : wpa2_psk_ccmp_rsn_ie;
@@ -84,18 +85,31 @@ bool sta_transmit(const(ubyte)[] frame)
 {
     // Until the network shows that it bridges too, only other devices' frames risk being lost.
     const own = mac_address(WifiVif.sta);
-    return transmit(WifiVif.sta, frame, uplink_bridges || (four_address && frame[6 .. 12] != own[]) ? peer : all_peers);
+    if (four_address && frame[0] & 1)
+        uplink.sent(frame[6 .. 12], cast(uint)now_ms());
+    return transmit(WifiVif.sta, frame, uplink.bridges || (four_address && frame[6 .. 12] != own[]) ? peer : all_peers);
 }
 
+/// An access point that answers the announcement also repeats its broadcasts.
+void sta_receive(const(ubyte)[] frame)
+{
+    if (uplink.bridges && frame[6 .. 12] == bssid[] && is_announcement(frame))
+        uplink.repeats = true;
+}
+
+/// Whether an ordinary broadcast is a copy, or the station's own coming back.
+bool sta_ignores(ubyte from, ref const ubyte[6] source)
+    => four_address && phase == Phase.online && from == peer && uplink.spare(source, cast(uint)now_ms());
+
 /// The peer sent a frame with four addresses. False unless it is the joined network.
-bool sta_bridging(ubyte from, bool encrypted)
+bool sta_bridging(ubyte from, bool encrypted, bool broadcast)
 {
     if (phase != Phase.online || from != peer)
         return false;
-    if (four_address && (encrypted || !secured) && !uplink_bridges)
+    if (four_address && (encrypted || !secured))
     {
-        uplink_bridges = true;
-        bk7258_wlan_set_uplink(peer);
+        uplink.bridges = true;
+        uplink.repeats |= broadcast;
     }
     return true;
 }
@@ -123,7 +137,8 @@ __gshared char[64] secret = 0;
 __gshared size_t name_length, secured;   // password length, 0 for an open network
 __gshared ubyte[6] only, bssid;
 __gshared WifiBand band;
-__gshared bool four_address, uplink_bridges;
+__gshared bool four_address;
+__gshared Uplink uplink;
 __gshared ubyte channel, peer;
 __gshared ulong started;
 __gshared WpaStaSupplicant supplicant;
@@ -144,8 +159,7 @@ void leave()
     phase = Phase.closing;
     wifi_may_sleep(false);
     link_changed(WifiVif.sta, false);
-    uplink_bridges = false;
-    bk7258_wlan_set_uplink(no_vif);
+    uplink = Uplink.init;
 }
 
 void lose(string reason, uint code = 0)
@@ -296,7 +310,7 @@ void join()
         else if (!secured || service_login())
         {
             // The network may still be finishing the login when the first one arrives.
-            if (four_address && !uplink_bridges && announced < announcements && now_ms() - online >= announced * announce_ms)
+            if (four_address && !uplink.bridges && announced < announcements && now_ms() - online >= announced * announce_ms)
             {
                 announce(WifiVif.sta, peer, bssid);
                 ++announced;

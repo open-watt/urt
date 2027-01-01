@@ -8,7 +8,7 @@ import urt.driver.bk7231.pbuf : beken_ethernet_input_handler;
 import urt.driver.bk7258.identity : chip_unique_id;
 import urt.driver.bk7258.wlan_ap : ap_bridging, ap_receive, ap_transmit;
 import urt.driver.bk7258.wlan_monitor : await_monitor;
-import urt.driver.bk7258.wlan_sta : sta_bridging, sta_transmit;
+import urt.driver.bk7258.wlan_sta : sta_bridging, sta_ignores, sta_receive, sta_transmit;
 import urt.driver.four_address : announcement;
 import urt.driver.vendor_tasks : task_sleep;
 import urt.driver.wifi;
@@ -362,7 +362,9 @@ bool deliver_rx(ref size_t budget)
         auto data = cast(const(ubyte)[])page.data;
         const vif = cast(WifiVif)data[0];
         auto frame = data[2 .. $];
-        if (vif != WifiVif.sta && !ap_receive(vif, data[1], frame))
+        if (vif == WifiVif.sta)
+            sta_receive(frame);
+        else if (!ap_receive(vif, data[1], frame))
             continue;
         if (receiver)
             receiver(Wifi(0), vif, frame);
@@ -406,7 +408,6 @@ __gshared void function(ubyte peer, bool present) nothrow @nogc on_probed;
 extern(C) int bk7258_wlan_init();
 extern(C) int bk7258_wlan_join(ubyte vif, const(char)* name, ubyte length, const(ubyte)* bssid, ubyte channel,
     const(ubyte)* element, ubyte element_length);
-extern(C) void bk7258_wlan_set_uplink(ubyte peer);
 extern(C) int bk7258_wlan_leave(ubyte vif, ushort reason);
 extern(C) int bk7258_wlan_authorize(ubyte peer);
 extern(C) int bk7258_wlan_rssi(ubyte peer);
@@ -554,11 +555,14 @@ void bk7258_wlan_left(uint reason)
         on_left(reason);
 }
 
-void urt_four_address_heard(ubyte peer, bool encrypted)
+void urt_four_address_heard(ubyte peer, bool encrypted, bool broadcast)
 {
-    if (!sta_bridging(peer, encrypted))
+    if (!sta_bridging(peer, encrypted, broadcast))
         ap_bridging(peer, encrypted);
 }
+
+bool urt_ignores_broadcast(ubyte peer, const(ubyte)* source)
+    => sta_ignores(peer, source[0 .. 6]);
 
 void bk7258_wlan_probed(uint peer, uint present)
 {

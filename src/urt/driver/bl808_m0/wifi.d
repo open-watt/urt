@@ -9,7 +9,7 @@ import urt.driver.bl808_m0.wifi_pm;
 version (WifiMacOwn) import urt.driver.bl808_m0.wifi_radio : radio_message, radio_sent;
 import urt.driver.bl808_m0.wifi_wpa;
 import urt.attribute : fast_data, section;
-import urt.driver.vendor_tasks : service_tasks, Task, task_create, task_notify;
+import urt.driver.vendor_tasks : service_tasks, Task, task_create;
 import urt.mem.alloc : alloc, free;
 import urt.driver.wifi;
 import urt.driver.wpa.eapol;
@@ -97,39 +97,6 @@ bool wifi_hw_open(ubyte port, ref const WifiConfig cfg)
 }
 }
 
-// The library does this too, but waits for it forever with interrupts off.
-private bool soft_reset()
-{
-    import urt.driver.bl618.timer : mtime_freq_hz, mtime_read;
-    auto reset = cast(uint*)cast(size_t)0x24B0_8050;
-    volatileStore(reset, 1);
-    const start = mtime_read();
-    while (volatileLoad(reset) & 1)
-        if (mtime_read() - start > mtime_freq_hz / 1000)
-            return false;
-    return true;
-}
-
-// Resets the whole Wi-Fi block, and sets up again what the library only does as its task starts.
-private void reset_block()
-{
-    enum uint wifi_block = 1 << 4;
-    enum uint library_events = 0x1F03;
-    auto blocks = cast(uint*)cast(size_t)0x2000_0540;
-    auto lines = cast(uint*)cast(size_t)0x2480_0114, unmask = cast(uint*)cast(size_t)0x2480_010C;
-    auto mac = cast(uint*)cast(size_t)0x24B0_0400;
-    const used = volatileLoad(lines), others = volatileLoad(blocks) & ~wifi_block;
-    volatileStore(blocks, others);
-    volatileStore(blocks, others | wifi_block);
-    volatileStore(blocks, others);
-    volatileStore(mac, volatileLoad(mac) | 1);
-    sysctrl_init();
-    intc_init();
-    volatileStore(lines, used);
-    volatileStore(unmask, library_events);
-}
-
-__gshared bool trial_started;
 package void* trial_hw() => &_bl_hw;
 
 // Starts the library, without any interface.
@@ -148,7 +115,7 @@ package bool bring_up()
     trial_since = mtime_read();
     scope (exit)
         trial_since = 0;
-    import urt.driver.irq : irq_global_disable, irq_global_set, irq_handler_set, irq_line_enable;
+    import urt.driver.irq : irq_handler_set, irq_line_enable;
 
     enum uint GLB_WIFI_PLL_CFG0 = 0x2000_0810;
     enum uint PU_WIFIPLL_POSTDIV = 1u << 4;
@@ -224,28 +191,13 @@ package bool bring_up()
 
     trial_task = _wifi_task;
     trial_mark('b', 5);
-    if (trial_started)
     {
-        import urt.driver.bl618.timer : mtime_read;
-        import urt.driver.bl808_m0.bl_ops : ke_env, trial_dump;
-        trial_dump(1, cast(void*)0x2480_0100, 8);
-        trial_dump(2, cast(void*)0x2491_0000, 8);
-        trial_dump(3, cast(void*)0x24B0_8068, 8);
-        trial_dump(4, ke_env.ptr, 8);
-        trial_mark('x', 0x20);
-        task_notify(_wifi_task);        // whatever it still has from before the stop
-        service_tasks();
-        trial_dump(5, ke_env.ptr, 8);
-        trial_mark('x', 0x21);
-        const masked = irq_global_disable();
-        const start = mtime_read();
-        const idle = soft_reset();
-        const took = cast(uint)(mtime_read() - start);
-        irq_global_set(masked);
-        trial_dump(6, &took, 1);
-        trial_mark('x', idle ? 0x22 : 0x23);
+        import urt.driver.bl808_m0.bl_ops : ke_env;
+        const left = ke_env[0];
+        ke_evt_clear(1u << 31);
+        if (left)
+            trial_mark('x', left >> 24);
     }
-    trial_started = true;
     if (bl_send_reset(&_bl_hw) != 0)
         return failed("bl_send_reset");
 
@@ -1116,8 +1068,7 @@ extern(C) void bl_rx_e2a_handler(void* arg)
 }
 
 extern(C) void mac_irq();
-extern(C) void sysctrl_init();
-extern(C) void intc_init();
+extern(C) void ke_evt_clear(uint events);
 extern(C) void bl_irq_handler();
 
 extern(C) void phy_powroffset_set(byte* power_offset);

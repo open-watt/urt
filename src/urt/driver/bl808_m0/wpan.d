@@ -250,6 +250,7 @@ private:
 
 enum uint irq_line = 64;
 enum uint tx_buffer = 0x2c000200, rx_buffer = 0x2c000400, buffer_length = 0xfc;
+enum uint ack_start = 6;            // 16 us symbols
 enum uint start_now = 1 << 0, at_set_time = 3 << 1;
 enum byte max_power = 14;           // dBm
 enum uint max_backoffs = 4;         // macMaxCsmaBackoffs
@@ -380,25 +381,15 @@ void dump(const(char)[] stage)
         " ", peek(0x2c0000b4), " ", peek(0x2c0000bc), " ", peek(0x2c0000c0), " ", peek(0x2c0000c4), " ", peek(0x2c0000c8), " ", peek(0x2c0000e4), " ", peek(0x2c0000fc), " ", peek(0x2c000104), " ", peek(0x2c000180));
 }
 
-// Trial: how long after the interrupt an acknowledgement starts.
-__gshared uint ack_wait = 60 * 320;             // processor cycles
-__gshared uint entered_at, ack_ready_most;
-__gshared uint[8][8] ack_times;
-
-uint cycles()
-{
-    uint now = void;
-    asm @nogc nothrow { "rdcycle %0" : "=r" (now); }
-    return now;
-}
+__gshared uint received_at, too_late;
 
 void count_interrupt(uint irq)
 {
     ++interrupts;
-    entered_at = cycles();
     const cause = peek(0x2c000030);
+    // The library clears the time at which the frame ended.
     if (cause & 1 << 21)
-        ack_times[answered % 8] = [peek(0x2c000040), peek(0x2c000044), peek(0x2c000050), peek(0x2c000054), peek(0x2c000060), cause, 0, 0];
+        received_at = peek(0x2c000054);
     foreach (i, ref n; causes)
         n += cause >> i & 1;
     if (cause & 1 << 28)
@@ -746,13 +737,13 @@ int lmac154_writeTxAckFrame(const(ubyte)* frame, int length)
     }
     if (LMAC154_SET_MPDU(frame, length) < 0)
         return -1;
-    // The frame leaves about 83 us after the start.
-    const ready = cycles() - entered_at;
-    if (ready > ack_ready_most)
-        ack_ready_most = ready;
-    while (cycles() - entered_at < ack_wait) {}
-    ack_times[answered % 8][6] = ready;
-    ack_times[answered % 8][7] = cycles() - entered_at;
+    // The frame leaves about 83 us after the start, and is due 192 us after the one it answers.
+    if (peek(0x2c000040) - received_at > ack_start)
+    {
+        ++too_late;
+        return -1;
+    }
+    while (peek(0x2c000040) - received_at < ack_start) {}
     auto control = cast(uint*)0x2c0000b4;
     volatileStore(control, (volatileLoad(control) & ~at_set_time) | start_now);
     ++answered;

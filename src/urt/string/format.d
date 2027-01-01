@@ -1203,6 +1203,38 @@ unittest
     else
         assert(r == "00 00 00 01 00 00 00 02 00 00 00 1E");
 
+    r = format(tmp, "{0} {1} {2} {3}", byte.min, short.min, int.min, -5L);
+    assert(r == "-128 -32768 -2147483648 -5");
+    r = format(tmp, "{0} {1} {2} {3}", ubyte.max, ushort.max, uint.max, ulong.max);
+    assert(r == "255 65535 4294967295 18446744073709551615");
+    r = format(tmp, "{0,x} {1,X} {2,04x} {3,b} {4,o}", ubyte(0xAB), ushort(0xBEEF), ubyte(0xC), ubyte(5), ushort(8));
+    assert(r == "ab BEEF 000c 101 10");
+    r = format(tmp, "{0,x} {1,X} {2,5} {3,05} {4,+}", byte(-1), short(-10), byte(-7), short(-7), byte(7));
+    assert(r == "-1 -A    -7 -0007 +7");
+    r = format(tmp, "{0} {1} {2} {3}", 'c', wchar('w'), dchar('d'), true);
+    assert(r == "c w d true");
+
+    enum Small : byte { low = -1, high = 1 }
+    r = format(tmp, "{0} {1} {2}", Small.low, Small.high, cast(Small)5);
+    assert(r == "Small.low Small.high Small(5)");
+
+    r = format(tmp, "{0,*1}|{0,*2}|{0,*3}|{0,*4}|{0,*5}", 42, byte(3), ubyte(4), short(5), ushort(6), 7L);
+    assert(r == " 42|  42|   42|    42|     42");
+    r = format(tmp, "{0,*1}|{0,-*2}", "ab", ubyte(4), 5UL);
+    assert(r == "  ab|ab   ");
+    r = format(tmp, "{*0} {'n',?4}{'z',!5}{'w',?6}", ubyte(2), "one", "two", "three", byte(-1), ushort(0), 1L);
+    assert(r == "two nzw");
+
+    const ubyte const_byte = 200;
+    immutable short immutable_short = -200;
+    const(char[]) const_text = "text";
+    r = format(tmp, "{0} {1} {2}", const_byte, immutable_short, const_text);
+    assert(r == "200 -200 text");
+    assert(tformat("{0} {1}", const_byte, immutable_short) == "200 -200");
+
+    ubyte[3] bytes = [ 1, 20, 255 ];
+    r = format(tmp, "{0} {1}", bytes, bytes[1 .. $]);
+    assert(r == "[1,20,255] [20,255]");
 }
 
 template EnumKeyIsDuplicate(Enum, size_t item)

@@ -380,12 +380,13 @@ void count_interrupt(uint irq)
         answering = false;
     if (cause & (1 << 26 | 1 << 27 | 1u << 31))
         abort_log[aborts++ % 8] = [peek(0x2c000040), cause, switched_at, answered_at, listening | answering << 1, peek(0x2c000180)];
-    if (cause & 1 << turn_alarm)
+    handler(irq);
+    // The library clears every cause it finds, and with it an alarm that came after the look above.
+    if (cast(int)(peek(0x2c000040) - alarm_at) >= 0)
     {
-        volatileStore(cast(uint*)0x2c000024, 1 << turn_alarm);
+        lost_alarms += !(cause & 1 << turn_alarm);
         take_turn();
     }
-    handler(irq);
 }
 
 // Trial: the radio hears Wi-Fi or 802.15.4, never both, and whichever listens with the higher priority keeps it.
@@ -395,6 +396,7 @@ __gshared uint vary = 127, random = 1;
 __gshared bool listening, answering;
 __gshared uint finish_first = 1, extensions, extended, aborts;
 __gshared uint[6][8] abort_log;     // time, cause, last switch, last answer, listening, sharing register
+__gshared uint alarm_at, lost_alarms;
 __gshared uint switched_at, answered_at;
 
 void take_turn()
@@ -489,7 +491,8 @@ void set_alarm(uint symbols)
     volatileStore(cast(uint*)0x2c000024, 1 << turn_alarm);
     auto mask = cast(uint*)0x2c000020;
     volatileStore(mask, volatileLoad(mask) | 1 << turn_alarm);
-    volatileStore(alarm, now + symbols);
+    alarm_at = now + symbols;
+    volatileStore(alarm, alarm_at);
 }
 
 void report()

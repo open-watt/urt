@@ -235,6 +235,7 @@ bool wpan_hw_service(uint port, size_t budget)
 private:
 
 enum uint irq_line = 64;
+enum uint tx_buffer = 0x2c000200, rx_buffer = 0x2c000400, buffer_length = 0xfc;
 enum byte max_power = 14;           // dBm
 enum uint max_backoffs = 4;         // macMaxCsmaBackoffs
 enum ubyte fcf_ack_request = 1 << 5, fcf_version = 3 << 4, fcf_version_2015 = 2 << 4;
@@ -514,8 +515,14 @@ void on_received(int status, Reception* info, uint* frame)
         snap[5] = peek(0x20002824);
         snap[6] = frame ? frame[0] : 0;
         snap[7] = frame ? frame[1] : 0;
-        foreach (i; 0 .. 32)
-            snap[8 + i] = peek(0x2c000400 + cast(uint)i * 4);
+        foreach (uint i; 0 .. 4)
+            snap[8 + i] = peek(0x2c000400 + i * 4);
+        foreach (uint i; 0 .. 8)
+            snap[12 + i] = peek(0x2c0004f0 + i * 4);
+        size_t found = 20;
+        for (uint at = 0x2c000000; at < 0x2c000600 && found < snap.length; at += 4)
+            if ((at < 0x2c000200 || at >= 0x2c000480) && (peek(at) >> 24 == 59 || (peek(at) & 0xff) == 59))
+                snap[found++] = at;
         ++snapped;
     }
     if (status != rx_done || !frame || info.error || info.length <= wpan_fcs_length || info.length > wpan_max_frame)
@@ -552,6 +559,40 @@ void on_transmitted(int status, uint* frame, uint length)
     transmitting = false;
     done = true;
     signal();
+}
+
+// These replace the library's own. The BL808's frame buffers are 256 bytes, twice the BL618's, and the last word
+// of each holds the length.
+int LMAC154_GET_MPDU(uint* frame, ubyte* length)
+{
+    const info = peek(rx_buffer + buffer_length);
+    *length = info >> 24;
+    if (*length <= wpan_fcs_length + 2 || *length > wpan_max_frame)
+        return -1;
+    const payload = *length - wpan_fcs_length;
+    for (uint i = 0; i < payload; i += 4)
+        frame[i / 4] = peek(rx_buffer + i);
+    auto fcs = cast(ubyte*)frame + payload;
+    fcs[0] = cast(ubyte)(info >> 8);
+    fcs[1] = cast(ubyte)(info >> 16);
+    return 0;
+}
+
+int LMAC154_SET_MPDU(const(ubyte)* frame, int length)
+{
+    if (length <= 2 || length > wpan_max_frame - wpan_fcs_length)
+        return -1;
+    for (uint i = 0; i < length; i += 4)
+    {
+        uint word;
+        foreach (uint j; 0 .. 4)
+            if (i + j < length)
+                word |= frame[i + j] << j * 8;
+        volatileStore(cast(uint*)(tx_buffer + i), word);
+    }
+    auto info = cast(uint*)(tx_buffer + buffer_length);
+    volatileStore(info, (volatileLoad(info) & 0xffffff) | (length + wpan_fcs_length) << 24);
+    return 0;
 }
 
 /// The library asks these of the SDK.

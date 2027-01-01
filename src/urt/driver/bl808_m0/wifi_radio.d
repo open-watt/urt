@@ -45,6 +45,8 @@ __gshared uint[3] trial_returns;     // zero, a number, uint.max
 __gshared uint[4] trial_lowered;     // the same when a link went down
 __gshared uint[4] trial_queued;      // steps, frames to send, frames received, when stop() came
 private __gshared uint trial_polled;
+__gshared uint trial_hold;             // set: frames stay in the queue until a link goes down
+__gshared uint[4] trial_goodbye;      // deauthentications to everybody: asked, refused, reported, sent
 
 void wifi_hw_set_ready_callback(WifiReadyCallback callback)
 {
@@ -233,6 +235,7 @@ nothrow @nogc:
     {
         Link* l = &_links[link];
         trial_lowered = [_step_count, _pending, _arrived_count, _item_count];
+        trial_hold = 0;
         l.raised = false;
         l.group_keyed = false;
         if (l.index == monitor_link)
@@ -324,8 +327,13 @@ nothrow @nogc:
     int transmit(uint link, scope const(ubyte)[] frame, Encapsulation type, bool plain, uint tid)
     {
         const l = &_links[link];
+        const goodbye = frame.length > 24 && frame[0] == 0xC0 && frame[4] & 1;
+        trial_goodbye[0] += goodbye;
         if (!running || !l.joined || _free == none)
+        {
+            trial_goodbye[1] += goodbye;
             return -1;
+        }
         ubyte to = nobody;
         final switch (type)
         {
@@ -1011,6 +1019,8 @@ private:
 
     void pump()
     {
+        if (trial_hold)
+            return;
         bool data_full, management_full;
         foreach (ubyte i, ref link; _links)
             if (link.beacon_due && link.active)
@@ -1215,6 +1225,11 @@ private:
         {
             Frame* frame = &_frames[slot];
             const next = frame.next, arrived = frame.arrived, own = frame.own;
+            if (frame.data.length > 24 && frame.data[0] == 0xC0 && frame.data[4] & 1)
+            {
+                ++trial_goodbye[2];
+                trial_goodbye[3] += arrived;
+            }
             free(frame.data);
             *frame = Frame.init;
             frame.next = _free;

@@ -42,6 +42,15 @@ bool ap_busy()
     return false;
 }
 
+/// A second access point has the station's address, so it has to stop before a station can start.
+bool ap_pair_active()
+{
+    foreach (ref ap; aps[1 .. $])
+        if (ap.active)
+            return true;
+    return false;
+}
+
 /// The channel of the running networks, 0 without any.
 ubyte ap_channel()
 {
@@ -55,7 +64,7 @@ ubyte ap_channel()
 ubyte ap_shared_channel()
 {
     foreach (ref ap; aps)
-        if (ap.wanted || ap.state == State.starting || ap.state == State.running)
+        if (ap.active)
             return ap.channel;
     return 0;
 }
@@ -286,6 +295,9 @@ nothrow @nogc:
         publish(WifiEvent.ap_stopped, vif, null);
         return true;
     }
+
+    bool active() const
+        => wanted || state == State.starting || state == State.running;
 
     const(char)[] name()
         => name_buffer[0 .. name_length];

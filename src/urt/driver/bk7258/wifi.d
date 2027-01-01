@@ -73,7 +73,10 @@ bool wifi_hw_set_mode(ubyte port, WifiMode mode)
 {
     if (port || !opened || startup == Startup.failed)
         return false;
-    set_modes(mode == WifiMode.sta || mode == WifiMode.apsta, mode == WifiMode.ap || mode == WifiMode.apsta);
+    immutable sta = mode == WifiMode.sta || mode == WifiMode.apsta;
+    if (sta && ap_pair_active())
+        return false;
+    set_modes(sta, mode == WifiMode.ap || mode == WifiMode.apsta);
     return true;
 }
 

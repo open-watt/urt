@@ -313,6 +313,10 @@ bool add_key(WifiVif vif, ubyte peer, ubyte index, const(ubyte)[] key)
 
 bool open_interface(WifiVif vif)
 {
+    // One of the two that share an address may still be closing.
+    if (vif != WifiVif.ap)
+        while (interfaces[vif == WifiVif.sta ? WifiVif.ap + 1 : WifiVif.sta].vif != no_vif)
+            task_sleep(2);
     await_scan();
     await_monitor();
     const mac = mac_address(vif);

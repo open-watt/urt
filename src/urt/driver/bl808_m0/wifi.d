@@ -8,6 +8,7 @@ import urt.driver.bl808_m0.wifi_pm;
 import urt.driver.bl808_m0.wifi_wpa;
 import urt.attribute : fast_data, section;
 import urt.driver.vendor_tasks : service_tasks, Task, task_create;
+import urt.mem.alloc : alloc, free;
 import urt.driver.wifi;
 import urt.driver.wpa.eapol;
 
@@ -215,14 +216,15 @@ void wifi_hw_close(ubyte port)
     wifi_hosal_pm_deinit();
     if (_ap_ops)
         _ap_ops.reset();
+    wifi_hw_set_raw_rx_callback(port, null);
 
     _bl_hw.is_up = 0;
     _event_cb = null;
     _rx_cb = null;
-    _raw_rx_cb = null;
     reset_queues();
     _sta_started = false;
     _sta_ap_idx = ubyte.max;
+    _bl_hw.sta_idx = -1;
     if (_sta_ops)
         _sta_ops.reset();
 }
@@ -231,12 +233,13 @@ bool wifi_hw_set_mode(ubyte port, WifiMode mode)
 {
     if (((mode == WifiMode.sta || mode == WifiMode.apsta) && !_sta_ops) || ((mode == WifiMode.ap || mode == WifiMode.apsta) && !_ap_ops))
         return false;
+    _monitor_alone = false;
     final switch (mode)
     {
         case WifiMode.none:
             return tear_down_vif_ap() && stop_sta();
         case WifiMode.monitor:
-            return wifi_set_monitor_mode(true);
+            return tear_down_vif_ap() && stop_sta() && start_monitor();
         case WifiMode.sta:
             return start_sta() && tear_down_vif_ap();
         case WifiMode.ap:
@@ -430,36 +433,67 @@ bool wifi_hw_tx(ubyte port, WifiVif vif, const(ubyte)[] data)
     if (port != 0 || data.length < 14 || data.length > 1614 || !_bl_hw.is_up)
         return false;
 
-    int fw_vif = fw_vif_index(vif);
-    if (fw_vif < 0)
+    if (fw_vif_index(vif) < 0 || (vif == WifiVif.sta && _sta_ap_idx >= STA_TABLE_LEN))
         return false;
 
-    tx_slot* slot;
-    foreach (ref candidate; _tx_slots)
+    if (_wifi_tx_head == _wifi_tx_tail && send_frame(vif, data))
+        return true;
+
+    if (_wifi_tx_head - _wifi_tx_tail >= wifi_tx_cap)
+        return false;
+    ubyte[] copy = cast(ubyte[])alloc(data.length);
+    if (!copy)
+        return false;
+    copy[] = data[];
+    _wifi_tx_queue[_wifi_tx_head++ % wifi_tx_cap] = WifiQueuedTx(copy, vif);
+    return true;
+}
+
+private void send_queued()
+{
+    while (_wifi_tx_head != _wifi_tx_tail)
     {
-        if (!candidate.used)
-        {
-            candidate.used = true;
-            slot = &candidate;
-            break;
-        }
+        WifiQueuedTx* queued = &_wifi_tx_queue[_wifi_tx_tail % wifi_tx_cap];
+        if (!send_frame(queued.vif, queued.data))
+            return;
+        free(queued.data);
+        ++_wifi_tx_tail;
     }
-    if (slot is null)
-        return false;
+}
 
+private void discard_queued_tx(WifiVif vif)
+{
+    uint kept = _wifi_tx_tail;
+    for (uint i = _wifi_tx_tail; i != _wifi_tx_head; ++i)
+    {
+        WifiQueuedTx queued = _wifi_tx_queue[i % wifi_tx_cap];
+        if (queued.vif == vif)
+            free(queued.data);
+        else
+            _wifi_tx_queue[kept++ % wifi_tx_cap] = queued;
+    }
+    _wifi_tx_head = kept;
+}
+
+private tx_slot* free_tx_slot()
+{
+    foreach (ref slot; _tx_slots)
+        if (!slot.used)
+            return &slot;
+    return null;
+}
+
+// Fails only while the firmware has no room.
+private bool send_frame(WifiVif vif, const(ubyte)[] data)
+{
+    tx_slot* slot = free_tx_slot();
+    if (!slot)
+        return false;
     txdesc_host* txdesc = ipc_host_txdesc_get(_bl_hw.ipc_env);
     if (txdesc is null)
-    {
-        slot.used = false;
         return false;
-    }
 
     auto payload_len = data.length - 14;
-    if (payload_len > txdesc.eth_packet.sizeof)
-    {
-        slot.used = false;
-        return false;
-    }
 
     ubyte* dst = cast(ubyte*)txdesc.eth_packet.ptr;
     foreach (i; 0 .. payload_len)
@@ -477,18 +511,14 @@ bool wifi_hw_tx(ubyte port, WifiVif vif, const(ubyte)[] data)
     // The firmware takes 1 for station and 0 for AP here, then finds the interface and peer itself.
     host.vif_idx = vif == WifiVif.sta;
     int fw_staid = vif == WifiVif.sta
-        ? (_bl_hw.sta_idx >= 0 ? _bl_hw.sta_idx : cast(int)_sta_ap_idx)
+        ? _sta_ap_idx
         : bl_utils_idx_lookup(&_bl_hw, cast(ubyte*)data.ptr);
-    if (fw_staid < 0 || fw_staid > ubyte.max)
-    {
-        slot.used = false;
-        return false;
-    }
     host.staid = cast(ubyte)fw_staid;
     host.flags = 0;
     host.pbuf_chained_ptr[0] = cast(uint)cast(size_t)txdesc.eth_packet.ptr;
     host.pbuf_chained_len[0] = cast(uint)payload_len;
 
+    slot.used = true;
     slot.pb = pbuf.init;
     slot.pb.payload = &slot.hdr;
     slot.pb.tot_len = cast(ushort)data.length;
@@ -529,6 +559,16 @@ bool wifi_hw_raw_tx(ubyte port, const(ubyte)[] frame)
 void wifi_hw_set_raw_rx_callback(ubyte port, WifiRawRxCallback cb)
 {
     _raw_rx_cb = cb;
+    if (!cb)
+        discard_raw_rx();
+    update_rx_filter();
+}
+
+uint wifi_hw_take_raw_rx_drops(ubyte port)
+{
+    uint drops = _raw_rx_drops;
+    _raw_rx_drops = 0;
+    return drops;
 }
 
 bool wifi_hw_get_mac(ubyte port, WifiVif vif, ref ubyte[6] mac)
@@ -549,11 +589,14 @@ ubyte wifi_hw_get_channel(ubyte port)
 
 bool wifi_hw_set_channel(ubyte port, ubyte primary)
 {
-    // No live channel switch on BL808 - the LMAC owns its channel state
-    // via the active VIF (STA's connected BSS or APM's configured channel).
-    // Leaving unimplemented; channel changes go through the iface restart
-    // path on this platform.
-    return false;
+    // A station or access point chooses the channel while there is one.
+    if (!_monitor_alone)
+        return false;
+    mm_monitor_channel_cfm cfm;
+    if (bl_send_monitor_channel_set(&_bl_hw, &cfm, primary, 0) != 0 || cfm.status != 0)
+        return false;
+    _configured_channel = _current_channel = primary;
+    return true;
 }
 
 bool wifi_hw_get_sta_link_info(ubyte port, ref WifiStaLinkInfo info)
@@ -608,6 +651,8 @@ bool wifi_hw_service(ubyte port, size_t budget)
     service_tasks();
     if (_sta_deriving)
         _sta_ops.derive_slice();
+    update_rx_filter();
+    send_queued();
     uint generation = _queue_generation;
     dispatch_queued_callbacks(budget, generation);
     if (generation == _queue_generation && _ap_ops)
@@ -658,6 +703,40 @@ __gshared ubyte[wifi_rx_frame_max] _wifi_rx_dispatch_buffer;
 __gshared uint _wifi_rx_head;
 __gshared uint _wifi_rx_tail;
 __gshared uint _wifi_rx_drops;
+
+struct WifiQueuedTx
+{
+    ubyte[] data;
+    WifiVif vif;
+}
+enum size_t wifi_tx_cap = 64;
+__gshared WifiQueuedTx[wifi_tx_cap] _wifi_tx_queue;
+__gshared uint _wifi_tx_head;
+__gshared uint _wifi_tx_tail;
+
+struct WifiQueuedRawRx
+{
+nothrow @nogc:
+    ushort length;
+    byte rssi;
+    ubyte channel;
+
+    ubyte[] data()
+        => (cast(ubyte*)&this)[WifiQueuedRawRx.sizeof .. WifiQueuedRawRx.sizeof + length];
+    void[] memory()
+        => (cast(void*)&this)[0 .. WifiQueuedRawRx.sizeof + length];
+}
+enum size_t raw_rx_cap = 8;
+enum size_t raw_rx_frame_max = 2346;
+__gshared WifiQueuedRawRx*[raw_rx_cap] _raw_rx_queue;
+__gshared uint _raw_rx_head;
+__gshared uint _raw_rx_tail;
+__gshared uint _raw_rx_drops;
+__gshared uint _normal_rx_filter;
+__gshared uint _wide_rx_filter;    // zero while the firmware's own filter is in place
+__gshared bool _monitor_alone;
+__gshared rx_header* _captured_beacon;
+
 __gshared ubyte _service_cursor;
 __gshared bool _servicing;
 __gshared uint _queue_generation;
@@ -879,10 +958,25 @@ extern(C) ubyte bl_msgackind(void* pthis, void* hostid)
 }
 
 extern(C) ubyte bl_dbgind(void* pthis, void* hostid)     { return 1; }
+// The library offers every frame it holds, and stops at the first one that is not finished. The radio gives up on a frame
+// that is never acknowledged, so a finished frame has not always arrived.
 extern(C) int   bl_txdatacfm(void* pthis, void* host_id)
 {
-    release_tx_slot(host_id);
-    return 1;
+    enum uint tx_successful = 1 << 23;
+
+    foreach (ref slot; _tx_slots)
+    {
+        if (&slot.pb != host_id)
+            continue;
+        if (slot.used && !slot.hdr.status)
+            return -1;
+        slot.used = false;
+        const sent = (slot.hdr.status & tx_successful) != 0;
+        if (sent && slot.hdr.host.vif_idx && slot.hdr.host.ethertype == 0x8e88 && _sta_ops)
+            _sta_ops.eapol_sent();
+        return sent;
+    }
+    return 0;
 }
 extern(C) void  bl_prim_tbtt_ind(void* pthis)            {}
 extern(C) void  bl_sec_tbtt_ind(void* pthis)             {}
@@ -925,24 +1019,6 @@ void _wifi_ipc_irq_thunk(uint /+irq+/) @nogc nothrow
 
 extern(C) void bl_tx_resend()
 {
-}
-
-private void release_tx_slot(void* host_id)
-{
-    if (host_id is null)
-        return;
-
-    foreach (ref slot; _tx_slots)
-    {
-        if (cast(void*)&slot.pb == host_id)
-        {
-            bool sta_eapol = slot.hdr.host.ethertype == 0x8e88;
-            slot.used = false;
-            if (sta_eapol && _sta_ops)
-                _sta_ops.eapol_sent();
-            return;
-        }
-    }
 }
 
 struct wifi_pkt
@@ -991,6 +1067,35 @@ extern(C) int tcpip_stack_input(void* swdesc, ubyte status, void* hwhdr, uint ms
     return -1;
 }
 
+// The firmware drops a beacon of the station's network here if nothing in it changed.
+extern(C) bool __wrap_mm_check_beacon(rx_header* frame, void* vif, void* sta, uint* tim)
+{
+    if (_raw_rx_cb)
+        queue_raw_rx(frame);
+    bool keep = __real_mm_check_beacon(frame, vif, sta, tim);
+    _captured_beacon = keep ? frame : null;
+    return keep;
+}
+
+extern(C) int __wrap_rxu_cntrl_frame_handle(rx_descriptor* frame)
+{
+    rx_header* header = frame.header;
+    bool captured = header is _captured_beacon;
+    _captured_beacon = null;
+    if (!_raw_rx_cb || !(header.status & rx_status_success))
+        return __real_rxu_cntrl_frame_handle(frame);
+    if (!captured)
+        queue_raw_rx(header);
+
+    // Only the wider filter let the rest in. The firmware would take the network's frames to other
+    // stations as its own. Returning 0 releases the frame.
+    const(ubyte)* data = header.payload.start;
+    bool management = (data[0] & 0x0C) == 0;
+    bool wanted = data[4] & 1 ? management || (header.status & rx_status_known_sender) != 0
+                              : data[4 .. 10] == _vif_mac_sta[] || data[4 .. 10] == _vif_mac_ap[];
+    return wanted ? __real_rxu_cntrl_frame_handle(frame) : 0;
+}
+
 struct crc32_stream_ctx { uint state; }
 extern(C) void utils_crc32_stream_init(crc32_stream_ctx* ctx)
 {
@@ -1037,6 +1142,10 @@ private void reset_queues()
     _wifi_rx_head = 0;
     _wifi_rx_tail = 0;
     _wifi_rx_drops = 0;
+    discard_raw_rx();
+    _raw_rx_drops = 0;
+    discard_queued_tx(WifiVif.sta);
+    discard_queued_tx(WifiVif.ap);
     _service_cursor = 0;
 }
 
@@ -1044,6 +1153,7 @@ private bool queues_pending()
 {
     return _wifi_evt_head != _wifi_evt_tail ||
            _wifi_rx_head != _wifi_rx_tail ||
+           _raw_rx_head != _raw_rx_tail ||
            _sta_deriving || _ap_deriving;
 }
 
@@ -1063,6 +1173,51 @@ private void queue_rx(WifiVif vif, const(ubyte)[] frame)
     slot.vif = cast(ubyte)vif;
     _wifi_rx_head++;
     wifi_signal_ready();
+}
+
+private void queue_raw_rx(const(rx_header)* header)
+{
+    size_t length = header.length;
+    WifiQueuedRawRx* slot;
+    if (length <= raw_rx_frame_max && _raw_rx_head - _raw_rx_tail < raw_rx_cap)
+        slot = cast(WifiQueuedRawRx*)alloc(WifiQueuedRawRx.sizeof + length, WifiQueuedRawRx.alignof).ptr;
+    if (!slot)
+    {
+        ++_raw_rx_drops;
+        return;
+    }
+
+    slot.length = cast(ushort)length;
+    size_t copied;
+    for (const(rx_payload)* part = header.payload; part && copied < length; part = part.next)
+    {
+        size_t n = part.last + 1 - part.start;
+        if (n > length - copied)
+            n = length - copied;
+        slot.data[copied .. copied + n] = part.start[0 .. n];
+        copied += n;
+    }
+    if (copied != length)
+    {
+        free(slot.memory);
+        ++_raw_rx_drops;
+        return;
+    }
+    slot.rssi = header.rssi;
+    phy_channel_info channel;
+    phy_get_channel(&channel, 0);
+    slot.channel = freq_to_channel(cast(ushort)(channel.info1 >> 16));
+    _raw_rx_queue[_raw_rx_head++ % raw_rx_cap] = slot;
+    wifi_signal_ready();
+}
+
+private WifiQueuedRawRx* take_raw_rx()
+    => _raw_rx_head == _raw_rx_tail ? null : _raw_rx_queue[_raw_rx_tail++ % raw_rx_cap];
+
+private void discard_raw_rx()
+{
+    while (WifiQueuedRawRx* frame = take_raw_rx())
+        free(frame.memory);
 }
 
 package void queue_event(WifiEvent event, const(void)* data)
@@ -1098,14 +1253,13 @@ private size_t dispatch_queued_callbacks(size_t budget, uint generation)
 
     size_t dispatched;
     uint empty_queues;
-    while (dispatched < budget && empty_queues < 2 &&
+    while (dispatched < budget && empty_queues < 3 &&
            generation == _queue_generation)
     {
         ubyte source = _service_cursor;
-        _service_cursor = cast(ubyte)((source + 1) % 2);
-        bool delivered = source == 0
-            ? dispatch_one_event()
-            : dispatch_one_rx();
+        _service_cursor = cast(ubyte)((source + 1) % 3);
+        bool delivered = source == 0 ? dispatch_one_event() :
+                         source == 1 ? dispatch_one_rx() : dispatch_one_raw_rx();
         if (delivered)
         {
             ++dispatched;
@@ -1160,6 +1314,16 @@ private bool dispatch_one_rx()
     return true;
 }
 
+private bool dispatch_one_raw_rx()
+{
+    WifiQueuedRawRx* frame = take_raw_rx();
+    if (!frame)
+        return false;
+    _raw_rx_cb(Wifi(0), frame.data, frame.rssi, frame.channel);
+    free(frame.memory);
+    return true;
+}
+
 private int fw_vif_index(WifiVif vif)
 {
     return vif == WifiVif.sta ? _bl_hw.vif_index_sta : _bl_hw.vif_index_ap;
@@ -1198,6 +1362,7 @@ private void sta_table_unbind_ap(bl_hw* hw, ubyte vif_idx)
         hw.vif_table[vif_idx].variant.sta.ap = null;
     _sta_ap_idx = ubyte.max;
     hw.sta_idx = -1;
+    discard_queued_tx(WifiVif.sta);
 }
 
 extern (C) int on_sm_connect_ind(bl_hw* hw, bl_cmd* cmd, ipc_e2a_msg* msg)
@@ -1431,15 +1596,39 @@ private bool tear_down_vif_ap()
         _ap_ops.stop(cast(ubyte)_bl_hw.vif_index_ap);
     bl_send_remove_if(&_bl_hw, cast(ubyte)_bl_hw.vif_index_ap);
     _bl_hw.vif_index_ap = -1;
+    discard_queued_tx(WifiVif.ap);
     return true;
 }
 
-private bool wifi_set_monitor_mode(bool enable)
+private bool start_monitor()
 {
+    // The firmware ignores this request's enable flag. It always restarts the PHY on channel 6 and wakes the MAC,
+    // so there is nothing to turn off when leaving.
     mm_monitor_cfm cfm;
-    int r = enable ? bl_send_monitor_enable(&_bl_hw, &cfm)
-                   : bl_send_monitor_disable(&_bl_hw, &cfm);
-    return r == 0 && cfm.status == 0;
+    if (bl_send_monitor_enable(&_bl_hw, &cfm) != 0 || cfm.status != 0)
+        return false;
+    _monitor_alone = true;
+    _current_channel = 6;
+    return !_configured_channel || wifi_hw_set_channel(0, _configured_channel);
+}
+
+// Widens the MAC's receive filter while there is a raw callback. The firmware replaces the whole filter when an
+// interface comes or goes, so this runs with every service call and takes any value but ours as the firmware's.
+private void update_rx_filter()
+{
+    enum uint every_network = 1 << 4, every_address = 1 << 6, all_management = 0xAF00, all_data = 0x7F00_0000;
+
+    if (!_bl_hw.is_up)
+        return;
+    uint filter = mm_env.host_filter;
+    if (!_wide_rx_filter || filter != _wide_rx_filter)
+        _normal_rx_filter = filter;
+    _wide_rx_filter = _raw_rx_cb ? _normal_rx_filter | every_network | every_address | all_management | all_data : 0;
+    uint wanted = _wide_rx_filter ? _wide_rx_filter : _normal_rx_filter;
+    if (wanted == filter)
+        return;
+    mm_env.host_filter = wanted;
+    *cast(uint*)cast(size_t)0x24B0_0060 = wanted | mm_env.firmware_filter;
 }
 
 private ushort channel_to_freq(ubyte ch, WifiBand band) pure

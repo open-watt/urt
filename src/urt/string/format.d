@@ -212,16 +212,16 @@ private:
 package(urt):
 
 // Two bits per argument hold its FormatArgKind. The top set bit marks the end.
-enum FormatArgLayout : uint
+enum FormatArgLayout : ulong
 {
     empty = 1,
 }
 
 enum format_layout(Args...) = () {
     static assert(Args.length <= max_format_args, "Too many format arguments");
-    uint layout = 1u << (Args.length * 2);
+    ulong layout = 1UL << (Args.length * 2);
     static foreach (i, Arg; Args)
-        layout |= uint(format_arg_kind!Arg) << (i * 2);
+        layout |= ulong(format_arg_kind!Arg) << (i * 2);
     return cast(FormatArgLayout)layout;
 }();
 
@@ -246,7 +246,7 @@ void make_format_args(Args...)(ref Args args, FormatArg* result)
 const(FormatArg)[] expand_format_args(FormatArg* args, FormatArgLayout layout)
 {
     size_t count = 0;
-    for (uint kinds = layout; kinds > 1; kinds >>= 2, ++count)
+    for (ulong kinds = layout; kinds > 1; kinds >>= 2, ++count)
     {
         FormatArg* arg = args + count;
         FormatArgKind kind = cast(FormatArgKind)(kinds & 3);
@@ -333,7 +333,7 @@ enum has_custom_stringifier(T) = to_string_overload_index!T >= 0;
 
 private:
 
-enum max_format_args = 15;
+enum max_format_args = 31;
 
 enum FormatArgKind : ubyte
 {
@@ -1279,6 +1279,9 @@ unittest
     r = format(tmp, "{0} {1} {2}", const_byte, immutable_short, const_text);
     assert(r == "200 -200 text");
     assert(tformat("{0} {1}", const_byte, immutable_short) == "200 -200");
+
+    r = format(tmp, "{0}{1}{2}{3}{4}{5}{6}{7}{8}{9}{10}{11}{12}{13}{14}{15}{16,*17}", 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, "a", 'b', true, ubyte(13), byte(-14), 15UL, "c", 3);
+    assert(r == "0123456789abtrue13-1415  c");
 
     ubyte[3] bytes = [ 1, 20, 255 ];
     r = format(tmp, "{0} {1}", bytes, bytes[1 .. $]);

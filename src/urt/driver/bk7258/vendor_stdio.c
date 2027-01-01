@@ -1,5 +1,5 @@
 /* The formatted output Beken's Wi-Fi libraries make, on picolibc's formatter.
- * Built only with BK7258_WLAN=1. Printed text goes to the uRT log. */
+ * Printed text goes to the uRT log. */
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stddef.h>

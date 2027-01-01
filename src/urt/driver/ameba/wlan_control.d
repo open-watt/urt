@@ -2,10 +2,7 @@
 module urt.driver.ameba.wlan_control;
 
 version (AmebaD)
-{
-    version (AmebaWlan)
-        version = Control;
-}
+    version = Control;
 else version (unittest)
     version = Control;
 

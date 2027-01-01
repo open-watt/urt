@@ -2,10 +2,7 @@
 module urt.driver.ameba.wifi;
 
 version (AmebaD)
-{
-    version (AmebaWlan)
-        version = Service;
-}
+    version = Service;
 else version (unittest)
     version = Service;
 

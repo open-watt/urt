@@ -5,8 +5,6 @@
 /// partition and its factory test modes are left out: those calls succeed and do nothing, or report nothing stored.
 module urt.driver.bk7258.osdep;
 
-version (BK7258Wlan):
-
 import urt.driver.baremetal.heap : c_free = free, c_malloc = malloc, c_calloc = calloc, c_realloc = realloc;
 import urt.driver.bk7258 : SysReg, sys_read, sys_write;
 import urt.driver.bk7258.adc : sampler_read, sampler_start, sampler_stop;

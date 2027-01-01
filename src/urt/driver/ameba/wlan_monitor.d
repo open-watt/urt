@@ -2,7 +2,6 @@
 module urt.driver.ameba.wlan_monitor;
 
 version (AmebaD):
-version (AmebaWlan):
 
 import core.volatile;
 import urt.driver.ameba.wlan_control : rtw_hal_set_hwreg;

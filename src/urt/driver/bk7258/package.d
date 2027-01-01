@@ -66,8 +66,7 @@ extern(C) void bk7258_init()
 
     console_init();
     latch_reset_cause();
-    version (BK7258Wlan)
-        sram_uncache();
+    sram_uncache();
     data_cache_enable();
     timer_init();
     analog_init();
@@ -94,7 +93,7 @@ uint analog_read(uint reg)
 private:
 
 // The radio's DMA does not see the data cache, and the vendor's drivers do not maintain it.
-version (BK7258Wlan) void sram_uncache()
+void sram_uncache()
 {
     version (BK7239N)
         enum uint sram_last = 0x2807_ffe0;

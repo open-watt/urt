@@ -1,4 +1,4 @@
-/* Starts and stops Beken's Bluetooth LE controller, which needs the vendor's own headers. Built only with BK7258_WLAN=1. */
+/* Starts and stops Beken's Bluetooth LE controller, which needs the vendor's own headers. */
 #include <common/bk_include.h>
 #include "components/bluetooth/bk_ble.h"
 #include "bluetooth_internal.h"

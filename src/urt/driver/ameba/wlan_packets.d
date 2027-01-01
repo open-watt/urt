@@ -2,10 +2,7 @@
 module urt.driver.ameba.wlan_packets;
 
 version (AmebaD)
-{
-    version (AmebaWlan)
-        version = StationPackets;
-}
+    version = StationPackets;
 else version (unittest)
     version = StationPackets;
 

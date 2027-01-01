@@ -4,12 +4,7 @@
 module urt.driver.bk7258.wpan;
 
 version (BK7239N)
-{
-    version (BK7258Wlan)
-        enum uint num_wpan = 1;
-    else
-        enum uint num_wpan = 0;
-}
+    enum uint num_wpan = 1;
 else
     enum uint num_wpan = 0;
 

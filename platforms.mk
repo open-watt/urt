@@ -579,9 +579,7 @@ ifeq ($(ARCH),xtensa)
 endif
 ifeq ($(PLATFORM),rtl8720)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/ameba)
-    ifeq ($(AMEBA_WLAN),1)
-        URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/wpa)
-    endif
+    URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/wpa)
 else ifeq ($(CONFIG)$(filter windows linux ubuntu freebsd,$(OS)),unittest$(OS))
     # Hosted tests exercise the AmebaD paths without hardware.
     URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ameba/identity.d
@@ -599,10 +597,8 @@ else ifeq ($(CONFIG)$(filter windows linux ubuntu freebsd,$(OS)),unittest$(OS))
 endif
 ifneq ($(filter bk7239n bk7258,$(PLATFORM)),)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/bk7258)
-    ifeq ($(BK7258_WLAN),1)
-        URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/bk7231/pbuf.d
-        URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/wpa)
-    endif
+    URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/bk7231/pbuf.d
+    URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/wpa)
 endif
 ifeq ($(PLATFORM),rp2040)
     URT_SOURCES := $(URT_SOURCES) $(addprefix $(URT_SRCDIR)/urt/driver/rp2/,package.d uart.d irq.d timer.d gpio.d reset.d watchdog.d flash.d bootrom.d identity.d event.d pwm.d ws2812.d)

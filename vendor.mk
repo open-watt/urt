@@ -34,7 +34,7 @@ endif
 endif
 
 # Realtek's AmebaD station driver, from tools/fetch_ameba_sdk.sh or a full SDK checkout.
-ifeq ($(PLATFORM)$(AMEBA_WLAN),rtl87201)
+ifeq ($(PLATFORM),rtl8720)
   AMEBA_SDK_ROOT ?= $(URT_ROOT).ameba-sdk
   AMEBA_ASDK      := $(AMEBA_SDK_ROOT)/project/realtek_amebaD_va0_example/GCC-RELEASE/project_hp/asdk
   AMEBA_WLAN_LIBS := $(AMEBA_ASDK)/lib/application/lib_wlan.a $(AMEBA_ASDK)/lib/application/lib_wps.a
@@ -44,14 +44,13 @@ ifeq ($(PLATFORM)$(AMEBA_WLAN),rtl87201)
   # Replaced by the stubs in wlan_glue.d, so that unused ciphers and statistics are not linked.
   AMEBA_WLAN_UNUSED := phydm_dm_summary omac1_aes_128 _bip_gcmp_protect \
       rtw_wep_encrypt rtw_wep_decrypt rtw_tkip_encrypt rtw_tkip_decrypt rtw_gcmp_encrypt rtw_gcmp_decrypt
-  DFLAGS := $(DFLAGS) -d-version=AmebaWlan -J=$(AMEBA_SDK_ROOT) $(addprefix -L,$(AMEBA_WLAN_LIBS) $(AMEBA_ROM_LD)) \
-      $(addprefix -L--undefined=,rltk_wlan_init rltk_wlan_start rltk_wlan_deinit rltk_wlan_control) \
-      $(addprefix -L--wrap=,$(AMEBA_WLAN_UNUSED)) -L--defsym=DiagPrintf=_rtl_printf
+  DFLAGS := $(DFLAGS) -J=$(AMEBA_SDK_ROOT) $(addprefix -L,$(AMEBA_WLAN_LIBS) $(AMEBA_ROM_LD)) \
+      $(addprefix -L--wrap=,$(AMEBA_WLAN_UNUSED))
 endif
 
 # Beken's Wi-Fi 6 MAC and PHY libraries, and the sources they come with for the host side of them, from
 # tools/fetch_beken_idk.sh or a full SDK checkout.
-ifneq ($(filter bk7239n:1 bk7258:1,$(PLATFORM):$(BK7258_WLAN)),)
+ifneq ($(filter bk7239n bk7258,$(PLATFORM)),)
   BK_IDK_ROOT ?= $(URT_ROOT).bk-idk/$(PLATFORM)
   BK_IDK_WIFI := components/bk_wifi
   BK_IDK_WPA  := components/wpa_supplicant-2.10
@@ -79,7 +78,7 @@ ifneq ($(filter bk7239n:1 bk7258:1,$(PLATFORM):$(BK7258_WLAN)),)
           reset_reason saradc saradc/v1_2 spinlock sys_ctrl) \
       $(addprefix $(BK_IDK_LWIP)/,port src/include src/include/lwip) \
       $(addprefix $(BK_IDK_WPA)/,src/common bk_patch src/utils src src/drivers hostapd wpa_supplicant)
-  DFLAGS := $(DFLAGS) -d-version=BK7258Wlan $(if $(filter bk7239n,$(PLATFORM)),-J=$(BK_IDK_ROOT)/middleware/soc/bk7239n) $(addprefix -L,$(BK7258_WLAN_LIBS)) $(addprefix -L--wrap=,me_strategy_mem_init rxu_cntrl_frame_handle rwm_upload_data rwnx_start_xmit rwm_mgmt_tx_get_staidx fhost_txdesc_init) \
+  DFLAGS := $(DFLAGS) $(if $(filter bk7239n,$(PLATFORM)),-J=$(BK_IDK_ROOT)/middleware/soc/bk7239n) $(addprefix -L,$(BK7258_WLAN_LIBS)) $(addprefix -L--wrap=,me_strategy_mem_init rxu_cntrl_frame_handle rwm_upload_data rwnx_start_xmit rwm_mgmt_tx_get_staidx fhost_txdesc_init) \
       $(if $(filter bk7239n,$(PLATFORM)),$(addprefix -L--wrap=,ble_request_rf_by_isr ble_release_rf_by_isr rf_module_vote_ctrl \
           rwnx_cal_set_rfconfig_WIFIPLL rwnx_cal_set_rfconfig_BTPLL))
 endif
@@ -153,12 +152,14 @@ ifdef BK7258_WLAN_SRCS
   BK7258_WLAN_CFLAGS := $(BAREMETAL_CFLAGS) $(BAREMETAL_SPECS) -ffreestanding -Os -ffunction-sections -fdata-sections
   # The vendor's code does not compile cleanly under -Wall, and neither do its headers.
   BK7258_WLAN_VENDOR := -std=gnu17 -w -include $(URT_SRCDIR)/urt/driver/bk7258/vendor_config.h -I$(URT_SRCDIR)/urt/driver/bk7258/generated $(addprefix -I$(BK_IDK_ROOT)/,$(BK7258_WLAN_INCS))
-$(OBJDIR)/bk7258_wlan/%.o: $(URT_SRCDIR)/urt/driver/bk7258/%.c
+$(OBJDIR)/bk7258_wlan/%.o: $(URT_SRCDIR)/urt/driver/bk7258/%.c $(BK_IDK_ROOT)/$(firstword $(BK7258_WLAN_SRCS))
 	@mkdir -p $(dir $@)
 	$(BAREMETAL_GCC) $(BK7258_WLAN_CFLAGS) $(if $(filter %_shim.o,$(@F)),$(BK7258_WLAN_VENDOR)) -c -o $@ $<
 $(OBJDIR)/bk7258_wlan/%.o: $(BK_IDK_ROOT)/%.c $(URT_SRCDIR)/urt/driver/bk7258/vendor_config.h
 	@mkdir -p $(dir $@)
 	$(BAREMETAL_GCC) $(BK7258_WLAN_CFLAGS) $(BK7258_WLAN_VENDOR) -c -o $@ $<
+$(BK_IDK_ROOT)/%.c:
+	@echo "missing $@: run tools/fetch_beken_idk.sh $(BK_IDK_ROOT) $(PLATFORM)" >&2; exit 1
 endif
 
 ifdef MBEDTLS_LIB

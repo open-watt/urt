@@ -15,8 +15,7 @@ noreturn chip_reset()
 {
     asm nothrow @nogc { "cpsid i" ::: "memory"; }
     set_reason(reason_software);
-    version (BK7258Wlan)
-        radio_reset();
+    radio_reset();
     reads_restore();
     asm nothrow @nogc { "dsb sy" ::: "memory"; }
     volatileStore(cast(uint*)0xe000_ed0c, 0x05fa_0004u);    // AIRCR SYSRESETREQ
@@ -113,7 +112,7 @@ __gshared ResetCause _cause;
 
 // A core reset leaves the radio running, to interrupt the next boot before its driver is ready. Losing power puts it back
 // as a cold start finds it: powered, with its clocks off.
-version (BK7258Wlan) void radio_reset()
+void radio_reset()
 {
     import urt.driver.bk7258.timer : cycles;
 

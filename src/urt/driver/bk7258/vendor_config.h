@@ -1,5 +1,5 @@
 /* Forced into each of Beken's sources ahead of its own includes, with the configuration their libraries were built
- * with. Built only with BK7258_WLAN=1. */
+ * with. */
 #define BK_MAC 1
 #define BK_SUPPLICANT 1
 #include "sdkconfig.h"

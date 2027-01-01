@@ -2,7 +2,6 @@
 module urt.driver.ameba.ble;
 
 version (AmebaD):
-version (AmebaWlan):
 
 import core.volatile;
 import urt.driver.ameba.wifi : radio_failed, radio_idle, radio_started, start_radio;

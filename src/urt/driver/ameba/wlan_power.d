@@ -2,10 +2,7 @@
 module urt.driver.ameba.wlan_power;
 
 version (AmebaD)
-{
-    version (AmebaWlan)
-        version = Power;
-}
+    version = Power;
 else version (unittest)
     version = Power;
 

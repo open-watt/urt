@@ -2,8 +2,6 @@
 /// calibrates it.
 module urt.driver.bk7258.ble;
 
-version (BK7258Wlan):
-
 import urt.driver.bk7258.wifi : radio_failed, radio_idle, radio_started, start_radio;
 import urt.driver.bk7258.wlan_link : Frames;
 import urt.driver.bk7258.wpan : bluetooth_stopped, wpan_active;

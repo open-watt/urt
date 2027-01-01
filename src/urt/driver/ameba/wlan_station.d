@@ -27,10 +27,7 @@ extern(C) void rltk_wlan_set_netif_info(int netif, void* device, ubyte* mac)
 }
 
 version (AmebaD)
-{
-    version (AmebaWlan)
-        version = Station;
-}
+    version = Station;
 else version (unittest)
     version = Station;
 

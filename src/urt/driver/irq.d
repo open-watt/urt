@@ -187,8 +187,13 @@ IrqHandler irq_handler_set(uint irq, IrqHandler handler)
 // Power management
 
 // Halt CPU until an interrupt fires. Near-zero power draw.
+__gshared uint trial_awake;     // 0 sleeps, 1 never does, 2 not while an acknowledgement goes out
+__gshared bool* trial_sending;
+
 void irq_wait()
 {
+    if (trial_awake == 1 || (trial_awake == 2 && trial_sending && *trial_sending))
+        return;
     static if (has_wait_for_interrupt)
         wait_for_interrupt();
     else

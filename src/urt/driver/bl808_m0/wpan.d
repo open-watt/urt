@@ -341,6 +341,8 @@ void start()
 
 void bring_up()
 {
+    import urt.driver.irq : trial_sending;
+    trial_sending = &sending;
     lmac154_init();
     lmac154_txParam_list = null;
     lmac154_enableCoex();
@@ -379,9 +381,14 @@ void dump(const(char)[] stage)
         " ", peek(0x2c0000b4), " ", peek(0x2c0000bc), " ", peek(0x2c0000c0), " ", peek(0x2c0000c4), " ", peek(0x2c0000c8), " ", peek(0x2c0000e4), " ", peek(0x2c0000fc), " ", peek(0x2c000104), " ", peek(0x2c000180));
 }
 
+__gshared uint entered_at;
+__gshared uint[32] entry_hist, start_hist;     // symbols after the frame's end
+__gshared uint[3] ack_times;
+
 void count_interrupt(uint irq)
 {
     ++interrupts;
+    entered_at = peek(0x2c000040);
     const cause = peek(0x2c000030);
     foreach (i, ref n; causes)
         n += cause >> i & 1;
@@ -732,7 +739,12 @@ int lmac154_writeTxAckFrame(const(ubyte)* frame, int length)
         return -1;
     // The frame leaves about 83 us after the start.
     const received_at = peek(0x2c000054);
+    const entry = entered_at - received_at;
+    ++entry_hist[entry < 31 ? entry : 31];
     while (peek(0x2c000040) - received_at < ack_start) {}
+    const start = peek(0x2c000040) - received_at;
+    ++start_hist[start < 31 ? start : 31];
+    ack_times = [received_at, entered_at, received_at + start];
     auto control = cast(uint*)0x2c0000b4;
     volatileStore(control, (volatileLoad(control) & ~at_set_time) | start_now);
     ++answered;

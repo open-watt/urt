@@ -218,18 +218,61 @@ version (LDC)
     pragma(LDC_atomic_store)
         void llvm_atomic_store(T)(T val, shared T* ptr, AtomicOrdering ordering) pure @trusted;
 
-    pragma(LDC_atomic_rmw, "xchg")
-        T llvm_atomic_rmw_xchg(T)(shared T* ptr, T val, AtomicOrdering ordering) pure @trusted;
+    // ARMv5 has no exclusive accesses: LLVM splits these into a load and a store that an interrupt can land between.
+    version (ARM)
+        enum bool has_atomic_rmw = __traits(targetHasFeature, "v6");
+    else
+        enum bool has_atomic_rmw = true;
 
-    pragma(LDC_atomic_rmw, "add")
-        T llvm_atomic_rmw_add(T)(in shared T* ptr, T val, AtomicOrdering ordering) pure @trusted;
+    static if (has_atomic_rmw)
+    {
+        pragma(LDC_atomic_rmw, "xchg")
+            T llvm_atomic_rmw_xchg(T)(shared T* ptr, T val, AtomicOrdering ordering) pure @trusted;
 
-    pragma(LDC_atomic_rmw, "sub")
-        T llvm_atomic_rmw_sub(T)(in shared T* ptr, T val, AtomicOrdering ordering) pure @trusted;
+        pragma(LDC_atomic_rmw, "add")
+            T llvm_atomic_rmw_add(T)(in shared T* ptr, T val, AtomicOrdering ordering) pure @trusted;
 
-    pragma(LDC_atomic_cmp_xchg)
-        CmpXchgResult!T llvm_atomic_cmp_xchg(T)(shared T* ptr, T cmp, T val,
-            AtomicOrdering successOrdering, AtomicOrdering failureOrdering, bool weak) pure @trusted;
+        pragma(LDC_atomic_rmw, "sub")
+            T llvm_atomic_rmw_sub(T)(in shared T* ptr, T val, AtomicOrdering ordering) pure @trusted;
+
+        pragma(LDC_atomic_cmp_xchg)
+            CmpXchgResult!T llvm_atomic_cmp_xchg(T)(shared T* ptr, T cmp, T val,
+                AtomicOrdering successOrdering, AtomicOrdering failureOrdering, bool weak) pure @trusted;
+    }
+    else
+    {
+        import ldc.attributes : target;
+        import urt.attribute : critical;
+
+        T llvm_atomic_rmw_xchg(T)(shared T* ptr, T val, AtomicOrdering) pure @trusted
+            => masked_rmw!"val"(ptr, val);
+
+        T llvm_atomic_rmw_add(T)(shared T* ptr, T val, AtomicOrdering) pure @trusted
+            => masked_rmw!"cast(T)(old + val)"(ptr, val);
+
+        T llvm_atomic_rmw_sub(T)(shared T* ptr, T val, AtomicOrdering) pure @trusted
+            => masked_rmw!"cast(T)(old - val)"(ptr, val);
+
+        CmpXchgResult!T llvm_atomic_cmp_xchg(T)(shared T* ptr, T cmp, T val, AtomicOrdering, AtomicOrdering, bool) pure @trusted
+        {
+            immutable T old = masked_rmw!"old == cmp ? val : old"(ptr, val, cmp);
+            return CmpXchgResult!T(old, old == cmp);
+        }
+
+        // Thumb code cannot reach the CPSR, so the whole operation runs in ARM state.
+        @target("no-thumb-mode")
+        pragma(inline, false)
+        @critical T masked_rmw(string result, T)(shared T* ptr, T val, T cmp = T.init) pure @trusted
+        {
+            uint cpsr;
+            asm pure nothrow @nogc @trusted { "mrs %0, cpsr" : "=r" (cpsr) : : "memory"; }
+            asm pure nothrow @nogc @trusted { "msr cpsr_c, %0" : : "r" (cpsr | 0xC0) : "memory"; }
+            T old = *cast(T*)ptr;
+            *cast(T*)ptr = mixin(result);
+            asm pure nothrow @nogc @trusted { "msr cpsr_c, %0" : : "r" (cpsr) : "memory"; }
+            return old;
+        }
+    }
 
     pragma(LDC_fence)
         void llvm_memory_fence(AtomicOrdering ordering) pure @trusted;

@@ -898,7 +898,8 @@ ifeq ($(COMPILER),ldc)
         ifeq ($(OS),baremetal)
           ifeq ($(MARCH),arm968e-s)
             # ARMv5TE has no atomic instructions -- single-thread model
-            # makes LLVM lower atomics to plain loads/stores
+            # makes LLVM lower atomics to plain loads/stores; urt.atomic
+            # masks interrupts around the read-modify-writes
             DFLAGS := $(DFLAGS) -mtriple=$(if $(filter bk7231n bk7238,$(PLATFORM)),thumb,arm)v5te-none-eabi -float-abi=soft --thread-model=single
           else ifeq ($(MABI),soft)
             DFLAGS := $(DFLAGS) -mtriple=armv7a-none-eabi -float-abi=soft -relocation-model=static

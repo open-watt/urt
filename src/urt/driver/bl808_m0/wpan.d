@@ -167,6 +167,8 @@ bool wpan_hw_tx(uint port, const(ubyte)[] frame, bool cca)
     transmitting = true;
     if (lmac154_triggerParamTx(&transmission) < 0)
         transmitting = false;
+    else if (!cca && frame.length > 90)
+        trace(Traced.send, 1500, 2500);
     return transmitting;
 }
 
@@ -369,7 +371,89 @@ void count_interrupt(uint irq)
     const cause = peek(0x2c000030);
     foreach (i, ref n; causes)
         n += cause >> i & 1;
+    if (cause & frame_heard && peek(rx_buffer) & fcf_ack_request)
+    {
+        if (ack_mode)
+            software_ack();
+        else
+            trace(Traced.hardware_ack, 330, 800);
+    }
     handler(irq);
+}
+
+// Trial: what the radio does during an acknowledgement and during an ordinary send.
+enum Traced : uint { hardware_ack, software_ack, send }
+enum uint frame_heard = 1 << 21, tx_finished = 1 << 28, cycles_per_us = 320;
+immutable uint[9] watched = [0x2c0000b0, 0x2c0000b4, 0x2c0000b8, 0x2c0000bc, 0x2c0000c0, 0x2c0000e4, 0x2c000030, 0x2c000180, 0x24920004];
+immutable uint[2][5] ranges = [[0x20001000, 192], [0x2c000000, 128], [0x24920000, 32], [0x24920400, 32], [0x20002800, 256]];
+
+__gshared
+{
+    uint ack_mode, ack_delay = 100, acks_sent, acks_stuck;
+    uint[3] traced;
+    uint[10][40][3] traces;
+    uint[640][3] snapshots;
+}
+
+uint cycles()
+{
+    uint now = void;
+    asm @nogc nothrow { "rdcycle %0" : "=r" (now); }
+    return now;
+}
+
+void trace(Traced kind, uint snapshot_at, uint end)
+{
+    if (traced[kind])
+        return;
+    const began = cycles();
+    bool taken;
+    uint n;
+    for (uint now = 0; now < end * cycles_per_us; now = cycles() - began)
+    {
+        uint[10] row = void;
+        row[0] = now / cycles_per_us;
+        foreach (i, address; watched)
+            row[i + 1] = peek(address);
+        if (n < traces[kind].length && (!n || row[1 .. $] != traces[kind][n - 1][1 .. $]))
+            traces[kind][n++] = row;
+        if (!taken && now >= snapshot_at * cycles_per_us)
+        {
+            taken = true;
+            uint at;
+            foreach (ref range; ranges)
+                foreach (i; 0 .. range[1])
+                    snapshots[kind][at++] = peek(range[0] + i * 4);
+        }
+    }
+    traced[kind] = n;
+}
+
+// Sends the acknowledgement as an ordinary frame, and waits for it before the library sees the interrupt.
+void software_ack()
+{
+    const began = cycles();
+    const sequence = peek(rx_buffer) >> 16 & 0xff;
+    align(4) ubyte[4] frame = [2, 0, cast(ubyte)sequence, 0];
+    LMAC154_SET_MPDU(frame.ptr, 3);
+    auto check = cast(uint*)0x2c000090;
+    volatileStore(check, volatileLoad(check) & ~1);
+    auto receiver = cast(uint*)0x2c0000e4;
+    if (ack_mode & 2)
+        volatileStore(receiver, volatileLoad(receiver) | 0x100);
+    while (cycles() - began < ack_delay * cycles_per_us) {}
+    auto trigger = cast(uint*)0x2c0000b4;
+    volatileStore(trigger, volatileLoad(trigger) | 1);
+    trace(Traced.software_ack, 330, 1000);
+    while (!(peek(0x2c000030) & tx_finished))
+        if (cycles() - began > 2000 * cycles_per_us)
+        {
+            ++acks_stuck;
+            break;
+        }
+    ++acks_sent;
+    volatileStore(cast(uint*)0x2c000024, tx_finished);
+    volatileStore(receiver, volatileLoad(receiver) | 0x1000);
 }
 
 void report()

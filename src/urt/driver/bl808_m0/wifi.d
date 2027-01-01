@@ -2,6 +2,8 @@ module urt.driver.bl808_m0.wifi;
 
 version (BL808_M0):
 
+import core.volatile : volatileLoad, volatileStore;
+
 import urt.driver.bl808_m0.bl_ops;
 import urt.driver.bl808_m0.wifi_lmac;
 import urt.driver.bl808_m0.wifi_pm;
@@ -111,6 +113,16 @@ package bool bring_up()
         *cast(uint*)cast(size_t)GLB_WIFI_PLL_CFG0 = pll0_pre | PU_WIFIPLL_POSTDIV;
         ulong start = mtime_read();
         while (mtime_read() - start < 100 * (mtime_freq_hz / 1_000_000)) {}
+    }
+
+    // A radio that closed while the hardware was still sending leaves it stuck, and the library then waits for its reset forever.
+    {
+        enum uint wifi_block = 1 << 4;
+        auto reset = cast(uint*)cast(size_t)0x2000_0540;
+        const others = volatileLoad(reset) & ~wifi_block;
+        volatileStore(reset, others);
+        volatileStore(reset, others | wifi_block);
+        volatileStore(reset, others);
     }
 
     version (WifiMacOwn) {} else

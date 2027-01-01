@@ -328,6 +328,9 @@ void start()
     }
     lmac154_txParam_list = null;
     lmac154_enableCoex();
+    // Both calls replace the priorities that the radio library set for all three radios.
+    volatileStore(cast(uint*)0x24920028, 10);
+    volatileStore(cast(uint*)0x24920004, 0x5010001f);
     lmac154_setTxRetry(0);
     lmac154_fptClear();
     lmac154_setFramePendingSourceMatch(true);

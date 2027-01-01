@@ -2,6 +2,8 @@ module urt.driver.bl808_m0.ble_port;
 
 version (BL808Ble):
 
+import core.volatile : volatileLoad, volatileStore;
+
 import urt.driver.bl808_m0.ble : controller_received;
 import urt.driver.hci_host : HciPacket;
 import urt.driver.irq : irq_critical, irq_handler_set, irq_line_enable, irq_line_disable;
@@ -49,11 +51,14 @@ package bool start_controller()
 {
     if (started)
         return true;
-    log_info("ble", "starting the controller");
+    auto clocks = cast(uint*)0x20000588;
+    dump("before");
+    volatileStore(clocks, volatileLoad(clocks) | 1 << 8 | 1 << 10);
+    dump("clocked");
     btble_controller_init(12);
     service_tasks();
     started = bt_onchiphci_interface_init(&receive) == 0;
-    log_info("ble", "controller ", started ? "started" : "failed");
+    dump(started ? "started" : "failed");
     return started;
 }
 
@@ -90,7 +95,21 @@ package bool controller_send(const(ubyte)[] packet)
 }
 
 
+package void dump(const(char)[] stage)
+{
+    static uint peek(uint address)
+        => volatileLoad(cast(uint*)address);
+    log_info("ble", stage, ": clocks ", peek(0x20000580), " ", peek(0x20000584), " ", peek(0x20000588), " memory ", peek(0x2000060c), " rf ", peek(0x20001220),
+        " arbiter ", peek(0x24920004), " ", peek(0x24920028), " ", peek(0x24b00400), " ", peek(0x24b00404), " interrupts ", interrupts[0], " ", interrupts[1], " ", interrupts[2], " events ", events);
+    log_info("ble", stage, ": core ", peek(0x28000000), " ", peek(0x28000004), " ", peek(0x28000018), " ", peek(0x2800001c), " ", peek(0x28000020), " ", peek(0x28000024),
+        " le ", peek(0x28000800), " ", peek(0x28000804), " ", peek(0x2800080c), " ", peek(0x28000828), " ", peek(0x28000850), " shared ", peek(0x28010000), " ", peek(0x28010010), " ", peek(0x28010404));
+}
+
+
 private:
+
+__gshared uint[3] interrupts;
+__gshared uint events;
 
 enum ushort update_connection = 0x2013, refuse_key = 0x201b;
 
@@ -140,7 +159,10 @@ void dispatch(uint line)
     ++interrupt_depth;
     foreach (index, irq; lines)
         if (irq == line)
+        {
+            ++interrupts[index];
             handlers[index](cast(int)line, null);
+        }
     --interrupt_depth;
 }
 
@@ -172,6 +194,7 @@ void ble_util_buf_acl_tx_free(ushort buffer);
 // Runs in the controller's task and may not block. Events come without their headers.
 void receive(Kind kind, ushort id, ubyte* data, ubyte length)
 {
+    ++events;
     ubyte[6 + 255] p = void;
     size_t header = 3;
     p[0] = HciPacket.event;

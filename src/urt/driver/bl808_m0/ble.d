@@ -4,7 +4,7 @@ module urt.driver.bl808_m0.ble;
 version (BL808Ble):
 
 import urt.driver.ble;
-import urt.driver.bl808_m0.ble_port : controller_send, start_controller;
+import urt.driver.bl808_m0.ble_port : controller_send, dump, start_controller;
 import urt.driver.bl808_m0.wifi : wifi_library_up;
 import urt.driver.hci_host;
 import urt.driver.vendor_tasks : service_tasks;
@@ -38,6 +38,7 @@ bool ble_hw_stop(uint port)
         return true;
     if (phase == Phase.running)
     {
+        dump("stopping");
         host_stop();
         reset();
     }

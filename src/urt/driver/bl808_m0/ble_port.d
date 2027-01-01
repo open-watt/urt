@@ -5,6 +5,7 @@ version (BL808Ble):
 import core.volatile : volatileLoad, volatileStore;
 
 import urt.driver.bl808_m0.ble : controller_received;
+import urt.driver.bl_common.identity : chip_mac_address;
 import urt.driver.hci_host : HciPacket;
 import urt.driver.irq : irq_critical, irq_handler_set, irq_line_enable, irq_line_disable;
 import urt.driver.vendor_tasks;
@@ -44,6 +45,12 @@ extern(C)
     // Only the library's fatal reset uses its UART.
     void bflb_uart_feature_control(void*, int, size_t) {}
     bool bflb_uart_txempty(void*) => true;
+
+    int btblecontroller_efuse_read_mac(ubyte* mac)
+        => chip_mac_address(*cast(ubyte[6]*)mac) ? 0 : -1;
+    void btblecontroller_rf_restore() {}
+    // The transmit power then stays at the library's default.
+    int rfparam_load(void*) => -1;
 }
 
 /// The radio must be ready. The controller owns long-lived tasks, so it starts once and stays up.
@@ -56,6 +63,7 @@ package bool start_controller()
     volatileStore(clocks, volatileLoad(clocks) | 1 << 8 | 1 << 10);
     dump("clocked");
     btble_controller_init(12);
+    tune_modem();
     service_tasks();
     started = bt_onchiphci_interface_init(&receive) == 0;
     dump(started ? "started" : "failed");
@@ -107,6 +115,15 @@ package void dump(const(char)[] stage)
 
 
 private:
+
+// The library is the BL618's. Its radio set-up differs from the BL808's only in these, which are the BL808's own.
+void tune_modem()
+{
+    volatileStore(cast(uint*)0x20002c84, 0x1208102b);
+    auto gain = cast(uint*)0x2000288c;
+    volatileStore(gain, (volatileLoad(gain) & 0xff803fff) | 0x14000);
+    volatileStore(cast(uint*)0x20002808, 0x0842001a);
+}
 
 __gshared uint[3] interrupts;
 __gshared uint events;

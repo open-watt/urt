@@ -958,10 +958,25 @@ extern(C) ubyte bl_msgackind(void* pthis, void* hostid)
 }
 
 extern(C) ubyte bl_dbgind(void* pthis, void* hostid)     { return 1; }
+// The library offers every frame it holds, and stops at the first one that is not finished. The radio gives up on a frame
+// that is never acknowledged, so a finished frame has not always arrived.
 extern(C) int   bl_txdatacfm(void* pthis, void* host_id)
 {
-    release_tx_slot(host_id);
-    return 1;
+    enum uint tx_successful = 1 << 23;
+
+    foreach (ref slot; _tx_slots)
+    {
+        if (&slot.pb != host_id)
+            continue;
+        if (slot.used && !slot.hdr.status)
+            return -1;
+        slot.used = false;
+        const sent = (slot.hdr.status & tx_successful) != 0;
+        if (sent && slot.hdr.host.vif_idx && slot.hdr.host.ethertype == 0x8e88 && _sta_ops)
+            _sta_ops.eapol_sent();
+        return sent;
+    }
+    return 0;
 }
 extern(C) void  bl_prim_tbtt_ind(void* pthis)            {}
 extern(C) void  bl_sec_tbtt_ind(void* pthis)             {}
@@ -1004,24 +1019,6 @@ void _wifi_ipc_irq_thunk(uint /+irq+/) @nogc nothrow
 
 extern(C) void bl_tx_resend()
 {
-}
-
-private void release_tx_slot(void* host_id)
-{
-    if (host_id is null)
-        return;
-
-    foreach (ref slot; _tx_slots)
-    {
-        if (cast(void*)&slot.pb == host_id)
-        {
-            bool sta_eapol = slot.hdr.host.ethertype == 0x8e88;
-            slot.used = false;
-            if (sta_eapol && _sta_ops)
-                _sta_ops.eapol_sent();
-            return;
-        }
-    }
 }
 
 struct wifi_pkt

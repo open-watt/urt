@@ -98,11 +98,13 @@ bool wifi_hw_open(ubyte port, ref const WifiConfig cfg)
 }
 }
 
+package void* trial_hw() => &_bl_hw;
+
 // Starts the library, without any interface.
 package bool bring_up()
 {
     import urt.driver.bl618.timer : mtime_freq_hz, mtime_read;
-    import urt.driver.bl808_m0.bl_ops : trial_mark, trial_next_tail, trial_shown, trial_since, trial_tail;
+    import urt.driver.bl808_m0.bl_ops : trial_mark, trial_next_tail, trial_shown, trial_since, trial_tail, trial_task;
     import urt.driver.bl618.irq : clic_irq_tail;
     trial_mark('b');
     if (clic_irq_tail !is &trial_tail)
@@ -198,6 +200,7 @@ package bool bring_up()
     _bl_hw.vifs.next = &_bl_hw.vifs;
     _bl_hw.vifs.prev = &_bl_hw.vifs;
 
+    trial_task = _wifi_task;
     trial_mark('b', 5);
     if (bl_send_reset(&_bl_hw) != 0)
         return failed("bl_send_reset");

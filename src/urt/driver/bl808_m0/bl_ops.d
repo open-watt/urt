@@ -126,13 +126,14 @@ __gshared typeof(clic_irq_tail) trial_next_tail;
 
 extern(C) void trial_tail(ClicFrame* frame) nothrow @nogc
 {
-    if (trial_since && trial_shown < 6 && mtime_read() - trial_since > mtime_freq_hz)
+    if (trial_since && trial_shown < 2 && mtime_read() - trial_since > mtime_freq_hz)
     {
         trial_since = mtime_read();
         ++trial_shown;
         uint sp;
         asm nothrow @nogc { "csrr %0, mscratch" : "=r" (sp); }
-        trial_words('P', [frame.mepc, frame.x[0], sp, frame.x[4], frame.x[5], frame.x[6], frame.x[7], frame.x[8], frame.x[9]]);
+        uint[3] place = [frame.mepc, frame.x[0], sp];
+        trial_words('P', place[]);
         uint found;
         foreach (i; 0 .. 400)
         {
@@ -144,9 +145,61 @@ extern(C) void trial_tail(ClicFrame* frame) nothrow @nogc
                     break;
             }
         }
+        trial_state();
+        trial_state();    // the console can lose bytes
     }
     if (trial_next_tail)
         trial_next_tail(frame);
+}
+
+extern(C) extern __gshared uint[8] ke_env;
+extern(C) extern __gshared uint[8] ipc_emb_env;
+__gshared Task* trial_task;
+
+void trial_dump(uint number, const(void)* from, uint count) nothrow @nogc
+{
+    import core.volatile : volatileLoad;
+    uint[9] line = void;
+    for (uint i = 0; i < count; i += 8)
+    {
+        line[0] = number << 16 | i;
+        foreach (j; 0 .. 8)
+            line[j + 1] = volatileLoad(cast(uint*)from + i + j);
+        trial_words('P', line[]);
+    }
+}
+
+void trial_state() nothrow @nogc
+{
+    import urt.driver.bl808_m0.wifi : trial_hw;
+    trial_dump(1, cast(void*)0x2480_0000, 8);       // messages, our side
+    trial_dump(2, cast(void*)0x2480_0100, 8);       // messages, the library's side
+    trial_dump(3, cast(void*)0x2491_0000, 24);      // interrupt sources
+    trial_dump(4, cast(void*)(0xE080_1000 + 70 * 4), 1);
+    trial_dump(5, cast(void*)(0xE080_1000 + 79 * 4), 1);
+    trial_dump(6, ke_env.ptr, 8);
+    trial_dump(7, ipc_emb_env.ptr, 8);
+    trial_dump(8, trial_hw(), 16);
+    const command = (cast(uint*)trial_hw())[1 .. 10];
+    foreach (word; command)
+        if (word >= 0x2200_0000 && word < 0x6300_0000 && (word < 0x5800_0000 || word >= 0x6200_0000) && !(word & 3))
+            trial_dump(9, cast(void*)cast(size_t)word, 8);
+    if (!trial_task)
+        return;
+    trial_dump(10, trial_task, 16);
+    auto stack = cast(uint*)cast(void*)trial_task.waiting;
+    if (!stack)
+        return;
+    trial_dump(11, stack, 16);
+    uint found;
+    foreach (uint i; 0 .. 400)
+        if (stack[i] >= 0x5800_0000 && stack[i] < 0x5820_0000)
+        {
+            uint[2] line = [0xF000_0000 | i, stack[i]];
+            trial_words('S', line[]);
+            if (++found == 24)
+                break;
+        }
 }
 
 void trial_words(char kind, scope const(uint)[] words) nothrow @nogc

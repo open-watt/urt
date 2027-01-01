@@ -93,8 +93,8 @@ void wifi_firmware_log(int level, const(char)* text, size_t length)
     import urt.string : trim;
 
     // Even its warnings come several times a second while all is well.
-    enum int level_error = 4;
-    Severity severity = level < level_error ? Severity.debug_ : Severity.error;
+    enum int level_info = 2, level_error = 4;
+    Severity severity = level < level_info ? Severity.trace : level < level_error ? Severity.debug_ : Severity.error;
 
     const(char)[] line = text[0 .. length].trim;
     if (!line.length)

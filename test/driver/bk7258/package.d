@@ -17,6 +17,7 @@ enum SysReg : uint
     clock_div1 = 0x08,
     clock_div3 = 0x0a,
     clock_enable = 0x0c,
+    power = 0x10,
     pin_function = 0x30,
 }
 

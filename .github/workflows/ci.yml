@@ -127,6 +127,18 @@ jobs:
         if: contains(matrix.targets, 'rtl8720')
         uses: ./.github/actions/setup-ameba-sdk
 
+      - name: Setup BK7258 IDK files
+        if: contains(matrix.targets, 'bk7258')
+        uses: ./.github/actions/setup-beken-idk
+        with:
+          chip: bk7258
+
+      - name: Setup BK7239N IDK files
+        if: contains(matrix.targets, 'bk7239n')
+        uses: ./.github/actions/setup-beken-idk
+        with:
+          chip: bk7239n
+
       - name: Build and check embedded unittests
         id: build
         run: python3 .github/build_cross.py ${{ join(matrix.targets, ' ') }}

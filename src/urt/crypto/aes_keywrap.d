@@ -7,7 +7,7 @@
 // value, default A6A6A6A6A6A6A6A6).
 module urt.crypto.aes_keywrap;
 
-import urt.crypto.aes : aes_ecb_encrypt, aes_ecb_decrypt;
+import urt.crypto.aes : AesKey, with_aes_key;
 import urt.result : Result, InternalResult;
 
 nothrow @nogc:
@@ -28,7 +28,11 @@ Result aes_wrap(const(ubyte)[] kek,
         return InternalResult.invalid_parameter;
     if (cipher.length != plain.length + 8)
         return InternalResult.invalid_parameter;
+    return with_aes_key!(false, aes => wrap(aes, plain, cipher))(kek);
+}
 
+private Result wrap(AesKey!false aes, const(ubyte)[] plain, ubyte[] cipher)
+{
     size_t n = plain.length / 8;
     ubyte[8] a = DEFAULT_IV;
     cipher[8 .. $] = plain[];
@@ -42,7 +46,7 @@ Result aes_wrap(const(ubyte)[] kek,
             block[8 .. 16] = cipher[i * 8 .. (i + 1) * 8];
 
             ubyte[16] enc = void;
-            Result r = aes_ecb_encrypt(kek, block, enc);
+            Result r = aes.crypt(block, enc);
             if (r.failed)
                 return r;
 
@@ -70,7 +74,11 @@ Result aes_unwrap(const(ubyte)[] kek,
         return InternalResult.invalid_parameter;
     if (plain.length + 8 != cipher.length)
         return InternalResult.invalid_parameter;
+    return with_aes_key!(true, aes => unwrap(aes, cipher, plain))(kek);
+}
 
+private Result unwrap(AesKey!true aes, const(ubyte)[] cipher, ubyte[] plain)
+{
     size_t n = cipher.length / 8 - 1;  // number of 64-bit plaintext blocks
 
     ubyte[8] a = void;
@@ -94,7 +102,7 @@ Result aes_unwrap(const(ubyte)[] kek,
             block[8 .. 16] = plain[(i - 1) * 8 .. i * 8];
 
             ubyte[16] dec = void;
-            Result r = aes_ecb_decrypt(kek, block, dec);
+            Result r = aes.crypt(block, dec);
             if (r.failed)
                 return r;
 
@@ -123,6 +131,9 @@ unittest
     static immutable ubyte[16] kek = HexDecode!"000102030405060708090A0B0C0D0E0F";
     static immutable ubyte[16] plain = HexDecode!"00112233445566778899AABBCCDDEEFF";
     static immutable ubyte[24] cipher = HexDecode!"1FA68B0A8112B447AEF34BD8FB5A7B829D3E862371D2CFE5";
+
+    ubyte[24] wrapped;
+    assert(aes_wrap(kek[], plain[], wrapped[]) && wrapped == cipher);
 
     ubyte[16] out_;
     auto r = aes_unwrap(kek[], cipher[], out_[]);

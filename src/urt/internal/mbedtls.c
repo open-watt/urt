@@ -378,30 +378,31 @@ int urt_gcm_decrypt(const unsigned char *key, size_t key_len,
 
 
 // =====================================================================
-// AES ECB single-block primitives (used by RFC 3394 key-wrap for the
-// WPA2 4-way handshake GTK decryption).
+// AES ECB, a block at a time under one key
 // =====================================================================
 
-int urt_aes_ecb_decrypt(const unsigned char *key, size_t key_len, const unsigned char *cipher_block, unsigned char *plain_block)
+_Static_assert(sizeof(mbedtls_aes_context) <= 288 && _Alignof(mbedtls_aes_context) <= 8, "urt_aes_context is too small");
+
+int urt_aes_open_encrypt(mbedtls_aes_context *ctx, const unsigned char *key, size_t key_len)
 {
-    mbedtls_aes_context ctx;
-    mbedtls_aes_init(&ctx);
-    int ret = mbedtls_aes_setkey_dec(&ctx, key, (unsigned)(key_len * 8));
-    if (ret == 0)
-        ret = mbedtls_aes_crypt_ecb(&ctx, MBEDTLS_AES_DECRYPT, cipher_block, plain_block);
-    mbedtls_aes_free(&ctx);
-    return ret;
+    mbedtls_aes_init(ctx);
+    return mbedtls_aes_setkey_enc(ctx, key, (unsigned)(key_len * 8));
 }
 
-int urt_aes_ecb_encrypt(const unsigned char *key, size_t key_len, const unsigned char *plain_block, unsigned char *cipher_block)
+int urt_aes_open_decrypt(mbedtls_aes_context *ctx, const unsigned char *key, size_t key_len)
 {
-    mbedtls_aes_context ctx;
-    mbedtls_aes_init(&ctx);
-    int ret = mbedtls_aes_setkey_enc(&ctx, key, (unsigned)(key_len * 8));
-    if (ret == 0)
-        ret = mbedtls_aes_crypt_ecb(&ctx, MBEDTLS_AES_ENCRYPT, plain_block, cipher_block);
-    mbedtls_aes_free(&ctx);
-    return ret;
+    mbedtls_aes_init(ctx);
+    return mbedtls_aes_setkey_dec(ctx, key, (unsigned)(key_len * 8));
+}
+
+int urt_aes_crypt(mbedtls_aes_context *ctx, int decrypt, const unsigned char *input, unsigned char *output)
+{
+    return mbedtls_aes_crypt_ecb(ctx, decrypt ? MBEDTLS_AES_DECRYPT : MBEDTLS_AES_ENCRYPT, input, output);
+}
+
+void urt_aes_close(mbedtls_aes_context *ctx)
+{
+    mbedtls_aes_free(ctx);
 }
 
 

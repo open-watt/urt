@@ -7,7 +7,7 @@
 // value, default A6A6A6A6A6A6A6A6).
 module urt.crypto.aes_keywrap;
 
-import urt.crypto.aes : aes_ecb_encrypt, aes_ecb_decrypt;
+import urt.crypto.aes : AesDecryptKey, AesKey;
 import urt.result : Result, InternalResult;
 
 nothrow @nogc:
@@ -22,12 +22,15 @@ Result aes_wrap(const(ubyte)[] kek,
                 const(ubyte)[] plain,
                 ubyte[] cipher)
 {
-    if (kek.length != 16 && kek.length != 24 && kek.length != 32)
-        return InternalResult.invalid_parameter;
     if (plain.length < 16 || plain.length % 8 != 0)
         return InternalResult.invalid_parameter;
     if (cipher.length != plain.length + 8)
         return InternalResult.invalid_parameter;
+
+    AesKey aes;
+    Result r = aes.open(kek);
+    if (!r)
+        return r;
 
     size_t n = plain.length / 8;
     ubyte[8] a = DEFAULT_IV;
@@ -42,7 +45,7 @@ Result aes_wrap(const(ubyte)[] kek,
             block[8 .. 16] = cipher[i * 8 .. (i + 1) * 8];
 
             ubyte[16] enc = void;
-            Result r = aes_ecb_encrypt(kek, block, enc);
+            r = aes.crypt(block, enc);
             if (r.failed)
                 return r;
 
@@ -64,12 +67,15 @@ Result aes_unwrap(const(ubyte)[] kek,
                   const(ubyte)[] cipher,
                   ubyte[] plain)
 {
-    if (kek.length != 16 && kek.length != 24 && kek.length != 32)
-        return InternalResult.invalid_parameter;
     if (cipher.length < 24 || cipher.length % 8 != 0)
         return InternalResult.invalid_parameter;
     if (plain.length + 8 != cipher.length)
         return InternalResult.invalid_parameter;
+
+    AesDecryptKey aes;
+    Result r = aes.open(kek);
+    if (!r)
+        return r;
 
     size_t n = cipher.length / 8 - 1;  // number of 64-bit plaintext blocks
 
@@ -94,7 +100,7 @@ Result aes_unwrap(const(ubyte)[] kek,
             block[8 .. 16] = plain[(i - 1) * 8 .. i * 8];
 
             ubyte[16] dec = void;
-            Result r = aes_ecb_decrypt(kek, block, dec);
+            r = aes.crypt(block, dec);
             if (r.failed)
                 return r;
 
@@ -117,12 +123,15 @@ Result aes_unwrap(const(ubyte)[] kek,
 
 unittest
 {
-    // RFC 3394 4.1: Wrap 128 bits of Key Data with a 128-bit KEK.
+    // RFC 3394 4.1: 128 bits of Key Data with a 128-bit KEK.
     import urt.encoding : HexDecode;
 
     static immutable ubyte[16] kek = HexDecode!"000102030405060708090A0B0C0D0E0F";
     static immutable ubyte[16] plain = HexDecode!"00112233445566778899AABBCCDDEEFF";
     static immutable ubyte[24] cipher = HexDecode!"1FA68B0A8112B447AEF34BD8FB5A7B829D3E862371D2CFE5";
+
+    ubyte[24] wrapped;
+    assert(aes_wrap(kek[], plain[], wrapped[]) && wrapped == cipher);
 
     ubyte[16] out_;
     auto r = aes_unwrap(kek[], cipher[], out_[]);

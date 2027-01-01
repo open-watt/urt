@@ -4,6 +4,7 @@ version (BL808_M0):
 
 import urt.driver.bl808_m0.wifi;
 import urt.driver.bl808_m0.wifi_lmac;
+import urt.crypto.pbkdf2 : Pbkdf2Sha1;
 import urt.driver.wifi;
 import urt.driver.wpa.eapol;
 import urt.driver.wpa.authenticator;
@@ -41,6 +42,9 @@ extern(C) int bl_wifi_register_wpa_cb_internal(const(wpa_funcs)* cb);
 extern(C) bool bl_wifi_auth_done_internal(ubyte sta_idx, ushort reason_code);
 private __gshared ubyte _ap_hapd_sentinel;
 private __gshared WpaApAuthenticator _ap_auth;
+private __gshared Pbkdf2Sha1 _ap_kdf;
+private __gshared ubyte[32] _ap_pmk;
+private __gshared Pbkdf2Sha1 _sta_kdf;
 
 // Per-STA handle round-tripped through the firmware's wpa_funcs callbacks: we
 // return &_ap_slots[i] as the `sm` from _wpa_ap_join and the firmware hands it
@@ -51,6 +55,7 @@ private struct ApStaSlot
     ubyte[6] mac;
     ubyte sta_idx;
     bool in_use;
+    bool refused;
 }
 private __gshared ApStaSlot[WpaApAuthenticator.max_stations] _ap_slots;
 
@@ -70,20 +75,79 @@ private static immutable ubyte[22] _ap_rsn_ie = [
 void ap_auth_reset()
 {
     _ap_auth = WpaApAuthenticator.init;
+    _ap_deriving = false;
     foreach (ref s; _ap_slots)
         s = ApStaSlot.init;
 }
 
-bool ap_auth_has_pmk()
-    => _ap_auth.have_pmk;
-
 void ap_auth_tick()
 {
     import urt.driver.bl618.timer : mtime_freq_hz, mtime_read;
+    if (_ap_deriving && derive_slice(_ap_kdf))
+    {
+        _ap_deriving = false;
+        if (!_ap_auth.configure_pmk(_ap_pmk, _vif_mac_ap, _ap_rsn_ie[]) || !ap_start())
+        {
+            ap_auth_reset();
+            queue_event(WifiEvent.ap_stopped, null);
+        }
+        _ap_pmk[] = 0;
+    }
     _ap_auth.tick(mtime_read() / (mtime_freq_hz / 1_000_000));
+    foreach (ref s; _ap_slots)
+        if (s.in_use && s.refused)
+        {
+            s.refused = false;
+            apm_sta_del_cfm cfm;
+            bl_send_apm_sta_del_req(&_bl_hw, &cfm, s.sta_idx, cast(ubyte)_bl_hw.vif_index_ap);
+        }
 }
 
-// Compute the PMK + GTK and bind the driver hooks for a secured BSS. Called at
+// The whole derivation takes over a second, which would stall every other task.
+private bool derive_slice(ref Pbkdf2Sha1 kdf)
+{
+    import urt.driver.bl618.timer : mtime_freq_hz, mtime_read;
+    ulong until = mtime_read() + mtime_freq_hz / 1000 * 4;
+    do
+    {
+        if (kdf.step(8))
+        {
+            kdf = Pbkdf2Sha1.init;
+            return true;
+        }
+    }
+    while (mtime_read() < until);
+    return false;
+}
+
+bool sta_derive_pmk()
+{
+    if (_sta_deriving)
+        return true;
+    _sta_pending_pmk[] = 0;
+    _sta_pending_pmk_hex[] = 0;
+    if (_sta_cfg_pw_len < 8 || _sta_cfg_pw_len > 63)
+        return false;
+    _sta_deriving = _sta_kdf.begin(_sta_cfg_pw_buf[0 .. _sta_cfg_pw_len], _sta_cfg_ssid_buf[0 .. _sta_cfg_ssid_len], 4096, _sta_pending_pmk[]).succeeded;
+    return _sta_deriving;
+}
+
+void sta_derive_slice()
+{
+    if (!derive_slice(_sta_kdf))
+        return;
+    static immutable string hexdig = "0123456789abcdef";
+    foreach (i; 0 .. 32)
+    {
+        _sta_pending_pmk_hex[i*2 + 0] = cast(ubyte)hexdig[_sta_pending_pmk[i] >> 4];
+        _sta_pending_pmk_hex[i*2 + 1] = cast(ubyte)hexdig[_sta_pending_pmk[i] & 0xF];
+    }
+    _sta_pending_pmk_hex_len = 64;
+    _sta_deriving = false;
+    sta_connect();
+}
+
+// Start the PMK derivation and bind the driver hooks for a secured BSS. Called at
 // AP bring-up; open APs never configure an authenticator.
 bool ap_auth_configure()
 {
@@ -91,18 +155,16 @@ bool ap_auth_configure()
     while (ssid_len < _ap_ssid_buf.length && _ap_ssid_buf[ssid_len] != 0) ++ssid_len;
     size_t pass_len;
     while (pass_len < _ap_pw_buf.length && _ap_pw_buf[pass_len] != 0) ++pass_len;
-    if (ssid_len == 0 || pass_len < 8)
+    if (ssid_len == 0 || pass_len < 8 || pass_len > 63)
         return false;
 
-    ap_auth_reset();
     _ap_auth.hooks.send_eapol = &ap_hook_send_eapol;
     _ap_auth.hooks.install_pairwise_key = &ap_hook_install_pairwise;
     _ap_auth.hooks.install_group_key = &ap_hook_install_group;
     _ap_auth.hooks.handshake_complete = &ap_hook_complete;
 
-    auto ssid = cast(const(char)[])_ap_ssid_buf[0 .. ssid_len];
-    auto pass = cast(const(char)[])_ap_pw_buf[0 .. pass_len];
-    return _ap_auth.configure(pass, ssid, _vif_mac_ap, _ap_rsn_ie[]).succeeded;
+    _ap_deriving = _ap_kdf.begin(_ap_pw_buf[0 .. pass_len], _ap_ssid_buf[0 .. ssid_len], 4096, _ap_pmk[]).succeeded;
+    return _ap_deriving;
 }
 
 private ApStaSlot* ap_slot_alloc(const(ubyte)[6] mac)
@@ -176,14 +238,16 @@ private bool ap_hook_install_group(const(ubyte)[6] sta, ubyte key_idx, const(uby
 
 private void ap_hook_complete(const(ubyte)[6] sta, bool success, ushort reason)
 {
-    ubyte sta_idx;
-    if (!ap_slot_idx(sta, sta_idx))
-        return;
-    enum ushort reason_mic_failure = 14;
-    enum ushort reason_4way_timeout = 15;
-    ushort code = success ? 0
-        : (reason == cast(ushort)WpaHandshakeReason.mic_failed ? reason_mic_failure : reason_4way_timeout);
-    bl_wifi_auth_done_internal(sta_idx, code);
+    // This can run in the firmware's task, which cannot wait for its own reply. bl_wifi_auth_done_internal is
+    // only for our own station: with no connection of its own in progress it follows a null pointer.
+    foreach (ref s; _ap_slots)
+        if (s.in_use && s.mac[] == sta[])
+        {
+            if (success)
+                ap_client_joined(s.sta_idx, s.mac);
+            else
+                s.refused = true;
+        }
 }
 
 extern(C) void* _wpa_ap_init(void* parm)
@@ -427,7 +491,6 @@ extern(C) void _wpa_sta_config_real(void* parm)
 {
     auto v = WifiConnectParmView(parm);
     _sta_vif_idx = v.vif_idx;
-    _sta_sta_idx = v.sta_idx;
     _sta_own_mac[] = v.mac[];
     _sta_bssid[] = v.bssid[];
 
@@ -471,6 +534,8 @@ extern(C) void _wpa_sta_config_real(void* parm)
 extern(C) void _wpa_sta_connect_real(void* parm)
 {
     auto v = WifiConnectParmView(parm);
+    // The station entry does not exist yet when the firmware calls wpa_sta_config.
+    _sta_sta_idx = v.sta_idx;
     if (mac_nonzero(v.bssid))
         _sta_bssid[] = v.bssid[];
 
@@ -494,6 +559,9 @@ extern(C) void _wpa_sta_connect_real(void* parm)
 
 extern(C) void _wpa_sta_disconnected_cb_real(ubyte reason)
 {
+    // An access point that turns down the key just drops the station part way through.
+    if (_sta_supplicant.state == WpaSupplicantState.keying && _sta_status_message.length == 0)
+        _sta_status_message = "WPA2 login failed, check the password";
     _sta_supplicant.disconnected(reason);
     _sta_pending_keys = false;
     _sta_pending_auth = false;

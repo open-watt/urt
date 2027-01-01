@@ -11,6 +11,7 @@
 #endif
 #include "driver/uart.h"
 #include "driver/ledc.h"
+#include "esp_random.h"
 #include "esp_timer.h"
 #include "esp_rom_serial_output.h"
 #include "soc/soc_caps.h"
@@ -1775,9 +1776,103 @@ uint32_t urt_uart_fifo_len(unsigned port)
     return UART_HW_FIFO_LEN(port);
 }
 
+// -- Radio turns --
+//
+// An access point listens all the time, and so does the 802.15.4 receiver. ESP-IDF gives the one radio to 802.15.4, and
+// the access point then hears nobody. While both run, they take turns, each shorter than the other's senders go on
+// resending.
+//
+// Only the timer callback changes the radio. With tickless idle, sleep and receive could block, and sleep is called here
+// with interrupts off.
+
+#if CONFIG_ESP_WIFI_ENABLED && CONFIG_IEEE802154_ENABLED && CONFIG_FREERTOS_UNICORE && !CONFIG_FREERTOS_USE_TICKLESS_IDLE
+#include "esp_ieee802154.h"
+#include "soc/ieee802154_struct.h"
+
+enum { URT_TURN_WIFI_US = 4000, URT_TURN_WPAN_US = 6000, URT_TURN_BUSY_US = 500 };
+
+// What the radio reports, undocumented, while it listens and owes nobody an acknowledgement. The driver calls the 140 us
+// before it sends one listening too, and can assert if it is put to sleep then.
+enum { URT_WPAN_LISTENS = 0x50205 };
+
+static esp_timer_handle_t urt_turn_timer;
+static portMUX_TYPE urt_turn_lock = portMUX_INITIALIZER_UNLOCKED;
+static volatile bool urt_turn_ap;
+static volatile bool urt_turn_wpan;
+static bool urt_turn_is_wifi;
+
+static void urt_turn(void *arg)
+{
+    (void)arg;
+    uint64_t next = URT_TURN_BUSY_US;
+    if (urt_turn_is_wifi)
+    {
+        // A transmit during the Wi-Fi turn has already woken the receiver.
+        if (esp_ieee802154_get_state() == ESP_IEEE802154_RADIO_SLEEP)
+            esp_ieee802154_receive();
+        urt_turn_is_wifi = false;
+        // Up to 4 ms more, or regular traffic could keep landing in the wrong turn.
+        next = URT_TURN_WPAN_US + (esp_random() & 4095);
+    }
+    else if (urt_turn_ap)
+    {
+        // With interrupts off, all that can happen between the check and the sleep is that a frame begins. It is then lost
+        // as a whole, as if it had come during the Wi-Fi turn, and its sender resends it.
+        portENTER_CRITICAL(&urt_turn_lock);
+        if (esp_ieee802154_get_state() == ESP_IEEE802154_RADIO_RECEIVE && IEEE802154.txrx_status.val == URT_WPAN_LISTENS
+            && IEEE802154.rx_status.rx_state == 0)
+        {
+            esp_ieee802154_sleep();
+            urt_turn_is_wifi = true;
+            next = URT_TURN_WIFI_US;
+        }
+        portEXIT_CRITICAL(&urt_turn_lock);
+    }
+    if (urt_turn_ap && urt_turn_wpan)
+        esp_timer_start_once(urt_turn_timer, next);
+}
+
+// Starting a timer that still runs fails, and the callback then sees the new state by itself.
+static void urt_turns_start(void)
+{
+    if (urt_turn_ap && urt_turn_wpan)
+        esp_timer_start_once(urt_turn_timer, URT_TURN_WPAN_US);
+}
+
+static void urt_turns_ap(bool on)
+{
+    urt_turn_ap = on;
+    urt_turns_start();
+}
+
+static bool urt_turns_wpan_begin(void)
+{
+    const esp_timer_create_args_t args = { .callback = urt_turn, .name = "radio_turn" };
+    if (!urt_turn_timer && esp_timer_create(&args, &urt_turn_timer) != ESP_OK)
+        return false;
+    urt_turn_wpan = true;
+    urt_turns_start();
+    return true;
+}
+
+static void urt_turns_wpan_end(void)
+{
+    urt_turn_wpan = false;
+    esp_timer_stop_blocking(urt_turn_timer, portMAX_DELAY);
+    urt_turn_is_wifi = false;
+}
+#else
+static inline void urt_turns_ap(bool on) { (void)on; }
+static inline bool urt_turns_wpan_begin(void) { return true; }
+static inline void urt_turns_wpan_end(void) {}
+#endif
+
 // -- WiFi wrappers --
 
 #if CONFIG_ESP_WIFI_ENABLED
+#if CONFIG_ESP_COEX_SW_COEXIST_ENABLE && CONFIG_SOC_IEEE802154_SUPPORTED
+#include "esp_coexist.h"
+#endif
 #include "esp_wifi.h"
 #include "esp_private/wifi.h"
 #include "esp_event.h"
@@ -1817,6 +1912,8 @@ static void urt_wifi_event_handler(void *arg, esp_event_base_t base, int32_t eve
 
         case WIFI_EVENT_AP_START:
         case WIFI_EVENT_AP_STOP:
+            urt_turns_ap(event_id == WIFI_EVENT_AP_START);
+            __attribute__((fallthrough));
         case WIFI_EVENT_AP_STACONNECTED:
         case WIFI_EVENT_AP_STADISCONNECTED:
             if (urt_wifi_ap_cb)
@@ -1845,6 +1942,10 @@ int urt_wifi_init(void)
         urt_wifi_refcount--;
         return (int)err;
     }
+#if CONFIG_ESP_COEX_SW_COEXIST_ENABLE && CONFIG_SOC_IEEE802154_SUPPORTED
+    // Without this Wi-Fi hears nothing while Bluetooth is off, even if the 802.15.4 radio is unused.
+    esp_coex_wifi_i154_enable();
+#endif
 
     esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &urt_wifi_event_handler, NULL);
     return 0;
@@ -2126,6 +2227,32 @@ typedef void (*urt_wpan_tx_cb_t)(int error, const uint8_t *ack, int8_t rssi, uin
 static urt_wpan_rx_cb_t urt_wpan_rx_cb;
 static urt_wpan_tx_cb_t urt_wpan_tx_cb;
 
+// Raising the priority relies on masking the radio interrupt, so it needs a single core and a transmit that cannot block.
+#if CONFIG_ESP_COEX_SW_COEXIST_ENABLE && CONFIG_FREERTOS_UNICORE && !CONFIG_FREERTOS_USE_TICKLESS_IDLE
+static portMUX_TYPE urt_wpan_tx_lock = portMUX_INITIALIZER_UNLOCKED;
+
+static void IRAM_ATTR urt_wpan_tx_priority(bool transmitting)
+{
+    esp_ieee802154_coex_config_t coex = { .idle = IEEE802154_IDLE, .txrx = transmitting ? IEEE802154_HIGH : IEEE802154_LOW, .txrx_at = IEEE802154_MIDDLE };
+    esp_ieee802154_set_coex_config(coex);
+}
+
+static esp_err_t urt_wpan_submit(const uint8_t *frame, bool cca)
+{
+    // The radio interrupt restarts receive at whatever priority is stored, so it must not run before the transmit starts.
+    taskENTER_CRITICAL(&urt_wpan_tx_lock);
+    urt_wpan_tx_priority(true);
+    esp_err_t err = esp_ieee802154_transmit(frame, cca);
+    if (err != ESP_OK)
+        urt_wpan_tx_priority(false);
+    taskEXIT_CRITICAL(&urt_wpan_tx_lock);
+    return err;
+}
+#else
+static inline void urt_wpan_tx_priority(bool transmitting) { (void)transmitting; }
+static inline esp_err_t urt_wpan_submit(const uint8_t *frame, bool cca) { return esp_ieee802154_transmit(frame, cca); }
+#endif
+
 // Release the driver buffer after D has copied it.
 static void IRAM_ATTR urt_wpan_rx_done(uint8_t *frame, esp_ieee802154_frame_info_t *info)
 {
@@ -2137,6 +2264,7 @@ static void IRAM_ATTR urt_wpan_rx_done(uint8_t *frame, esp_ieee802154_frame_info
 static void IRAM_ATTR urt_wpan_tx_done(const uint8_t *frame, const uint8_t *ack, esp_ieee802154_frame_info_t *info)
 {
     (void)frame;
+    urt_wpan_tx_priority(false);
     if (urt_wpan_tx_cb)
         urt_wpan_tx_cb(ESP_IEEE802154_TX_ERR_NONE, ack, ack ? info->rssi : 0, ack ? info->lqi : 0, ack ? info->channel : 0);
     if (ack)
@@ -2146,6 +2274,7 @@ static void IRAM_ATTR urt_wpan_tx_done(const uint8_t *frame, const uint8_t *ack,
 static void IRAM_ATTR urt_wpan_tx_failed(const uint8_t *frame, esp_ieee802154_tx_error_t error)
 {
     (void)frame;
+    urt_wpan_tx_priority(false);
     if (urt_wpan_tx_cb)
         urt_wpan_tx_cb((int)error, NULL, 0, 0, 0);
 }
@@ -2165,18 +2294,33 @@ int urt_wpan_enable(urt_wpan_rx_cb_t rx, urt_wpan_tx_cb_t tx)
         esp_ieee802154_event_callback_list_unregister();
         return -1;
     }
+    if (!urt_turns_wpan_begin()) {
+        esp_ieee802154_disable();
+        esp_ieee802154_event_callback_list_unregister();
+        return -1;
+    }
     return 0;
+}
+
+int urt_wpan_transmit(const uint8_t *frame, bool cca)
+{
+    return urt_wpan_submit(frame, cca) == ESP_OK ? 0 : -1;
 }
 
 void urt_wpan_disable(void)
 {
+    urt_turns_wpan_end();
+    // Disabled while it listens, the receiver would go on holding the radio.
+    esp_ieee802154_sleep();
     esp_ieee802154_disable();
+    urt_wpan_tx_priority(false);
     esp_ieee802154_event_callback_list_unregister();
     urt_wpan_rx_cb = NULL;
     urt_wpan_tx_cb = NULL;
 }
 #else // !CONFIG_IEEE802154_ENABLED
 int urt_wpan_enable(urt_wpan_rx_cb_t rx, urt_wpan_tx_cb_t tx) { (void)rx; (void)tx; return -1; }
+int urt_wpan_transmit(const uint8_t *frame, bool cca) { (void)frame; (void)cca; return -1; }
 void urt_wpan_disable(void) {}
 #endif // CONFIG_IEEE802154_ENABLED
 

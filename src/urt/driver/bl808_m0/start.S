@@ -341,7 +341,7 @@ _start:
 #include "../bl618/clic.S"
 
 /* -- Exception (sync trap) -- save all regs + dump --------------- */
-    .align 2
+    .align 6
 _trap_exception:
     /* Redirect mtvec to a spin so double-faults don't recurse */
     la      t0, .Lcrash_spin2
@@ -401,7 +401,7 @@ _trap_exception:
     wfi
     j       .Lcrash_spin
 
-    .align 2
+    .align 6
 .Lcrash_spin2:
     wfi
     j       .Lcrash_spin2

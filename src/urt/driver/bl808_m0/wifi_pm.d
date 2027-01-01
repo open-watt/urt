@@ -2,8 +2,6 @@ module urt.driver.bl808_m0.wifi_pm;
 
 version (BL808_M0):
 
-import urt.driver.bl808_m0.bl_ops : bl_ops_msleep;
-
 nothrow @nogc:
 extern(C):
 
@@ -141,9 +139,7 @@ int wifi_hosal_pm_post_event(int event, uint code, uint* retval)
         }
     }
 
-    int ret = pm_internal_process_event(event, code);
-    bl_ops_msleep(1);
-    return ret;
+    return pm_internal_process_event(event, code);
 }
 
 int wifi_hosal_pm_state_run()

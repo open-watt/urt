@@ -447,6 +447,8 @@ Result wifi_sta_disconnect(ref Wifi wifi)
 
 // Access point operations
 
+// Success can mean only that the settings were accepted. The driver then sends ap_started when the access point is
+// up, or ap_stopped if it could not start.
 Result wifi_ap_configure(ref Wifi wifi, ref const WifiApConfig cfg)
 {
     static if (num_wifi == 0)

@@ -5,6 +5,8 @@ import urt.mem.page : Page;
 
 version (Espressif)
     public import urt.driver.esp32.wpan;
+else version (BL808_M0)
+    public import urt.driver.bl808_m0.wpan;
 else version (BK7258)
     public import urt.driver.bk7258.wpan;
 else

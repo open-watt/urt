@@ -126,7 +126,7 @@ private:
 enum State { idle, starting, running, stopping }
 __gshared State state;
 __gshared ApNotify publish;
-__gshared char[32] name;
+__gshared char[32] name = 0;
 __gshared char[64] secret = 0;
 __gshared size_t name_length, secured;
 __gshared ubyte channel;

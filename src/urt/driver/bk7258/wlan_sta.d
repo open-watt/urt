@@ -134,7 +134,7 @@ __gshared bool wanted, login_done;
 __gshared ushort login_failure;
 __gshared uint status;
 __gshared StaNotify publish;
-__gshared char[32] name_buffer;
+__gshared char[32] name_buffer = 0;
 __gshared char[64] secret = 0;
 __gshared size_t name_length, secured;   // password length, 0 for an open network
 __gshared ubyte[6] only, bssid;

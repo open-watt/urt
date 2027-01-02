@@ -815,7 +815,7 @@ static if (native_ap)
         ubyte hidden_ssid_length;
         ushort beacon_length, tim_offset;
         MonoTime deadline;
-        char[32] hidden_ssid;
+        char[32] hidden_ssid = 0;
         align(4) ubyte[128] beacon;
     }
 

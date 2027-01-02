@@ -25,6 +25,7 @@ ifeq ($(PLATFORM),bl808)
   BL_WIFI_SRCS := $(wildcard $(BL_WIFI_DIR)/src/*.c)
   BL_WIFI_LIBS := $(BL_WIFI_DIR)/lib/libwifi.a $(BL_WIFI_DIR)/lib/libbl606p_phyrf.a
   DFLAGS := $(DFLAGS) $(addprefix -L,$(BL_WIFI_LIBS)) -L--wrap=assert_err -L--wrap=rxu_cntrl_frame_handle -L--wrap=mm_check_beacon
+  DFLAGS := $(DFLAGS) -L$(URT_ROOT)platforms/bl808_m0/vendor/ble/lib/libbtblecontroller_bl616_ble1m10s1bredr0.a
 
   BL_STD_DIR  := $(URT_ROOT)platforms/bl808_m0/vendor/bl808_std
   BL_STD_INC  := $(BL_STD_DIR)/include

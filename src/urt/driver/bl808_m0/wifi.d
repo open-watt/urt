@@ -132,8 +132,12 @@ package void library_service()
 /// Asks for a call of an open radio's service. Called for anything that a library task may be waiting for.
 package void library_wake()
 {
+    import urt.driver.bl808_m0.ble : ble_signal_ready;
+
     if (library_used_by(LibraryUser.wifi))
         wifi_signal_ready();
+    else if (library_used_by(LibraryUser.ble))
+        ble_signal_ready();
 }
 
 /// When the library next needs to run unless something wakes it first, or MonoTime.init if it does not.

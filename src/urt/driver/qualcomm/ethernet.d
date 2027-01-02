@@ -87,6 +87,17 @@ bool eth_hw_set_port_groups(uint mac, scope const(ubyte)[] groups)
     return apply_groups();
 }
 
+bool eth_hw_flush_addresses(uint mac, uint ports)
+{
+    foreach (port; 0 .. num_front_ports)
+    {
+        if (ports & (1u << port))
+            _flush_pending |= 1u << switch_port(port);
+    }
+    apply_groups(); // service_links() tries again if this fails
+    return true;
+}
+
 void eth_hw_set_ready_callback(EthReadyCallback callback)
 {
     set_rx_ready(callback);

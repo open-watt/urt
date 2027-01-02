@@ -73,6 +73,15 @@ ipq4018-radio:
 	    src/object.d src/core/atomic.d src/urt/package.d -of$(TARGETDIR)/ipq4018-radio -od$(OBJDIR)/ipq4018-radio
 	./$(TARGETDIR)/ipq4018-radio
 
+# The IPQ4018 random source over a model of its generator.
+.PHONY: ipq4018-trng
+driver-contract: ipq4018-trng
+ipq4018-trng:
+	mkdir -p $(TARGETDIR)
+	"$(DC)" $(filter-out -unittest,$(DFLAGS)) -i $(VERSION_FLAG)IPQ4018 $(addprefix $(DRIVER_DIR)/,qualcomm/trng.d model/volatile.d) \
+	    src/object.d src/core/atomic.d src/urt/package.d -of$(TARGETDIR)/ipq4018-trng -od$(OBJDIR)/ipq4018-trng
+	./$(TARGETDIR)/ipq4018-trng
+
 # Focused host check of the BK7238 two-bank PWM mux.
 .PHONY: bk7238-pwm
 bk7238-pwm:

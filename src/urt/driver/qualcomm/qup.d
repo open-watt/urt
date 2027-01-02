@@ -1,6 +1,7 @@
 // The BLSP1 QUP core, shared by its SPI and I2C modes: clocks, the state machine and the FIFOs. See Linux's IPQ clock drivers and spi-qup.c.
 module urt.driver.qualcomm.qup;
 
+import urt.driver.qualcomm.gcc;
 import urt.time : get_time, usecs;
 
 import core.volatile : volatileLoad, volatileStore;
@@ -108,30 +109,16 @@ private:
 private:
 
 version (IPQ4018)
-{
     enum uint xo_hz = 48_000_000;
-    enum uint branch_ena_vote = 0x06000;
-}
 else
-{
     enum uint xo_hz = 24_000_000;
-    enum uint branch_ena_vote = 0x0b004;
-}
 enum uint gpll0_hz = 800_000_000;
 enum uint rcg_src_xo = 0, rcg_src_gpll0 = 1;
 // CFG is `source << 8 | divider`, with the divider in half steps less one.
 enum uint rcg_divider_max = 31;
 
-enum size_t gcc_base = 0x0180_0000;
 enum uint blsp1_ahb_halt = 0x01008;
 enum uint rcg_cfg = 4;
 enum uint rcg_update = 1 << 0;
-enum uint clock_enable = 1 << 0, clock_off = 1u << 31, blsp1_ahb_vote = 1 << 10;
+enum uint clock_enable = 1 << 0, blsp1_ahb_vote = 1 << 10;
 enum uint state_valid = 1 << 2, state_mask = 3, state_clear = 2;
-
-uint gcc(uint offset) => volatileLoad(cast(uint*)(gcc_base + offset));
-
-void gcc(uint offset, uint value)
-{
-    volatileStore(cast(uint*)(gcc_base + offset), value);
-}

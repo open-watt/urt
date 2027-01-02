@@ -2,14 +2,16 @@ module urt.driver.bl618.wifi;
 
 version (BL618):
 
-import urt.driver.bl618.wifi_probe : radio_ready, set_radio_country, start_radio, start_radio_ap;
-import urt.driver.bl618.wifi_rtos : rtos_task_create, service_radio_tasks;
+import urt.driver.bl618.wifi_probe : country_changing, country_set, radio_ready, set_radio_country, start_radio, start_radio_ap;
+import urt.driver.bl618.wifi_rtos : earliest, Radio, radio_tasks_deadline, rtos_task_create, service_radio_tasks, set_wake, wake;
 import urt.driver.four_address : announcement, FourAddress, is_announcement, Route, Uplink;
-import urt.driver.vendor_tasks : task_sleep;
+import urt.driver.vendor_tasks : task_sleep, wait_for;
 import urt.driver.wifi;
-import urt.log : log_error;
 import urt.mem.alloc : alloc, free;
 import urt.time;
+
+version (BL618Wpan)
+    import urt.driver.bl618.wpan : begin_turns;
 
 version (BL618WifiTrace)
     import urt.driver.bl618.wifi_trace : trace_checkpoint, trace_phase, trace_restore, TracePhase;
@@ -36,28 +38,30 @@ bool wifi_hw_open(ubyte port, ref const WifiConfig config)
     if (!start_radio())
         return false;
 
-    const deadline = getTime() + 2.seconds;
-    while (!radio_ready() && getTime() < deadline)
-        service_radio_tasks();
-    if (!radio_ready() || !set_radio_country(config.country))
-        return false;
-
+    country = config.country;
+    startup = Startup.radio;
+    began = getTime();
     channel = config.channel ? config.channel : 6;
     opened = true;
     bl618_set_frame_receiver(&receive_frame);
     return true;
 }
 
+bool wifi_hw_starting(ubyte port)
+    => opened && (startup == Startup.radio || startup == Startup.country);
+
+bool wifi_hw_failed(ubyte port)
+    => opened && startup == Startup.failed;
+
+bool wifi_hw_stop(ubyte port)
+    => !opened || (wifi_hw_set_mode(port, WifiMode.none) && !wifi_changing());
+
 void wifi_hw_close(ubyte port)
 {
     if (!opened)
         return;
-    // Nothing runs the radio tasks once Wi-Fi is closed, and an AP stop that is paused times out half done.
-    const deadline = getTime() + 3.seconds;
-    while ((!wifi_hw_set_mode(port, WifiMode.none) || changing()) && getTime() < deadline)
-        wifi_hw_service(port, 0);
-    if (tuning || monitored_channel)
-        log_error("wifi", "monitor mode has not stopped; the next open will retry");
+    const stopped = wifi_hw_stop(port);
+    assert(stopped, "wifi_stop has to finish first");
     bl618_set_frame_receiver(null);
     opened = false;
     read_index = write_index;
@@ -92,6 +96,8 @@ bool wifi_hw_set_mode(ubyte port, WifiMode requested)
     mode = requested;
     if (add_station)
         enqueue(WifiEvent.sta_started);
+    version (BL618Wpan) begin_turns();
+    wake(Radio.wifi);
     return true;
 }
 
@@ -163,8 +169,7 @@ void wifi_hw_set_event_callback(ubyte port, WifiEventCallback callback) { event_
 
 void wifi_hw_set_ready_callback(WifiReadyCallback callback)
 {
-    ready_callback = callback;
-    notify_ready();
+    set_wake(Radio.wifi, callback);
 }
 
 bool wifi_hw_get_mac(ubyte port, WifiVif vif, ref ubyte[6] mac)
@@ -209,6 +214,8 @@ bool wifi_hw_service(ubyte port, size_t budget)
     version (BL618WifiTrace)
         const previous = trace_checkpoint(0x0301);
     service_radio_tasks();
+    if (wifi_hw_starting(port))
+        carry_on_starting();
     if (opened && !tuning && monitored_channel != wanted_monitor_channel())
         tuning = rtos_task_create(&tune_monitor, "monitor".ptr, 0, 1536, null, 10, null) == 0;
     if (announcements && sta_connected && getTime() >= announce_at)
@@ -241,7 +248,17 @@ bool wifi_hw_service(ubyte port, size_t budget)
     return opened && (event_read != event_write || read_index != write_index || raw_read != raw_write);
 }
 
-MonoTime wifi_hw_service_deadline(ubyte port) => getTime() + 2.msecs;
+MonoTime wifi_hw_service_deadline(ubyte port)
+{
+    if (!opened)
+        return MonoTime.init;
+    auto next = radio_tasks_deadline();
+    if (wifi_hw_starting(port))
+        next = earliest(next, began + start_limit);
+    if (announcements && sta_connected)
+        next = earliest(next, announce_at);
+    return next;
+}
 
 uint wifi_hw_take_rx_drops(ubyte port)
 {
@@ -335,7 +352,10 @@ void wifi_vendor_event(int code)
 
 private bool active(ref const AccessPoint ap) => ap.running || ap.starting || ap.stopping;
 private bool aps_changing() => aps[0].starting || aps[0].stopping || aps[1].starting || aps[1].stopping;
-package bool wifi_changing() => aps_changing() || disconnecting || scan_busy || tuning || monitored_channel;
+
+/// Whether the library is in the middle of something, even if it is waiting and looks idle.
+package bool wifi_changing()
+    => aps_changing() || (sta_requested && !sta_connected) || disconnecting || scan_busy || tuning || monitored_channel || country_changing();
 
 private void ap_changed(ref AccessPoint ap, bool running)
 {
@@ -368,7 +388,7 @@ private void enqueue(WifiEvent type, WifiVif vif = WifiVif.sta)
         ++event_drops;
     else
         events[event_write++ % events.length] = Event(type, vif);
-    notify_ready();
+    wake(Radio.wifi);
 }
 
 bool wifi_hw_sta_configure(ubyte port, ref const WifiStaConfig config)
@@ -443,7 +463,10 @@ bool wifi_hw_scan_start(ubyte port, ref const WifiScanConfig config)
     scan.duration = config.dwell_ms;
     scan_pending = scan_busy = true;
     if (rtos_task_create(&start_scan, "sta-scan".ptr, 0, 2048, null, 10, null) == 0)
+    {
+        version (BL618Wpan) begin_turns();
         return true;
+    }
     scan_pending = scan_busy = false;
     return false;
 }
@@ -459,7 +482,11 @@ size_t wifi_hw_scan_get_results(ubyte port, WifiScanResult[] results)
 bool wifi_hw_raw_tx(ubyte port, const(ubyte)[] frame) => false;
 
 /// Frames are captured in monitor mode only, since the library turns its station interface over to it.
-void wifi_hw_set_raw_rx_callback(ubyte port, WifiRawRxCallback callback) { raw_callback = callback; }
+void wifi_hw_set_raw_rx_callback(ubyte port, WifiRawRxCallback callback)
+{
+    raw_callback = callback;
+    wake(Radio.wifi);
+}
 
 private:
 
@@ -499,7 +526,6 @@ __gshared MonoTime announce_at;
 __gshared Frame[4] frames;
 __gshared Event[8] events;
 __gshared uint read_index, write_index, event_read, event_write, rx_drops, event_drops;
-__gshared WifiReadyCallback ready_callback;
 __gshared WifiRxCallback rx_callback;
 __gshared WifiEventCallback event_callback;
 __gshared WifiRawRxCallback raw_callback;
@@ -513,10 +539,30 @@ __gshared ubyte channel;
 __gshared AccessPoint[wifi_max_aps] aps;
 __gshared ManagementCallback management_received;
 
-void notify_ready()
+enum Startup : ubyte
 {
-    if (ready_callback)
-        ready_callback();
+    radio,      // waiting for the firmware
+    country,
+    done,
+    failed,
+}
+
+enum start_limit = 4.seconds;
+__gshared Startup startup;
+__gshared MonoTime began;
+__gshared ubyte[2] country;
+
+void carry_on_starting()
+{
+    if (radio_ready() && !country_changing())
+    {
+        if (startup == Startup.radio)
+            startup = set_radio_country(country) ? Startup.country : Startup.failed;
+        if (startup == Startup.country && !country_changing())
+            startup = country_set() ? Startup.done : Startup.failed;
+    }
+    if (wifi_hw_starting(0) && getTime() - began >= start_limit)
+        startup = Startup.failed;
 }
 
 ubyte wanted_monitor_channel()
@@ -542,12 +588,7 @@ extern(C) void tune_monitor(void*)
 // The station interface is ours again once the capture has stopped. A refused stop is retried from
 // wifi_hw_service, so a caller that gives up here can succeed later.
 bool await_monitor_stop()
-{
-    const deadline = getTime() + 3.seconds;
-    while ((tuning || monitored_channel) && getTime() < deadline)
-        task_sleep(5);
-    return !tuning && !monitored_channel;
-}
+    => wait_for(3000, () => !tuning && !monitored_channel);
 
 extern(C) void receive_raw(const(RawInfo)* info, void*)
 {
@@ -563,14 +604,13 @@ extern(C) void receive_raw(const(RawInfo)* info, void*)
     }
     copy[] = info.payload[0 .. length];
     raw_frames[raw_write++ % raw_frames.length] = RawFrame(copy, info.rssi, cast(ubyte)((info.frequency - 2407) / 5));
-    notify_ready();
+    wake(Radio.wifi);
 }
 
 // The library's control link takes one caller at a time.
 void lock_ap_control()
 {
-    while (changing_ap)
-        task_sleep(5);
+    wait_for(-1, () => !changing_ap);
     changing_ap = true;
 }
 
@@ -579,8 +619,7 @@ extern(C) void start_ap(void* context)
     auto ap = cast(AccessPoint*)context;
     lock_ap_control();
     scope(exit) changing_ap = false;
-    while (disconnecting)
-        task_sleep(5);
+    wait_for(-1, () => !disconnecting);
     const second = ap == &aps[1];
     if (!await_monitor_stop() || !opened || !has_ap(mode) || (second ? start_second_ap(*ap) :
         start_radio_ap(ap.ssid.ptr, ap.key[0] ? ap.key.ptr : null, ap.key[0] ? "WPA2".ptr : null, channel)) != 0)
@@ -601,9 +640,7 @@ int start_second_ap(ref const AccessPoint ap)
         return -1;
     if (fhost_ap_cfg(station_interface, &settings, null) == 0)
     {
-        const deadline = getTime() + 3.seconds;
-        while (ap.starting && getTime() < deadline)
-            task_sleep(5);
+        wait_for(3000, () => !ap.starting);
         if (ap.running)
             return 0;
     }
@@ -671,8 +708,7 @@ bool request_stop(ref AccessPoint ap)
 extern(C) void stop_ap(void* context)
 {
     auto ap = cast(AccessPoint*)context;
-    while (ap.starting)
-        task_sleep(5);
+    wait_for(-1, () => !ap.starting);
     while (!try_stop(*ap))
         task_sleep(1000);
     ap.stopping = false;
@@ -733,7 +769,7 @@ extern(C) bool receive_frame(const(ubyte)* address, const(void)* packet, ushort 
         frame.client = client[0 .. 6];
     frame.four_address = four_address;
     ++write_index;
-    notify_ready();
+    wake(Radio.wifi);
     return true;
 }
 

@@ -153,6 +153,16 @@ nothrow @nogc:
         return false;
     }
 
+    /// When `tick` next has work, on its clock. ulong.max if no login is in progress.
+    ulong next_tick() const pure
+    {
+        ulong next = ulong.max;
+        foreach (ref s; stations)
+            if (s.owner is &this && s.handshake.next_tick < next)
+                next = s.handshake.next_tick;
+        return next;
+    }
+
 private:
 
     // Adapt the per-station delegate hooks onto the driver function pointers.
@@ -207,7 +217,10 @@ unittest
     assert(!a.station_leave(sta));
     assert(a.station_join(sta) && a.needs_tick && !a.station_leave(sta) && !a.needs_tick);
     a.station_join(sta);
+    a.tick(1000);
+    assert(a.next_tick > 1000 && a.next_tick != ulong.max);
     a.stations[0].handshake.state = FourwayAuthState.completed;
+    assert(a.next_tick == ulong.max);
     assert(a.station_leave(sta) && !a.station_leave(sta));
 }
 

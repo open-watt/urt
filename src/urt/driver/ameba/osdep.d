@@ -10,6 +10,8 @@ module urt.driver.ameba.osdep;
 version (AmebaD):
 
 import urt.crypto.random : crypto_random_bytes;
+import urt.driver.ameba.ble : ble_signal = signal;
+import urt.driver.ameba.wifi : signal;
 import urt.driver.baremetal.heap : free_c = free, malloc, calloc;
 import urt.driver.irq : irq_global_disable, irq_global_set;
 import urt.driver.timer : TimerRequest, oneshot_set, timer_cancel;
@@ -23,6 +25,13 @@ nothrow @nogc:
 
 /// Runs the driver's ready tasks. Call from the main loop while the WLAN driver is open.
 alias service_wlan_tasks = service_tasks;
+
+/// Asks each open radio to run the driver's tasks soon. Usable in an interrupt.
+package void wake_radios()
+{
+    signal();
+    ble_signal();
+}
 
 extern(C):
 
@@ -138,8 +147,10 @@ void rtw_init_sema(void** sema, int initial)
 
 void rtw_free_sema(void** sema)
 {
-    free(cast(Semaphore*)*sema);
+    auto retired = cast(Semaphore*)*sema;
     *sema = null;
+    if (retired)
+        semaphore_delete(retired);
 }
 
 void rtw_up_sema(void** sema)
@@ -168,8 +179,10 @@ void rtw_mutex_init(void** mutex)
 
 void rtw_mutex_free(void** mutex)
 {
-    free(cast(Mutex*)*mutex);
+    auto retired = cast(Mutex*)*mutex;
     *mutex = null;
+    if (retired)
+        mutex_delete(retired);
 }
 
 void rtw_mutex_get(void** mutex)
@@ -575,6 +588,7 @@ void expired(void* context)
         due_head = timer;
     }
     restore_flags();
+    wake_radios();
 }
 
 void unqueue(VendorTimer* timer)

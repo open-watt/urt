@@ -60,6 +60,9 @@ void sta_wpa_service()
     }
 }
 
+bool sta_wpa_pending()
+    => sta_queue.used != 0;
+
 bool sta_wpa_done()
     => sta_done;
 
@@ -120,6 +123,13 @@ void ap_wpa_service()
     if (authenticator.needs_tick)
         authenticator.tick(now_ms() * 1000);
 }
+
+bool ap_wpa_pending()
+    => ap_queue.used != 0;
+
+/// When `ap_wpa_service` next has to send something again, in ms, or ulong.max.
+ulong ap_wpa_due()
+    => authenticator.next_tick == ulong.max ? ulong.max : authenticator.next_tick / 1000 + 1;
 
 /// True if the station had logged in.
 bool ap_wpa_leave(const(ubyte)[6] station)

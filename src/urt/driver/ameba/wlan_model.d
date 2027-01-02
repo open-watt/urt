@@ -24,6 +24,8 @@ bool sta_wpa_begin(const(char)[] ssid, const(char)[] password)
 bool sta_wpa_derive()
     => true;
 void sta_wpa_service() {}
+bool sta_wpa_pending()
+    => false;
 bool sta_wpa_done()
     => true;
 string sta_wpa_failure()
@@ -37,6 +39,10 @@ bool ap_wpa_derive()
 bool ap_wpa_start(ApWpaNotify notify)
     => true;
 void ap_wpa_service() {}
+bool ap_wpa_pending()
+    => false;
+ulong ap_wpa_due()
+    => ulong.max;
 bool ap_wpa_leave(const(ubyte)[6] station)
     => true;
 void ap_wpa_end() {}

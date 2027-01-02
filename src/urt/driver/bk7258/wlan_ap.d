@@ -7,7 +7,7 @@ import urt.driver.bk7258.wlan_link;
 import urt.driver.bk7258.wlan_sta : sta_channel;
 import urt.driver.bk7258.wpan : wifi_uses_radio;
 import urt.driver.four_address : FourAddress, is_announcement, Route;
-import urt.driver.vendor_tasks : task_create, task_sleep;
+import urt.driver.vendor_tasks : task_create, task_sleep, wait_for;
 import urt.driver.wifi;
 import urt.driver.wpa : wpa2_psk_ccmp_rsn_ie;
 import urt.driver.wpa.authenticator : WpaApAuthenticator;
@@ -377,7 +377,8 @@ nothrow @nogc:
         authenticator = typeof(authenticator).init;
     }
 
-    void serve()
+    /// Returns how long it can wait for the next event, in ms, or -1 for as long as it takes.
+    int serve()
     {
         while (auto page = side.management.pop())
         {
@@ -394,6 +395,14 @@ nothrow @nogc:
             authenticator.tick(now_ms() * 1000);
 
         const now = now_ms();
+        ulong due = ulong.max;
+        void by(ulong ms)
+        {
+            if (ms < due)
+                due = ms;
+        }
+        if (authenticator.next_tick != ulong.max)
+            by(authenticator.next_tick / 1000 + 1);
         foreach (ref c; clients)
         {
             if (c.peer == no_vif || c.vif != vif)
@@ -402,17 +411,31 @@ nothrow @nogc:
             const idle = bk7258_wlan_idle(c.peer);
             if (idle < quiet_ms)
                 c.unanswered = 0;
-            if (idle < quiet_ms || now - c.heard < quiet_ms + c.unanswered * answer_ms)
+            const answer = c.heard + quiet_ms + c.unanswered * answer_ms;
+            const quiet = idle < quiet_ms ? now + quiet_ms - idle : now;
+            if (quiet > now || answer > now)
+            {
+                by(quiet > answer ? quiet : answer);
                 continue;
+            }
             if (c.unanswered == probes)
             {
                 refuse(0xa0, c.mac, inactive);
                 drop(c);
             }
-            else if (bk7258_wlan_probe_client(side.vif, c.peer) == 0)
-                ++c.unanswered;
+            else
+            {
+                if (bk7258_wlan_probe_client(side.vif, c.peer) == 0)
+                    ++c.unanswered;
+                by(now + answer_ms);
+            }
         }
+        const after = now_ms();
+        return due == ulong.max ? -1 : due > after ? cast(int)(due - after) : 1;
     }
+
+    bool on_channel()
+        => !sta_channel() || sta_channel() == channel;
 
     void run()
     {
@@ -428,11 +451,9 @@ nothrow @nogc:
                 state = State.running;
                 link_changed(vif, true);
                 publish(WifiEvent.ap_started, vif, null);
-                while (state == State.running && (!sta_channel() || sta_channel() == channel))
-                {
-                    serve();
-                    task_sleep(2);
-                }
+                while (state == State.running && on_channel())
+                    wait_for(serve(), () => state != State.running || !on_channel() || side.management.first ||
+                        side.logins.first);
                 if (state == State.running)
                 {
                     // Follow the station. The clients find the network again.

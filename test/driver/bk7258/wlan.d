@@ -1,12 +1,14 @@
-// The BK7258 Wi-Fi driver, with its tasks, over a radio that can keep a request waiting.
+// The BK7258 Wi-Fi and Bluetooth drivers, with their tasks, over a radio that can keep a request waiting.
 module fixture;
 
 import urt.driver.bk7231.pbuf : input;
+import urt.driver.ble;
 import urt.driver.bk7258.wifi;
 import urt.driver.four_address : announcement;
-import urt.driver.vendor_tasks : task_sleep;
+import urt.driver.vendor_tasks : Semaphore, semaphore_signal, semaphore_wait, task_create, task_sleep;
 import urt.driver.wifi;
-import urt.mem.pagepool : page_alloc;
+import urt.driver.posix.alloc : exhausted;
+import urt.mem.pagepool : Page, page_alloc, page_free, page_pool_wake, page_pool_wake_hook;
 import urt.time : get_time, msecs;
 
 nothrow @nogc:
@@ -27,12 +29,15 @@ int main()
 {
     WifiConfig config;
     assert(wifi_hw_open(0, config));
+    wifi_hw_set_ready_callback(() { woken = true; });
     run_until(() => !wifi_hw_starting(0));
 
     station_after_cancelled_access_point();
     copied_broadcasts();
     cancelled_before_it_opens();
     scan_during_open();
+    rests_when_idle();
+    bluetooth_waits_for_a_page();
 
     import core.stdc.stdio : printf;
     printf("BK7258 Wi-Fi driver passed\n");
@@ -57,12 +62,38 @@ __gshared bool hold;
 __gshared uint cycles, opens, scans;
 __gshared ubyte scanned;
 __gshared bool four_address;
-__gshared uint heard;
+__gshared uint heard, passes;
+__gshared bool woken, ble_woken, page_freed;
+__gshared uint commands;
+
+/// Like the main loop: runs the driver only when it has asked for that, or when its deadline is due.
+void step()
+{
+    if (page_freed)
+    {
+        page_freed = false;
+        page_pool_wake();
+    }
+    const ble_due = ble_hw_service_deadline(0);
+    if (ble_woken || (ble_due && get_time() >= ble_due))
+    {
+        ble_woken = false;
+        if (ble_hw_service(0, 32))
+            ble_woken = true;
+    }
+    const due = wifi_hw_service_deadline(0);
+    if (!woken && !(due && get_time() >= due))
+        return;
+    ++passes;
+    woken = false;
+    if (wifi_hw_service(0, 32))
+        woken = true;
+}
 
 void run(uint ms)
 {
     for (const begun = get_time(); get_time() - begun < ms.msecs;)
-        wifi_hw_service(0, 32);
+        step();
 }
 
 void run_until(bool function() nothrow @nogc done)
@@ -70,7 +101,7 @@ void run_until(bool function() nothrow @nogc done)
     for (const begun = get_time(); !done();)
     {
         assert(get_time() - begun < 5000.msecs, "the driver is stuck");
-        wifi_hw_service(0, 32);
+        step();
     }
 }
 
@@ -232,8 +263,119 @@ void scan_during_open()
     run_until(&idle);
 }
 
+void rests_when_idle()
+{
+    start_second();
+    run_until(() => wifi_hw_get_channel(0) == 6);
+    run(1000);
+    passes = 0;
+    run(3000);
+    assert(!passes, "an access point without clients");
+    run_until(&idle);
+
+    start_station();
+    run_until(&online);
+    run(16_000);    // it waits 15 s for an address
+    passes = 0;
+    run(3000);
+    assert(!passes, "a joined station");
+    run_until(&idle);
+}
+
+/// The old entry point reports nothing, so it has to ask for the pass that a task's work calls for.
+void one_poll_at_a_time()
+{
+    __gshared Semaphore gate = Semaphore(1, 0);
+    __gshared bool done;
+    extern(C) static void waiter(void*) nothrow @nogc
+    {
+        done = semaphore_wait(&gate, -1);
+    }
+    extern(C) static void giver(void*) nothrow @nogc
+    {
+        semaphore_signal(&gate);
+    }
+    ble_woken = false;
+    assert(task_create(&waiter, "waiter", 16 * 1024, null, 9) && task_create(&giver, "giver", 16 * 1024, null, 0));
+    while (!done)
+    {
+        assert(ble_woken, "nothing asks for the pass");
+        ble_woken = false;
+        ble_hw_poll(0);
+    }
+}
+
+/// A command finds no page, and nothing but a freed page can send it.
+void bluetooth_waits_for_a_page()
+{
+    page_pool_wake_hook(() { page_freed = true; });
+    BLEConfig config;
+    assert(ble_hw_open(0, config));
+    ble_hw_set_ready_callback(() { ble_woken = true; });
+    run_until(() => !ble_hw_starting(0));
+    assert(!ble_hw_failed(0));
+    run(20);
+    one_poll_at_a_time();
+
+    Page* held;
+    exhausted = true;
+    while (auto page = page_alloc(16))
+    {
+        page.next = held;
+        held = page;
+    }
+    __gshared uint before;
+    before = commands;
+    BLEScanConfig scan;
+    assert(ble_hw_scan_start(0, scan));
+    run(300);
+    assert(commands == before && !ble_woken);
+    // One for the command and one for its answer.
+    foreach (_; 0 .. 2)
+    {
+        auto page = held;
+        held = page.next;
+        page.next = null;
+        page_free(page);
+    }
+    run_until(() => commands == before + 2);
+    exhausted = false;
+    while (held)
+    {
+        auto page = held;
+        held = page.next;
+        page.next = null;
+        page_free(page);
+    }
+    run_until(() => ble_hw_stop(0));
+    ble_hw_close(0);
+}
+
 
 extern(C):
+
+int bk7258_ble_received(const(ubyte)* packet, ushort length);
+
+int bk7258_ble_start() => 0;
+int bk7258_ble_stop() => 0;
+
+int bk_ble_hci_raw_to_controller(const(ubyte)* packet, ushort length)
+{
+    assert(packet[0] == 1 && length == packet[3] + 4);
+    ++commands;
+    // Command complete, with the 27-byte buffers of a controller that holds four packets, or an address.
+    const uint op = packet[1] | packet[2] << 8;
+    ubyte[13] reply = [4, 0x0e, 0, 1, packet[1], packet[2], 0, 1, 2, 3, 4, 5, 6];
+    uint extra = op == 0x1009 ? 6 : 0;
+    if (op == 0x2002)
+    {
+        static immutable ubyte[3] buffers = [27, 0, 4];
+        reply[7 .. 10] = buffers;
+        extra = buffers.length;
+    }
+    reply[2] = cast(ubyte)(4 + extra);
+    return bk7258_ble_received(reply.ptr, cast(ushort)(7 + extra));
+}
 
 void urt_four_address_heard(ubyte peer, bool encrypted);
 bool urt_ignores_broadcast(ubyte peer, const(ubyte)* source);

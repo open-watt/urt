@@ -6,7 +6,7 @@ import urt.driver.bk7258.wlan_ap : ap_busy;
 import urt.driver.bk7258.wlan_link : Frames, mac_address;
 import urt.driver.bk7258.wlan_sta : sta_busy;
 import urt.driver.bk7258.wpan : wifi_uses_radio;
-import urt.driver.vendor_tasks : task_create, task_sleep;
+import urt.driver.vendor_tasks : task_create, task_sleep, wait_for;
 import urt.driver.wifi;
 import urt.log;
 import urt.mem : memcpy;
@@ -46,8 +46,7 @@ ubyte monitor_channel()
 /// Waits until the monitor has left the channel to the networks. The MAC only lets it choose while it is alone.
 void await_monitor()
 {
-    while (holding)
-        task_sleep(5);
+    wait_for(-1, () => !holding);
 }
 
 bool deliver_raw(ref size_t budget)
@@ -89,22 +88,40 @@ __gshared WifiRawRxCallback receiver;
 __gshared Frames captured;
 __gshared uint drops;
 __gshared ubyte wanted, tuned;
-__gshared bool active, holding;
+__gshared bool active, holding, listening;
 
 extern(C) int bk7258_wlan_tap(bool on);
 extern(C) int bk7258_wlan_tune(const(ubyte)* mac, ubyte channel);
 extern(C) int bk7258_wlan_untune();
+
+/// The channel to hold now, 0 while the networks have the radio.
+ubyte free_channel()
+    => !receiver || ap_busy() || sta_busy() || scan_busy() ? 0 : wanted;
+
+/// Whether the state is not yet the requested one.
+bool unfinished()
+{
+    const channel = free_channel();
+    return !receiver || !listening || (holding ? !tuned || tuned != channel : channel != 0);
+}
 
 
 extern(C):
 
 void bk7258_monitor_task(void*)
 {
-    bool listening, failing;
+    enum int retry_ms = 100;
+    bool failing;
+    listening = false;
     wifi_uses_radio(true);
     while (true)
     {
-        const channel = !receiver || ap_busy() || sta_busy() || scan_busy() ? 0 : wanted;
+        if (!unfinished())
+        {
+            failing = false;
+            wait_for(-1, () => unfinished());
+        }
+        const channel = free_channel();
         int result;
         if (holding && (!tuned || tuned != channel))
         {
@@ -126,21 +143,19 @@ void bk7258_monitor_task(void*)
             if (!result)
                 tuned = channel;
         }
-        else if (!receiver)
+        else
         {
             listening = false;
             result = bk7258_wlan_tap(false);
             if (!result && !receiver)
                 break;
         }
-        else
-            failing = false;
-        if (result && !failing)
-        {
+        if (!result)
+            continue;
+        if (!failing)
             log_error("wlan", "monitor is retrying after error ", result);
-            failing = true;
-        }
-        task_sleep(failing ? 100 : 5);
+        failing = true;
+        task_sleep(retry_ms);
     }
     wifi_uses_radio(false);
     active = false;

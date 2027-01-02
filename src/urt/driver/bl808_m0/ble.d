@@ -96,7 +96,8 @@ MonoTime ble_hw_service_deadline(uint port)
 
 void ble_hw_poll(uint port)
 {
-    ble_hw_service(port, 32);
+    if (ble_hw_service(port, 32))
+        ble_signal_ready();
 }
 
 bool ble_hw_scan_start(uint port, ref const BLEScanConfig cfg)
@@ -183,7 +184,7 @@ package void controller_received(const(ubyte)[] packet, bool advert)
         {
             rx_used = 0;
             phase = Phase.running;
-            host_start(&send);
+            host_start(&send, null, null, &ble_signal_ready);
             // Leaves the shared antenna to Wi-Fi for beacons and association.
             host_scan_limit(100, 10);
         }

@@ -1160,9 +1160,26 @@ extern(C) bool __wrap_mm_check_beacon(rx_header* frame, void* vif, void* sta, ui
     return keep;
 }
 
+extern(C) __gshared uint trial_all;
+extern(C) __gshared uint trial_rx_count;
+extern(C) __gshared uint[4][64] trial_rx;
+
 extern(C) int __wrap_rxu_cntrl_frame_handle(rx_descriptor* frame)
 {
     rx_header* header = frame.header;
+    {
+        import urt.driver.bl618.timer : mtime_read, mtime_freq_hz;
+        const(ubyte)* d = header.payload.start;
+        ++trial_all;
+        if ((d[0] & 0x0C) == 8 || (d[0] & 0xF0) != 0x80)
+        {
+            auto t = &trial_rx[trial_rx_count++ & 63];
+            (*t)[0] = cast(uint)(mtime_read() / (mtime_freq_hz / 1000));
+            (*t)[1] = header.status;
+            (*t)[2] = header.length << 16 | d[1] << 8 | d[0];
+            (*t)[3] = d[22] | d[23] << 8 | d[4] << 16 | d[9] << 24;
+        }
+    }
     bool captured = header is _captured_beacon;
     _captured_beacon = null;
     if (!_raw_rx_cb || !(header.status & rx_status_success))
@@ -1721,7 +1738,7 @@ private void update_rx_filter()
         return;
     uint filter = mm_env.host_filter;
     if (!_wide_rx_filter || filter != _wide_rx_filter)
-        _normal_rx_filter = filter;
+        _normal_rx_filter = filter | 1 << 11;
     _wide_rx_filter = _raw_rx_cb ? _normal_rx_filter | every_network | every_address | all_management | all_data : 0;
     uint wanted = _wide_rx_filter ? _wide_rx_filter : _normal_rx_filter;
     if (wanted == filter)

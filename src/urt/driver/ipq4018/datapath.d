@@ -37,7 +37,7 @@ bool start_dma()
     // RouterBOOT 6.45.9 offsets 0x1294..0x1396; bit 16 latches both bases.
     dma_write(tx_control, 0x0100_0105);
     dma_write(0xa14, 0x1008);
-    dma_write(rx_control, 2);
+    dma_write(rx_control, 0);
     dma_write(tx_ring_base, dma_address(_tx_ring));
     const indices = dma_read(tx_index);
     const head = indices >> 16;
@@ -70,7 +70,7 @@ bool start_dma()
     irq_line_enable(rx_irq);
     dma_write(rx_irq_mask, 1);
     dma_write(tx_control, 0x0100_0105 | tx_enable);
-    dma_write(rx_control, 2 | rx_enable);
+    dma_write(rx_control, rx_enable);
     return true;
 }
 
@@ -122,7 +122,7 @@ bool transmit(const ref GenericTimer, uint port, scope const(ubyte)[] frame)
     const length = frame.length < 60 ? 60 : frame.length;
     buffer[frame.length .. length] = 0;
     dma_prepare_tx(buffer.ptr, length);
-    _tx_ring[head] = TxDescriptor(cast(ushort)length, 0, tx_eop, dma_address(buffer.ptr), 1u << (tx_port_shift + port));
+    _tx_ring[head] = TxDescriptor(cast(ushort)length, 0, tx_eop, dma_address(buffer.ptr), tx_from_cpu | (1u << (tx_port_shift + port)));
     barrier();
     dma_write(tx_software_consumer, consumer);
     dma_write(tx_index, (indices & 0xffff_0000) | next);
@@ -144,7 +144,7 @@ enum uint rss_priority = 0x820, rss_table = 0x840, rss_default = 0x890, rss_type
 enum uint rx_ring_base = 0x950, rx_index = 0x9b0;
 enum uint rx_ring_size = 0xa10, rx_control = 0xa18;
 enum uint tx_enable = 1 << 5, rx_enable = 1 << 8;
-enum uint tx_eop = 1u << 31, tx_port_shift = 18;
+enum uint tx_eop = 1u << 31, tx_port_shift = 18, tx_from_cpu = 1 << 25;
 enum uint rx_header_bytes = 16, buffer_bytes = 2048;
 enum uint tx_count = 16, rx_count = 32;
 static assert(buffer_bytes % dma_buffer_alignment == 0);

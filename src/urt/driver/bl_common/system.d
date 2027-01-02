@@ -45,6 +45,14 @@ extern(C) void sys_init()
     {
         import urt.driver.bl_common.uart : uart0_early_init;
         uart0_early_init(23, 22, 2_000_000);
+        {
+            import core.volatile : volatileLoad;
+            const v = volatileLoad(cast(uint*)0x2000_0170);
+            char[14] line = "CLK 00000000\r\n";
+            foreach (d; 0 .. 8)
+                line[11 - d] = "0123456789abcdef"[v >> d * 4 & 15];
+            uart0_hw_puts(line[]);
+        }
         version (BL618WifiTrace)
         {
             import urt.driver.bl618.wifi_trace : trace_init;

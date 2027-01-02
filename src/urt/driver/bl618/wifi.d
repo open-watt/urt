@@ -199,7 +199,29 @@ bool wifi_hw_get_sta_link_info(ubyte port, ref WifiStaLinkInfo info)
     info.band = WifiBand._2_4ghz;
     return true;
 }
-bool wifi_hw_set_tx_power(ubyte port, byte power) => power == 0;
+// TEST ONLY: 3 switches the flash clock; 2 and 3 print it
+bool wifi_hw_set_tx_power(ubyte port, byte power)
+{
+    import core.volatile : volatileLoad;
+    import urt.driver.bl_common.flash : flash_clock_80m;
+    import urt.driver.bl_common.uart : uart0_hw_puts;
+    if (power == 3)
+    {
+        import urt.driver.irq : irq_critical;
+        auto guard = irq_critical();
+        flash_clock_80m();
+    }
+    if (power == 2 || power == 3)
+    {
+        const v = volatileLoad(cast(uint*)0x2000_0170);
+        char[14] line = "CLK 00000000\r\n";
+        foreach (d; 0 .. 8)
+            line[11 - d] = "0123456789abcdef"[v >> d * 4 & 15];
+        uart0_hw_puts(line[]);
+        return true;
+    }
+    return power == 0;
+}
 
 bool wifi_hw_get_capability(ubyte port, WifiBand band, ref WifiCapability caps)
 {

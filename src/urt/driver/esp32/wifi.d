@@ -229,17 +229,46 @@ size_t wifi_hw_ap_get_clients(uint port, WifiStaInfo[] buf)
 
 bool wifi_hw_scan_start(uint port, ref const WifiScanConfig cfg)
 {
-    assert(false, "TODO: esp_wifi_scan_start");
+    if (!_opened || _scan != Scan.idle || cfg.ssid.length || cfg.bssid != typeof(cfg.bssid).init || cfg.band != WifiBand.any)
+        return false;
+    if (!urt_wifi_scan_start(cfg.channel, cfg.passive, cfg.dwell_ms))
+        return false;
+    _scan = Scan.running;
+    _scan_finish = &scan_finish;
+    return true;
 }
 
 void wifi_hw_scan_stop(uint port)
 {
-    assert(false, "TODO: esp_wifi_scan_stop");
+    if (_scan == Scan.idle || _scan == Scan.stopping)
+        return;
+    // A successful stop posts SCAN_DONE. If refused, the running scan
+    // still owns the list until its original completion arrives.
+    _scan = esp_wifi_scan_stop() == ESP_OK ? Scan.stopping : Scan.cancelled;
 }
 
 size_t wifi_hw_scan_get_results(uint port, WifiScanResult[] buf)
 {
-    assert(false, "TODO: esp_wifi_scan_get_ap_records");
+    // Reading the list empties it, so leave it alone until it all fits.
+    ushort count;
+    if (esp_wifi_scan_get_ap_num(&count) != ESP_OK)
+        return 0;
+    if (count > buf.length)
+        return count;
+    foreach (i, ref r; buf[0 .. count])
+    {
+        ubyte auth, bandwidth;
+        if (urt_wifi_scan_next(r.bssid.ptr, cast(ubyte*)r.ssid_buf.ptr, &r.channel, &r.rssi, &auth, &bandwidth) == 0)
+            return i;
+        r.ssid_len = 0;
+        while (r.ssid_len < r.ssid_buf.length && r.ssid_buf[r.ssid_len])
+            ++r.ssid_len;
+        r.auth = auth < scan_auth.length ? scan_auth[auth] : WifiAuth.unknown;
+        r.band = r.channel > 14 ? WifiBand._5ghz : WifiBand._2_4ghz;
+        r.bandwidth = bandwidth >= WIFI_BW160 ? WifiBandwidth.bw_160mhz : bandwidth ? cast(WifiBandwidth)(bandwidth - WIFI_BW20) : WifiBandwidth.bw_20mhz;
+    }
+    esp_wifi_clear_ap_list();
+    return count;
 }
 
 // Frame TX/RX
@@ -556,8 +585,32 @@ bool wifi_hw_service(uint port, size_t budget)
 
 private:
 
+enum Scan : ubyte { idle, running, stopping, cancelled }
+__gshared Scan _scan;
+// One scan at a time. Its sole completion must survive a full event queue.
+shared int _scan_done;
+// Set by the first scan, so an image that never scans doesn't link this code.
+__gshared bool function(Wifi wifi) nothrow @nogc _scan_finish;
+
+bool scan_finish(Wifi wifi)
+{
+    int done = atomicLoad!(MemoryOrder.acquire)(_scan_done);
+    if (!done)
+        return false;
+    atomicStore!(MemoryOrder.release)(_scan_done, 0);
+    bool deliver = _scan == Scan.running && _event_cb !is null;
+    _scan = Scan.idle;
+    if (!deliver || done != 1)
+        esp_wifi_clear_ap_list();
+    if (deliver)
+        _event_cb(wifi, done == 1 ? WifiEvent.scan_done : WifiEvent.scan_failed, null);
+    return true;
+}
+
 bool dispatch_one_event(Wifi wifi)
 {
+    if (_scan_finish && _scan_finish(wifi))
+        return true;
     uint tail = atomicLoad!(MemoryOrder.relaxed)(_wifi_evt_tail);
     if (tail == atomicLoad!(MemoryOrder.acquire)(_wifi_evt_head))
         return false;
@@ -636,6 +689,7 @@ enum : int
 // ESP-IDF event IDs (from esp_wifi_types.h)
 enum : int
 {
+    WIFI_EVENT_SCAN_DONE          = 1,
     WIFI_EVENT_STA_START          = 2,
     WIFI_EVENT_STA_STOP           = 3,
     WIFI_EVENT_STA_CONNECTED      = 4,
@@ -687,6 +741,13 @@ enum : int
     WIFI_PHY_MODE_HE20  = 6,
     WIFI_PHY_MODE_VHT20 = 7,
 }
+
+// Indexed by wifi_auth_mode_t, checked in idf_shim.c.
+immutable WifiAuth[15] scan_auth = [
+    WifiAuth.open, WifiAuth.wep, WifiAuth.wpa_psk, WifiAuth.wpa2_psk, WifiAuth.wpa_wpa2_psk, WifiAuth.wpa2_enterprise,
+    WifiAuth.wpa3_psk, WifiAuth.wpa2_wpa3_psk, WifiAuth.unknown, WifiAuth.owe, WifiAuth.wpa3_enterprise,
+    WifiAuth.unknown, WifiAuth.unknown, WifiAuth.unknown, WifiAuth.wpa3_enterprise
+];
 
 __gshared bool _opened;
 __gshared WifiEventCallback _event_cb;
@@ -768,6 +829,8 @@ shared uint _wifi_raw_rx_drops;
 
 void reset_queues() nothrow @nogc
 {
+    _scan = Scan.idle;
+    atomicStore!(MemoryOrder.relaxed)(_scan_done, 0);
     atomicFetchAdd!(MemoryOrder.acq_rel)(_queue_generation, 1u);
     atomicStore!(MemoryOrder.relaxed)(_wifi_evt_head, 0u);
     atomicStore!(MemoryOrder.relaxed)(_wifi_evt_tail, 0u);
@@ -796,7 +859,8 @@ void reset_queues() nothrow @nogc
 
 bool queues_pending() nothrow @nogc
 {
-    return atomicLoad!(MemoryOrder.acquire)(_wifi_evt_head) !=
+    return atomicLoad!(MemoryOrder.acquire)(_scan_done) != 0 ||
+           atomicLoad!(MemoryOrder.acquire)(_wifi_evt_head) !=
                atomicLoad!(MemoryOrder.relaxed)(_wifi_evt_tail) ||
            atomicLoad!(MemoryOrder.acquire)(_wifi_rx_head) !=
                atomicLoad!(MemoryOrder.relaxed)(_wifi_rx_tail) ||
@@ -859,6 +923,11 @@ extern(C) void sta_event_trampoline(int event_id, void* event_data, int data_len
         push_wifi_evt(WifiEvent.sta_started);
     else if (event_id == WIFI_EVENT_STA_STOP)
         push_wifi_evt(WifiEvent.sta_stopped);
+    else if (event_id == WIFI_EVENT_SCAN_DONE)
+    {
+        atomicStore!(MemoryOrder.release)(_scan_done, data_len ? 2 : 1);
+        notify_ready();
+    }
     else if (_sta_ops)
         _sta_ops.link_event(event_id, event_data, data_len);
 }
@@ -1093,6 +1162,8 @@ extern(C) nothrow @nogc
     int urt_wifi_set_channel(int primary, int secondary);
     int urt_wifi_raw_tx(int ifx, const(ubyte)* frame, int len, int en_sys_seq);
     int urt_wifi_sta_get_ap_info(ubyte* bssid, int* rssi);
+    int urt_wifi_scan_start(ubyte channel, ubyte passive, ushort dwell_ms);
+    int urt_wifi_scan_next(ubyte* bssid, ubyte* ssid, ubyte* channel, byte* rssi, ubyte* auth, ubyte* bandwidth);
 }
 
 // Direct ESP-IDF calls
@@ -1104,6 +1175,9 @@ extern(C) nothrow @nogc
     int esp_wifi_stop();
     int esp_wifi_connect();
     int esp_wifi_disconnect();
+    int esp_wifi_scan_stop();
+    int esp_wifi_scan_get_ap_num(ushort* number);
+    int esp_wifi_clear_ap_list();
     int esp_wifi_set_max_tx_power(byte power);
     int esp_wifi_set_band_mode(int band_mode);
     int esp_wifi_get_channel(ubyte* primary, int* second);

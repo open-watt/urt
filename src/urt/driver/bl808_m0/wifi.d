@@ -5,7 +5,7 @@ version (BL808_M0):
 import urt.driver.bl808_m0.bl_ops;
 import urt.driver.bl808_m0.wifi_lmac;
 import urt.driver.bl808_m0.wifi_pm;
-version (WifiMacOwn) import urt.driver.bl808_m0.wifi_radio : radio_message, radio_sent;
+version (WifiMacOwn) import urt.driver.bl808_m0.wifi_radio : announcement_sent, radio_message, radio_sent;
 import urt.driver.bl808_m0.wifi_wpa;
 import urt.attribute : fast_data, section;
 import urt.driver.vendor_tasks : next_task_deadline, service_tasks, Task, task_create;
@@ -1114,6 +1114,8 @@ extern(C) void bl_tpc_update_power_rate_11g(byte* power_rate_table);
 extern(C) void bl_tpc_update_power_rate_11n(byte* power_rate_table);
 void _wifi_mac_irq_thunk(uint /+irq+/) @nogc nothrow
 {
+    version (WifiMacOwn)
+        announcement_sent();
     mac_irq();
     library_wake();
 }

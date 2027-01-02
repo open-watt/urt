@@ -15,6 +15,7 @@ import urt.driver.bl808_m0.rates : RateChoice;
 import urt.driver.bl808_m0.wifi;
 import urt.driver.bl808_m0.wifi_lmac;
 import urt.driver.bl808_m0.wifi_wpa : wpa_funcs;
+import urt.driver.irq : irq_critical;
 import urt.driver.riscv.csr : irq_disable, irq_enable;
 import urt.driver.vendor_tasks : task_notify;
 import urt.driver.wifi : WifiApi, WifiBandwidth, WifiReadyCallback, WifiScanConfig;
@@ -46,6 +47,30 @@ void wifi_hw_set_ready_callback(WifiReadyCallback callback)
 
 ref WifiRadio wifi_radio(uint)
     => _radio;
+
+/// For the radio that shares the receiver, from its interrupt. Sends nothing new, and calls back the moment the other stations know
+/// to wait this long, or when they can't be told. That may be from an interrupt. Returns false when there is nobody to tell.
+bool wifi_pause(ushort microseconds, void function() nothrow @nogc told)
+{
+    if (!_radio.running || !_radio.on_air)
+        return false;
+    _pause = microseconds;
+    _told = told;
+    _holding = true;
+    if (announcement_over())
+        _announcement = null;       // meant for an earlier pause
+    wifi_signal_ready();
+    return true;
+}
+
+/// The pause begins, whether or not the others were told, or ends.
+void wifi_hold(bool on)
+{
+    _pause = 0;
+    _holding = on;
+    if (!on)
+        wifi_signal_ready();
+}
 
 struct WifiRadio
 {
@@ -134,6 +159,7 @@ nothrow @nogc:
         }
         filter();
         pump();
+        announce_pause();
         report_sent();
         deliver();
         if (running && _links[station_link].beacons_lost)
@@ -410,13 +436,17 @@ nothrow @nogc:
             return false;
         auto request = cast(ScanRequest*)ke_msg_alloc(scan_request, TASK_SCAN, task_host, ScanRequest.sizeof);
         *request = ScanRequest.init;
-        foreach (ubyte number; 1 .. 14)
+        // Beside 802.15.4 the radio is deaf to Wi-Fi half the time, and one visit to a channel can miss a network.
+        foreach (visit; 0 .. library_used_by(LibraryUser.wpan) ? 2 : 1)
         {
-            if (config.channel && number != config.channel)
-                continue;
-            const limit = _settings.region.limit(number);
-            if (limit.dbm)
-                request.channels[request.channel_count++] = ScanRequest.Channel(frequency(number), 0, config.passive || limit.quiet, limit.dbm);
+            foreach (ubyte number; 1 .. 14)
+            {
+                if (config.channel && number != config.channel)
+                    continue;
+                const limit = _settings.region.limit(number);
+                if (limit.dbm)
+                    request.channels[request.channel_count++] = ScanRequest.Channel(frequency(number), 0, config.passive || limit.quiet, limit.dbm);
+            }
         }
         if (!request.channel_count)
         {
@@ -497,6 +527,7 @@ private:
         ++_life;
         foreach (ref given; _given)
             given.frame = none;
+        _announcement = null;
         _links[] = Link.init;
         _peers[] = Peer.init;
         _step_first = _step_count = 0;
@@ -1033,12 +1064,12 @@ private:
     {
         bool data_full, management_full;
         foreach (ubyte i, ref link; _links)
-            if (link.beacon_due && link.active)
+            if (link.beacon_due && link.active && !_holding)
                 link.beacon_due = !give_beacon(i);
         each_waiting((ubyte slot, ref Frame frame) {
             Link* link = &_links[frame.link];
             const vif = _links[carrier_of(frame.link)].vif;
-            if (vif == none || !txl_cntrl_tx_check(&vif_info_tab[vif]))
+            if (_holding || vif == none || !txl_cntrl_tx_check(&vif_info_tab[vif]))
                 return State.waiting;
             if (frame.to == nobody)
             {
@@ -1079,11 +1110,57 @@ private:
         return txl_frame_push(descriptor, 3) ? State.given : State.done;
     }
 
+    bool on_air() const
+    {
+        foreach (ref const link; _links)
+            if (link.raised && link.index != monitor_link)
+                return true;
+        return false;
+    }
+
     void* context(ubyte index) const
         => cast(void*)cast(size_t)(_life << 8 | index);
 
     bool is_current(const void* context) const
         => cast(uint)cast(size_t)context >> 8 == (_life & 0xFF_FFFF);
+
+    // A clear-to-send frame to this radio's own address makes every station in range wait.
+    void announce_pause()
+    {
+        ushort length;
+        {
+            auto guard = irq_critical();
+            length = _pause;
+            _pause = 0;
+            // One that could not go out in time for its own pause serves this one.
+            if (!length || _announcement)
+                return;
+        }
+        foreach (ref const link; _links)
+        {
+            if (!link.raised || link.vif == none || !txl_cntrl_tx_check(&vif_info_tab[link.vif]))
+                continue;
+            ubyte[10] frame = [0xc4, 0, cast(ubyte)length, length >> 8, 0, 0, 0, 0, 0, 0];
+            frame[4 .. 10] = _default_mac;
+            TxDescriptor* descriptor = library_frame(frame, link.vif);
+            if (!descriptor)
+                break;
+            descriptor.sent = &pause_announced;
+            descriptor.sent_context = descriptor.hardware;
+            // txl_frame_push would wait for an acknowledgement, and the hardware would write its own duration.
+            descriptor.hardware.next_frame = descriptor.hardware.next_part = 0;
+            descriptor.hardware.acknowledge = 0;
+            descriptor.hardware.control = keep_duration;
+            descriptor.hardware.status = 0;
+            _announcement = descriptor.hardware;
+            if (!txl_cntrl_push_int(descriptor, 3))
+                pause_announced(descriptor.hardware, 0);
+            return;
+        }
+        auto guard = irq_critical();
+        if (!_pause)
+            _told();
+    }
 
     TxDescriptor* library_frame(scope const(ubyte)[] data, ubyte vif)
     {
@@ -1494,6 +1571,13 @@ void radio_sent(void* host_id)
     foreach (i, ref slot; _tx_slots)
         if (&slot.pb == host_id && slot.used)
             return _radio.data_sent(i);
+}
+
+// From the Wi-Fi interrupt, because the other stations wait from this moment on.
+void announcement_sent()
+{
+    if (announcement_over())
+        end_announcement();
 }
 
 
@@ -1915,11 +1999,21 @@ static assert(TxConfirm.status.offsetof == 16);
 struct TxHardware
 {
     TxConfirm* confirm;
-    uint[4] unused;
+    uint magic;
+    uint next_frame;
+    uint next_part;
+    uint unused;
     uint start;
     uint end;
     uint length;
+    uint[6] unused2;
+    uint acknowledge;
+    uint control;
+    uint status;
 }
+static assert(TxHardware.acknowledge.offsetof == 56);
+
+enum uint keep_duration = 1 << 28;
 
 struct TxDescriptor
 {
@@ -2012,6 +2106,21 @@ static assert(ScanRequest.channel_count.offsetof == 307 && ScanRequest.duration.
 
 __gshared WifiRadio _radio = void;      // zeros until start(), so that 5 KB of initial values stay out of flash
 
+// Shared with the interrupts of both radios.
+__gshared ushort _pause;
+__gshared void function() nothrow @nogc _told;
+__gshared bool _holding;
+__gshared TxHardware* _announcement;        // the library still has it
+
+bool announcement_over()
+    => _announcement && volatileLoad(&_announcement.status) & 1u << 31;
+
+void end_announcement()
+{
+    _announcement = null;
+    _told();
+}
+
 // The only requests for other tasks that the host sends while it starts the library.
 immutable HandlerEntry[2] _config_handlers = [
     HandlerEntry(config_request, &accept),
@@ -2048,6 +2157,7 @@ extern(C)
     void txl_cfm_push(TxDescriptor* frame, uint status, uint queue);
     TxDescriptor* txl_frame_get(uint length);
     bool txl_frame_push(TxDescriptor* frame, ubyte queue);
+    bool txl_cntrl_push_int(TxDescriptor* frame, ubyte queue);
 
     int accept(ushort id, void*, ubyte to, ubyte from)
     {
@@ -2069,6 +2179,15 @@ extern(C)
         const slot = cast(ubyte)cast(size_t)context;
         if (_radio.is_current(context) && _radio._frames[slot].state == State.given)
             _radio.finish(slot, (status & 1 << 23) != 0);
+    }
+
+    void pause_announced(void* context, uint)
+    {
+        // The library leaves this to the next frame in this buffer.
+        (cast(TxHardware*)context).control = 0;
+        auto guard = irq_critical();
+        if (context is _announcement)
+            end_announcement();
     }
 
     void beacon_sent(void* context, uint)

@@ -34,6 +34,7 @@ bool ess_init()
         write(reserved_table + 16 * last + 8, reserved_valid);
     }
     // Without this the switch ignores the jack a transmit descriptor names, and looks the address up instead.
+    write(cpu_header_ctrl, 0);
     update(cpu_header_ctrl, header_rx, header_rx_all);
     update(fw_ctrl0, 0, cpu_port_enable);
     write(fw_ctrl1, all_ports * 0x0101_0101);

@@ -8,7 +8,7 @@ version (BL618Wpan):
 import core.volatile : volatileLoad, volatileStore;
 import urt.driver.bl618.wifi : wifi_in_use;
 import urt.driver.bl618.wifi_probe : radio_ready, share_radio, start_radio;
-import urt.driver.bl618.wifi_rtos : service_radio_tasks;
+import urt.driver.bl618.wifi_rtos : earliest, Radio, radio_tasks_deadline, service_radio_tasks, set_wake, wake;
 import urt.driver.bl_common.identity : chip_mac_address;
 import urt.driver.irq : irq_critical, irq_handler_set, irq_line_disable, irq_line_enable;
 import urt.driver.timer : oneshot_set, timer_cancel, TimerRequest;
@@ -55,7 +55,7 @@ void wpan_hw_close(uint port)
         listen(false);
         lmac154_disable1stStack();
     }
-    opened = up = transmitting = done = wifi_idle = false;
+    opened = up = transmitting = done = false;
     received = null;
     completed = null;
     clear_queue();
@@ -187,8 +187,7 @@ void wpan_hw_set_tx_callback(uint port, WpanTxCallback cb)
 
 void wpan_hw_set_ready_callback(WpanReadyCallback cb)
 {
-    ready = cb;
-    signal();
+    set_wake(Radio.wpan, cb);
 }
 
 uint wpan_hw_take_rx_drops(uint port)
@@ -205,24 +204,25 @@ bool wpan_hw_service(uint port, size_t budget)
 {
     if (port || !opened || failed || servicing)
         return false;
+    const waiting = !service_radio_tasks();
     if (!up)
     {
-        service_radio_tasks();
-        if (radio_ready())
-            start();
-        else if (get_time() - began > 3.seconds)
+        if (!radio_ready())
         {
-            log_error("wpan", "radio did not start");
-            failed = true;
+            if (get_time() - began >= start_limit)
+            {
+                log_error("wpan", "radio did not start");
+                failed = true;
+            }
+            return false;
         }
-        return !up && !failed;
+        start();
     }
 
-    if (wifi_idle && !wifi_in_use())
-    {
-        wifi_idle = false;
+    // Idle Wi-Fi turns the shared analog part off. Its library also idles for a moment to change a setting, and waking
+    // it then would leave it dead, but that change is finished once its tasks have nothing left to do.
+    if (waiting && ke_state_get(wifi_mac_task) == wifi_mac_idle)
         mm_active();
-    }
     servicing = true;
     scope(exit) servicing = false;
     for (; up && budget; --budget)
@@ -231,15 +231,37 @@ bool wpan_hw_service(uint port, size_t budget)
     return up && (done || head != tail);
 }
 
+MonoTime wpan_hw_service_deadline(uint port)
+{
+    if (port || !opened || failed)
+        return MonoTime.init;
+    const next = radio_tasks_deadline();
+    return up ? next : earliest(next, began + start_limit);
+}
+
+/// Starts sharing the analog part by turns when Wi-Fi comes into use.
+package void begin_turns()
+{
+    auto guard = irq_critical();
+    if (!up || !listening || !wifi_in_use())
+        return;
+    turn_began = get_time().ticks;
+    oneshot_set(turn, turn_began + own_turn, &take_turn);
+}
+
 
 private:
 
 enum uint irq_line = 64;
+enum ushort wifi_mac_task = 0;
+enum int wifi_mac_idle = 0;
 enum uint interrupt_causes = 0x2C00_0030;
 enum uint send_stopped = 1 << 26 | 1 << 27 | 1u << 31;
 enum uint symbol_clock = 0x2C00_0040, frame_started = 0x2C00_0050;  // in symbols of 16 us
 enum uint longest_frame = 280, longest_ack = 50;                    // symbols, with some to spare
 enum uint wifi_turn = 5000, own_turn = 8000, longest_exchange = 4800;   // us
+enum uint symbol = 16;              // us
+enum start_limit = 3.seconds;
 enum byte max_power = 14;           // dBm
 enum uint max_backoffs = 4;         // macMaxCsmaBackoffs
 enum ubyte fcf_ack_request = 1 << 5, fcf_version = 3 << 4, fcf_version_2015 = 2 << 4;
@@ -295,11 +317,10 @@ struct Slot
 __gshared
 {
     WpanConfig config;
-    bool opened, up, failed, servicing, wifi_idle;
+    bool opened, up, failed, servicing;
     MonoTime began;
     WpanRxCallback received;
     WpanTxCallback completed;
-    WpanReadyCallback ready;
     Transmission transmission;
     uint[(wpan_max_frame + 3) / 4] outgoing;
 
@@ -336,14 +357,12 @@ void start()
     lmac154_registerEventCallback(0, &on_received);
     lmac154_enable1stStack();
     up = true;
-    wifi_idle = true;
     configure(0);
     if (config.tx_power)
         lmac154_setTxPower(config.tx_power);
     listening = true;
     tune();
-    turn_began = get_time().ticks;
-    oneshot_set(turn, get_time().ticks + own_turn, &take_turn);
+    begin_turns();
     irq_line_enable(irq_line);
 }
 
@@ -360,35 +379,42 @@ void listen(bool on)
 
 void take_turn(void*)
 {
+    if (listening && !wifi_in_use())
+        return;
     const now = get_time().ticks;
-    if (listening && wifi_in_use())
+    uint length = own_turn;
+    if (listening)
     {
-        if (occupied() && now - turn_began < own_turn + longest_exchange)
+        const busy = busy_for();
+        if (busy && now - turn_began < own_turn + longest_exchange)
         {
-            oneshot_set(turn, now + 200, &take_turn);
+            oneshot_set(turn, now + busy * symbol, &take_turn);
             return;
         }
-        listening = false;
         listen(false);
         // Turns of a fixed length would fall in step with a device that sends at regular times, and never hear it.
         random = random * 1_103_515_245 + 12_345;
-        oneshot_set(turn, now + wifi_turn + (random >> 16 & 2047), &take_turn);
-        return;
+        length = wifi_turn + (random >> 16 & 2047);
     }
-    if (!listening)
+    else
+    {
         listen(true);
-    listening = true;
-    turn_began = now;
-    oneshot_set(turn, now + own_turn, &take_turn);
+        turn_began = now;
+    }
+    listening = !listening;
+    oneshot_set(turn, now + length, &take_turn);
 }
 
-// Whether a frame is arriving, being acknowledged or being sent.
-bool occupied()
+// The most symbols that the frame now arriving, being acknowledged or being sent can still take.
+uint busy_for()
 {
+    if (transmitting)
+        return longest_frame + longest_ack;
     const clock = volatileLoad(cast(uint*)symbol_clock);
     const started = volatileLoad(cast(uint*)frame_started);
-    return transmitting || clock - received_at < longest_ack ||
-        (cast(int)(started - received_at) > 0 && clock - started < longest_frame);
+    if (clock - received_at < longest_ack)
+        return longest_ack - (clock - received_at);
+    return cast(int)(started - received_at) > 0 && clock - started < longest_frame ? longest_frame - (clock - started) : 0;
 }
 
 // A send that the arbiter stops holds the analog part, which leaves Wi-Fi and 802.15.4 deaf until the send is reset.
@@ -400,6 +426,8 @@ void on_interrupt(uint)
     library_interrupt();
     if (stopped && listening)
         lmac154_enableRx();
+    if (listening && get_time().ticks - turn_began >= own_turn)
+        take_turn(null);
 }
 
 void tune()
@@ -494,28 +522,17 @@ void clear_queue()
     head = tail = drops = 0;
 }
 
-void signal()
-{
-    if (ready)
-        ready();
-}
-
 WpanRxInfo measured()
     => WpanRxInfo(cast(byte)lmac154_getRSSI(), cast(ubyte)lmac154_getLQI(), cast(ubyte)(lmac154_getChannel() + wpan_min_channel));
 
 extern(C):
 
-// Idle Wi-Fi turns the shared analog part off. While Wi-Fi is in use its library idles for a moment to change a setting
-// and wakes again by itself, and waking it in between would leave it dead. Nor can it be woken here: whatever asked for
-// idle has not seen it yet, and asks again.
+// Whatever asked for idle has not seen it yet, so waking Wi-Fi has to wait for the service.
 void __wrap_mm_hw_idle_evt()
 {
     __real_mm_hw_idle_evt();
     if (up)
-    {
-        wifi_idle = true;
-        signal();
-    }
+        wake(Radio.wpan);
 }
 
 void on_received(int status, Reception* info, uint* frame)
@@ -535,7 +552,7 @@ void on_received(int status, Reception* info, uint* frame)
         slot.info.ack_pending = (info.flags & frame_pending) != 0;
         ++head;
     }
-    signal();
+    wake(Radio.wpan);
 }
 
 void on_transmitted(int status, uint* frame, uint length)
@@ -550,7 +567,7 @@ void on_transmitted(int status, uint* frame, uint length)
     }
     transmitting = false;
     done = true;
-    signal();
+    wake(Radio.wpan);
 }
 
 /// The library asks these of the SDK.
@@ -574,6 +591,7 @@ extern __gshared uint[9] lmac154_recvInfo;
 extern __gshared Transmission* lmac154_txParam_list;
 void __real_mm_hw_idle_evt();
 void mm_active();
+int ke_state_get(ushort);
 void lmac154_init();
 void lmac154_setStd2015Extra(bool);
 void lmac154_resetTx();

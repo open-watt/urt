@@ -4,7 +4,7 @@ version (BL618):
 
 import core.volatile : volatileLoad, volatileStore;
 import urt.driver.bl618.wifi : wifi_vendor_event;
-import urt.driver.bl618.wifi_rtos : rtos_task_create, service_radio_tasks;
+import urt.driver.bl618.wifi_rtos : rtos_task_create, wake_all, wake_tasks;
 import urt.driver.bl_common.uart : uart0_hw_puts;
 import urt.driver.irq : irq_handler_set, irq_line_enable;
 
@@ -16,22 +16,17 @@ version (BL618WifiTrace)
 
 nothrow @nogc:
 
+version (BL618WifiTrace)
 void service_wifi_probe()
 {
-    version (BL618WifiTrace) trace_service();
-    if (radio_started)
-        service_radio_tasks();
-
-    version (BL618WifiTrace)
-    {
-        if (!radio_started)
-            return;
-        const now = getTime();
-        if (now < next_report)
-            return;
-        next_report = now + 5.seconds;
-        trace_number("BL618 Wi-Fi IRQ total ", volatileLoad(&irq_count));
-    }
+    trace_service();
+    if (!radio_started)
+        return;
+    const now = getTime();
+    if (now < next_report)
+        return;
+    next_report = now + 5.seconds;
+    trace_number("BL618 Wi-Fi IRQ total ", volatileLoad(&irq_count));
 }
 
 /// Sets who wins when Wi-Fi, Bluetooth and 802.15.4 want the radio at once.
@@ -96,9 +91,9 @@ private extern(C) void apply_country(void*)
     changing_country = false;
 }
 
+/// Starts applying `country`. It has been applied once `country_changing` is false and `country_set` is true.
 bool set_radio_country(ubyte[2] country)
 {
-    import urt.time : getTime, seconds;
     if (changing_country)
         return false;
     if (!country[0] && !country[1])
@@ -107,14 +102,15 @@ bool set_radio_country(ubyte[2] country)
         requested_country = [cast(char)country[0], cast(char)country[1], '\0'];
     if (requested_country == conf.country && country_applied)
         return true;
-    if (rtos_task_create(&apply_country, "country".ptr, 0, 1536, null, 10, null))
-        return false;
-    changing_country = true;
-    const deadline = getTime() + 2.seconds;
-    while (changing_country && getTime() < deadline)
-        service_radio_tasks();
-    return !changing_country && country_applied;
+    changing_country = rtos_task_create(&apply_country, "country".ptr, 0, 1536, null, 10, null) == 0;
+    return changing_country;
 }
+
+bool country_changing()
+    => changing_country;
+
+bool country_set()
+    => country_applied;
 
 bool radio_ready()
     => manager_ready;
@@ -168,6 +164,7 @@ extern(C)
                 uart0_hw_puts("BL618 Wi-Fi manager ready\r\n");
                 country_applied = true;
                 manager_ready = true;
+                wake_all();
                 version (BL618WifiTrace) trace_phase(TracePhase.manager_ready);
                 break;
             case 11:
@@ -188,6 +185,7 @@ void wifi_irq(uint)
         volatileStore(&irq_count, volatileLoad(&irq_count) + 1);
     }
     interrupt0_handler();
+    wake_tasks();
     version (BL618WifiTrace) trace_restore(previous);
 }
 

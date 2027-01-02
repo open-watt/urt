@@ -7,11 +7,47 @@ import urt.driver.bl618.timer : mtime_freq_hz, mtime_read;
 import urt.driver.vendor_tasks;
 import urt.mem.alloc : alloc, free;
 import urt.system : get_sysinfo;
+import urt.time : getTime, MonoTime;
 
 nothrow @nogc:
 
+enum Radio : ubyte
+{
+    wifi,
+    ble,
+    wpan,
+}
 
-void service_radio_tasks()
+/// Sets what asks for a call of a radio's service. Each radio's service runs the tasks of all three.
+void set_wake(Radio radio, void function() nothrow @nogc callback)
+{
+    wakes[radio] = callback;
+    wake_all();
+}
+
+void wake(Radio radio)
+{
+    if (wakes[radio])
+        wakes[radio]();
+}
+
+void wake_all()
+{
+    foreach (callback; wakes)
+        if (callback)
+            callback();
+}
+
+/// Has the tasks run again, whichever radio is open. Called for anything that a task may be waiting for.
+void wake_tasks()
+{
+    foreach (callback; wakes)
+        if (callback)
+            return callback();
+}
+
+/// Returns whether any task ran, in which case another may now be ready.
+bool service_radio_tasks()
 {
     version (BL618WifiTrace)
     {
@@ -19,8 +55,19 @@ void service_radio_tasks()
         trace_enter = (ubyte id) => trace_checkpoint(cast(ushort)(0x100 | id));
         trace_exit = &trace_restore;
     }
-    service_tasks();
+    ran = service_tasks();
+    return ran;
 }
+
+/// When the tasks next need to run unless something wakes them first, or MonoTime.init if they do not.
+MonoTime radio_tasks_deadline()
+{
+    const next = ran ? 0 : next_task_deadline();
+    return next == ulong.max ? MonoTime.init : next ? MonoTime(next) : getTime();
+}
+
+MonoTime earliest(MonoTime a, MonoTime b)
+    => !a || (b && b < a) ? b : a;
 
 
 extern(C)
@@ -44,6 +91,7 @@ extern(C)
         auto task = task_create(entry, name, size_t(stack_words) * uint.sizeof, context, priority, cast(ubyte)task_id);
         if (out_task)
             *out_task = task;
+        wake_tasks();
         return task is null;
     }
 
@@ -69,6 +117,7 @@ extern(C)
     void rtos_task_notify(Task* task, bool isr)
     {
         task_notify(task);
+        wake_tasks();
     }
 
     int rtos_queue_create(int width, int capacity, Queue** out_queue)
@@ -85,7 +134,12 @@ extern(C)
     bool rtos_queue_is_empty(Queue* queue) => queue_is_empty(queue);
 
     int rtos_queue_write(Queue* queue, const(void)* message, int timeout, bool isr)
-        => !queue_write(queue, message, timeout, isr);
+    {
+        if (!queue_write(queue, message, timeout, isr))
+            return 1;
+        wake_tasks();
+        return 0;
+    }
 
     int rtos_queue_read(Queue* queue, void* message, int timeout, bool isr)
         => !queue_read(queue, message, timeout, isr);
@@ -101,7 +155,13 @@ extern(C)
 
     void rtos_semaphore_delete(Semaphore* sem) { free(sem); }
 
-    int rtos_semaphore_signal(Semaphore* sem, bool isr) => !semaphore_signal(sem);
+    int rtos_semaphore_signal(Semaphore* sem, bool isr)
+    {
+        if (!semaphore_signal(sem))
+            return 1;
+        wake_tasks();
+        return 0;
+    }
 
     int rtos_semaphore_wait(Semaphore* sem, int timeout) => !semaphore_wait(sem, timeout);
 
@@ -139,6 +199,9 @@ extern(C)
 
 
 private:
+
+__gshared void function() nothrow @nogc[Radio.max + 1] wakes;
+__gshared bool ran;
 
 version (BL618Ble)
 {

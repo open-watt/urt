@@ -4,7 +4,7 @@ version (BL618Ble):
 
 import urt.driver.bl618.ble : controller_received;
 import urt.driver.bl618.wifi_probe : share_radio;
-import urt.driver.bl618.wifi_rtos : controller_queue_ready, service_radio_tasks;
+import urt.driver.bl618.wifi_rtos : controller_queue_ready, service_radio_tasks, wake_tasks;
 import urt.driver.bl_common.identity : chip_mac_address;
 import urt.driver.hci_host : HciPacket;
 import urt.driver.irq : irq_critical, irq_handler_set, irq_line_enable, irq_line_disable;
@@ -34,6 +34,13 @@ package bool start_controller()
     share_radio();
     started = bt_onchiphci_interface_init(&receive) == 0;
     return started;
+}
+
+/// Whether the controller's queue has room.
+package bool controller_ready()
+{
+    auto guard = irq_critical();
+    return controller_queue_ready();
 }
 
 /// Sends one complete HCI packet, starting with its type. Returns false if it does not fit yet.
@@ -115,6 +122,7 @@ void dispatch(uint line)
         if (irq == line)
             handlers[index](cast(int)line, null);
     --interrupt_depth;
+    wake_tasks();
 }
 
 void install(size_t index, Handler handler)

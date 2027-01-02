@@ -21,6 +21,8 @@ version (BK7258)
     enum bool tracks_tasks = true;
 else version (BekenNative)
     enum bool tracks_tasks = true;
+else version (BL618)
+    enum bool tracks_tasks = true;
 else version (unittest)
     enum bool tracks_tasks = true;
 else
@@ -89,8 +91,10 @@ ulong next_task_deadline()
     return earliest;
 }
 
-void service_tasks()
+/// Returns whether any task ran, in which case another may now be ready.
+bool service_tasks()
 {
+    bool ran;
     for (auto task = tasks; task; )
     {
         auto next = task.next;
@@ -98,6 +102,7 @@ void service_tasks()
             (!task.waiting || task.waiting.ready()))
         {
             const previous = trace_enter ? trace_enter(task.id) : 0;
+            ran = true;
             running = task;
             task.fibre.resume();
             running = null;
@@ -120,6 +125,7 @@ void service_tasks()
         else
             link = &task.next;
     }
+    return ran;
 }
 
 /// Higher priorities run first within a service pass. Returns null when out of memory.

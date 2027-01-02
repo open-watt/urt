@@ -4,12 +4,12 @@ module urt.driver.bl618.ble;
 version (BL618Ble):
 
 import urt.driver.ble;
-import urt.driver.bl618.ble_port : controller_send, start_controller;
+import urt.driver.bl618.ble_port : controller_ready, controller_send, start_controller;
 import urt.driver.bl618.wifi_probe : radio_ready, start_radio;
-import urt.driver.bl618.wifi_rtos : service_radio_tasks;
+import urt.driver.bl618.wifi_rtos : earliest, Radio, radio_tasks_deadline, service_radio_tasks, set_wake, wake;
 import urt.driver.hci_host;
 import urt.log : log_error;
-import urt.time : get_time, MonoTime, msecs, seconds;
+import urt.time : get_time, MonoTime, seconds;
 
 nothrow @nogc:
 
@@ -67,7 +67,7 @@ bool ble_hw_service(uint port, size_t budget)
         else
             phase = Phase.failed;
     }
-    if ((phase == Phase.radio || phase == Phase.resetting) && get_time() - began > 3.seconds)
+    if ((phase == Phase.radio || phase == Phase.resetting) && get_time() - began >= start_limit)
     {
         log_error("ble", "controller did not start");
         phase = Phase.failed;
@@ -84,9 +84,15 @@ bool ble_hw_service(uint port, size_t budget)
     return phase == Phase.running && rx_used;
 }
 
-/// The controller's tasks need polling.
 MonoTime ble_hw_service_deadline(uint port)
-    => opened ? get_time() + 2.msecs : MonoTime.init;
+{
+    if (!opened)
+        return MonoTime.init;
+    const next = radio_tasks_deadline();
+    if (phase == Phase.radio || phase == Phase.resetting)
+        return earliest(next, began + start_limit);
+    return phase == Phase.running ? earliest(next, host_deadline()) : next;
+}
 
 void ble_hw_poll(uint port)
 {
@@ -102,7 +108,7 @@ BLEAdv ble_hw_adv_start(uint port, ref const BLEAdvConfig cfg)
     return BLEAdv(0);
 }
 
-void ble_hw_set_ready_callback(BLEReadyCallback cb) { ready = cb; }
+void ble_hw_set_ready_callback(BLEReadyCallback cb) { set_wake(Radio.ble, cb); }
 
 uint ble_hw_take_rx_drops(uint port)
 {
@@ -121,7 +127,7 @@ package void controller_received(const(ubyte)[] packet, bool advert)
         {
             rx_used = 0;
             phase = Phase.running;
-            host_start(&controller_send);
+            host_start(&send);
             // Leaves the shared antenna to Wi-Fi for beacons and association.
             host_scan_limit(100, 10);
         }
@@ -137,8 +143,7 @@ package void controller_received(const(ubyte)[] packet, bool advert)
             rx[(rx_first + rx_used + i) % rx.length] = b;
         rx_used += packet.length;
     }
-    if (ready)
-        ready();
+    wake(Radio.ble);
 }
 
 
@@ -153,7 +158,8 @@ enum Phase : ubyte
     failed,
 }
 
-__gshared BLEReadyCallback ready;
+enum start_limit = 3.seconds;
+
 __gshared Phase phase;
 __gshared bool opened, stopping, servicing;
 __gshared MonoTime began;
@@ -163,9 +169,18 @@ __gshared uint rx_first, rx_used, rx_lost;
 bool up()
     => opened && phase == Phase.running && host_ready;
 
+// The service sets the host's next timeout, and sends again once the controller has emptied a full queue.
+bool send(const(ubyte)[] packet)
+{
+    const sent = controller_send(packet);
+    if (sent || !controller_ready())
+        wake(Radio.ble);
+    return sent;
+}
+
 void reset()
 {
     static immutable ubyte[4] command = [HciPacket.command, 0x03, 0x0c, 0];
     began = get_time();
-    phase = controller_send(command) ? Phase.resetting : Phase.failed;
+    phase = send(command) ? Phase.resetting : Phase.failed;
 }

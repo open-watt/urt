@@ -8,6 +8,7 @@ version (DigitalMars)
 {
     enum restrict;
     enum weak;
+    struct optStrategy { string strategy; }
 }
 
 // The public imports above already provide the core compiler attributes:

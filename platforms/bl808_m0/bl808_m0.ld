@@ -81,6 +81,11 @@ SECTIONS
     {
         KEEP(*(.text.entry))
         . = ALIGN(4);
+        /* A call takes twice the space if its target is over 1 MB away, so what everything calls goes in the middle. */
+        *(.text._D8protocol*)
+        *(.text.OUTLINED_FUNCTION_*)
+        *libgcc.a:*(.text .text.*)
+        *libc.a:*(.text .text.*)
         *(.text .text.*)
         *(.sclock_rlt_code .sclock_rlt_code.*)
     } > FLASH

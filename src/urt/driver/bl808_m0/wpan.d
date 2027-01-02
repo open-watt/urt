@@ -401,10 +401,11 @@ void count_interrupt(uint irq)
         abort_log[aborts++ % 8] = [peek(0x2c000040), cause, switched_at, answered_at, listening | answering << 1, peek(0x2c000180)];
         // A send that the arbiter stops keeps the analog part claimed, and Wi-Fi deaf, until it is reset.
         // It also leaves the receiver off.
-        lmac154_resetTx();
+        if (recover)
+            lmac154_resetTx();
     }
     handler(irq);
-    if (cause & send_stopped)
+    if (cause & send_stopped && recover)
         lmac154_enableRx();
     // The library clears every cause it finds, and with it an alarm or a finished send that came after the look above.
     if (sending && cast(int)(peek(0x2c000060) - answered_at) >= 0)
@@ -444,6 +445,7 @@ __gshared uint repeat_alarm, extensions, extended, aborts;     // the alarm agai
 __gshared uint[6][8] abort_log;     // time, cause, last switch, last answer, listening, sharing register
 __gshared uint alarm_at, lost_alarms, late_answers, answer_late, unfinished, freed;
 __gshared uint free_stuck = 1;
+__gshared uint sharing = 0x1cb30, recover = 1;   // priorities of sending, receiving and listening, 4 bits each from bit 12 down
 __gshared bool sending, restart_wanted;
 __gshared uint switched_at, answered_at;
 __gshared uint[10] answer_times;    // turn's start, answer, turn's end, frame's end, then the last two interrupts
@@ -561,7 +563,7 @@ void switch_turn()
 // The register can't be changed in place, because it also shows the radio's state when read.
 void listen(bool on)
 {
-    volatileStore(cast(uint*)0x2c000180, 0x1cb30 | on);
+    volatileStore(cast(uint*)0x2c000180, sharing | on);
 }
 
 void set_alarm(uint symbols)

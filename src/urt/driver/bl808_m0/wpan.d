@@ -396,16 +396,23 @@ void count_interrupt(uint irq)
     entry = [peek(0x2c000040), peek(0x2c000044), cause];
     foreach (i, ref n; causes)
         n += cause >> i & 1;
-    if (cause & (1 << 26 | 1 << 27 | 1u << 31))
+    if (cause & send_stopped)
+    {
         abort_log[aborts++ % 8] = [peek(0x2c000040), cause, switched_at, answered_at, listening | answering << 1, peek(0x2c000180)];
+        // A send that the arbiter stops keeps the analog part claimed, and Wi-Fi deaf, until it is reset.
+        // It also leaves the receiver off.
+        lmac154_resetTx();
+    }
     handler(irq);
+    if (cause & send_stopped)
+        lmac154_enableRx();
     // The library clears every cause it finds, and with it an alarm or a finished send that came after the look above.
     if (sending && cast(int)(peek(0x2c000060) - answered_at) >= 0)
     {
         missed += !(cause & 1 << 28);
         answering = sending = false;
     }
-    else if (cause & (1 << 26 | 1 << 27 | 1u << 31))
+    else if (cause & send_stopped)
         answering = sending = false;
     if (cast(int)(peek(0x2c000040) - alarm_at) >= 0)
     {
@@ -416,6 +423,7 @@ void count_interrupt(uint irq)
         take_turn();
 }
 
+enum uint send_stopped = 1 << 26 | 1 << 27 | 1u << 31;
 enum uint frame_failed = 1 << 20 | 1 << 22 | 1 << 23;
 enum uint longest_exchange = 300;   // 16 us symbols for a frame and its acknowledgement
 
@@ -835,6 +843,7 @@ void* lmac154_getInterruptCallback();
 void lmac154_setStd2015Extra(bool);
 void lmac154_enableRx();
 void lmac154_disableRx();
+void lmac154_resetTx();
 void lmac154_setChannel(int);
 int lmac154_getChannel();
 void lmac154_setTxPower(int);

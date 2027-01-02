@@ -7,7 +7,7 @@ version (BL618Wpan):
 
 import core.volatile : volatileLoad, volatileStore;
 import urt.driver.bl618.wifi : wifi_changing, wifi_in_use;
-import urt.driver.bl618.wifi_probe : radio_ready, share_radio, start_radio;
+import urt.driver.bl618.radio : radio_ready, share_radio, start_radio;
 import urt.driver.bl618.wifi_rtos : earliest, Radio, radio_tasks_deadline, service_radio_tasks, set_wake, wake;
 import urt.driver.bl_common.identity : chip_mac_address;
 import urt.driver.irq : irq_critical, irq_handler_set, irq_line_disable, irq_line_enable;

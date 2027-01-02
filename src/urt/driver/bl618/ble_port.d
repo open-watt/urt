@@ -3,7 +3,7 @@ module urt.driver.bl618.ble_port;
 version (BL618Ble):
 
 import urt.driver.bl618.ble : controller_received;
-import urt.driver.bl618.wifi_probe : share_radio;
+import urt.driver.bl618.radio : share_radio;
 import urt.driver.bl618.wifi_rtos : controller_queue_ready, service_radio_tasks, wake_tasks;
 import urt.driver.bl_common.identity : chip_mac_address;
 import urt.driver.hci_host : HciPacket;
@@ -14,11 +14,9 @@ nothrow @nogc:
 extern(C)
 {
     void btblecontroller_dm_irq_init(Handler h) { install(0, h); }
-    void btblecontroller_bt_irq_init(Handler h) { install(1, h); }
-    void btblecontroller_ble_irq_init(Handler h) { install(2, h); }
+    void btblecontroller_ble_irq_init(Handler h) { install(1, h); }
     void btblecontroller_dm_irq_enable(ubyte on) { enable(0, on); }
-    void btblecontroller_bt_irq_enable(ubyte on) { enable(1, on); }
-    void btblecontroller_ble_irq_enable(ubyte on) { enable(2, on); }
+    void btblecontroller_ble_irq_enable(ubyte on) { enable(1, on); }
     int btblecontroller_xPortIsInsideInterrupt() => interrupt_depth != 0;
     int btblecontroller_efuse_read_mac(ubyte* mac)
         => chip_mac_address(*cast(ubyte[6]*)mac) ? 0 : -1;
@@ -110,9 +108,9 @@ union Packet
 }
 
 alias Handler = extern(C) void function(int, void*) nothrow @nogc;
-__gshared Handler[3] handlers;
+__gshared Handler[2] handlers;
 __gshared uint interrupt_depth;
-immutable uint[3] lines = [61, 62, 72];
+immutable uint[2] lines = [61, 72];
 __gshared bool started;
 
 void dispatch(uint line)

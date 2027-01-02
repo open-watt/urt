@@ -1,4 +1,4 @@
-module urt.driver.bl618.wifi_probe;
+module urt.driver.bl618.radio;
 
 version (BL618):
 
@@ -8,26 +8,7 @@ import urt.driver.bl618.wifi_rtos : rtos_task_create, wake_all, wake_tasks;
 import urt.driver.bl_common.uart : uart0_hw_puts;
 import urt.driver.irq : irq_handler_set, irq_line_enable;
 
-version (BL618WifiTrace)
-{
-    import urt.driver.bl618.wifi_trace : trace_phase, trace_radio_irq, trace_restore, trace_service, TracePhase;
-    import urt.time : getTime, MonoTime, seconds;
-}
-
 nothrow @nogc:
-
-version (BL618WifiTrace)
-void service_wifi_probe()
-{
-    trace_service();
-    if (!radio_started)
-        return;
-    const now = getTime();
-    if (now < next_report)
-        return;
-    next_report = now + 5.seconds;
-    trace_number("BL618 Wi-Fi IRQ total ", volatileLoad(&irq_count));
-}
 
 /// Sets who wins when Wi-Fi, Bluetooth and 802.15.4 want the radio at once.
 package void share_radio()
@@ -61,16 +42,11 @@ bool start_radio()
     else enum uint exchange_memory = 0;
     volatileStore(sram_config, (volatileLoad(sram_config) & ~0xFU) | exchange_memory);
 
-    version (BL618WifiTrace) trace_phase(TracePhase.calibration);
-    uart0_hw_puts("BL618 Wi-Fi RF init\r\n");
     if (rfparam_init(0, null, 0))
     {
-        version (BL618WifiTrace) trace_phase(TracePhase.radio_failed);
-        uart0_hw_puts("BL618 Wi-Fi RF init failed\r\n");
+        uart0_hw_puts("BL618 radio calibration failed\r\n");
         return false;
     }
-    version (BL618WifiTrace) trace_phase(TracePhase.booting);
-    uart0_hw_puts("BL618 Wi-Fi RF init complete\r\n");
     irq_handler_set(70, &wifi_irq);
     irq_line_enable(70);
     radio_started = rtos_task_create(&wifi_main, "fw".ptr, 0, 1536, null, 16, null) == 0;
@@ -153,23 +129,16 @@ extern(C)
     {
         if (category != 2)
             return;
-        version (BL618WifiTrace) trace_number("BL618 Wi-Fi event ", cast(uint)code);
         switch (code)
         {
             case 1:
-                uart0_hw_puts("BL618 Wi-Fi firmware ready\r\n");
                 wifi_mgmr_init(&conf);
                 break;
             case 2:
-                uart0_hw_puts("BL618 Wi-Fi manager ready\r\n");
                 country_applied = true;
                 manager_ready = true;
                 wake_all();
-                version (BL618WifiTrace) trace_phase(TracePhase.manager_ready);
                 break;
-            case 11:
-                uart0_hw_puts("BL618 Wi-Fi AP started\r\n");
-                goto default;
             default:
                 wifi_vendor_event(code);
                 break;
@@ -179,30 +148,8 @@ extern(C)
 
 void wifi_irq(uint)
 {
-    version (BL618WifiTrace)
-    {
-        const previous = trace_radio_irq();
-        volatileStore(&irq_count, volatileLoad(&irq_count) + 1);
-    }
     interrupt0_handler();
     wake_tasks();
-    version (BL618WifiTrace) trace_restore(previous);
-}
-
-version (BL618WifiTrace)
-{
-    package void trace_number(const(char)[] label, uint value)
-    {
-        char[12] line = "0x00000000\r\n";
-        enum hex = "0123456789abcdef";
-        foreach (i; 0 .. 8)
-            line[9 - i] = hex[(value >> (i * 4)) & 15];
-        uart0_hw_puts(label);
-        uart0_hw_puts(line[]);
-    }
-
-    __gshared uint irq_count;
-    __gshared MonoTime next_report;
 }
 
 __gshared bool attempted;

@@ -50,12 +50,6 @@ void wake_tasks()
 /// Returns whether any task ran, in which case another may now be ready.
 bool service_radio_tasks()
 {
-    version (BL618WifiTrace)
-    {
-        import urt.driver.bl618.wifi_trace : trace_checkpoint, trace_restore;
-        trace_enter = (ubyte id) => trace_checkpoint(cast(ushort)(0x100 | id));
-        trace_exit = &trace_restore;
-    }
     const changing = wifi_changing();
     ran = service_tasks();
     if (changing && !wifi_changing())
@@ -92,7 +86,7 @@ extern(C)
     int rtos_task_create(TaskEntry entry, const(char)* name, int task_id, ushort stack_words,
                          void* context, uint priority, Task** out_task)
     {
-        auto task = task_create(entry, name, size_t(stack_words) * uint.sizeof, context, priority, cast(ubyte)task_id);
+        auto task = task_create(entry, name, size_t(stack_words) * uint.sizeof, context, priority);
         if (out_task)
             *out_task = task;
         wake_tasks();
@@ -227,7 +221,6 @@ version (BL618Ble) extern(C)
         return rtos_task_create(entry, name, 0, cast(ushort)words, arg, priority, handle) == 0;
     }
     void btblecontroller_task_delete(Task* task) { rtos_task_delete(task); }
-    void btblecontroller_TaskDelay(uint ms) { rtos_task_suspend(cast(int)ms); }
     Queue* btblecontroller_queue_new(uint count, uint width)
     {
         Queue* queue;

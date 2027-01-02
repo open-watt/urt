@@ -5,7 +5,7 @@ version (BL618Ble):
 
 import urt.driver.ble;
 import urt.driver.bl618.ble_port : controller_ready, controller_send, start_controller;
-import urt.driver.bl618.wifi_probe : radio_ready, start_radio;
+import urt.driver.bl618.radio : radio_ready, start_radio;
 import urt.driver.bl618.wifi_rtos : earliest, Radio, radio_tasks_deadline, service_radio_tasks, set_wake, wake;
 import urt.driver.hci_host;
 import urt.log : log_error;

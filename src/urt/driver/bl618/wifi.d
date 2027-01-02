@@ -2,7 +2,7 @@ module urt.driver.bl618.wifi;
 
 version (BL618):
 
-import urt.driver.bl618.wifi_probe : country_changing, country_set, radio_ready, set_radio_country, start_radio, start_radio_ap;
+import urt.driver.bl618.radio : country_changing, country_set, radio_ready, set_radio_country, start_radio, start_radio_ap;
 import urt.driver.bl618.wifi_rtos : earliest, Radio, radio_tasks_deadline, rtos_task_create, service_radio_tasks, set_wake, wake;
 import urt.driver.four_address : announcement, FourAddress, is_announcement, Route, Uplink;
 import urt.driver.vendor_tasks : task_sleep, wait_for;
@@ -12,9 +12,6 @@ import urt.time;
 
 version (BL618Wpan)
     import urt.driver.bl618.wpan : begin_turns;
-
-version (BL618WifiTrace)
-    import urt.driver.bl618.wifi_trace : trace_checkpoint, trace_phase, trace_restore, TracePhase;
 
 nothrow @nogc:
 
@@ -157,10 +154,7 @@ bool wifi_hw_tx(ubyte port, WifiVif vif, const(ubyte)[] data)
 {
     if (!(vif == WifiVif.sta ? sta_connected : aps[vif - WifiVif.ap].running) || data.length < 14 || data.length > ushort.max)
         return false;
-    version (BL618WifiTrace)
-        const previous = trace_checkpoint(0x0304);
     const sent = vif == WifiVif.sta ? sta_send(data) : ap_send(cast(ubyte)(vif - WifiVif.ap), data);
-    version (BL618WifiTrace) trace_restore(previous);
     return sent;
 }
 
@@ -211,8 +205,6 @@ bool wifi_hw_get_capability(ubyte port, WifiBand band, ref WifiCapability caps)
 
 bool wifi_hw_service(ubyte port, size_t budget)
 {
-    version (BL618WifiTrace)
-        const previous = trace_checkpoint(0x0301);
     service_radio_tasks();
     if (wifi_hw_starting(port))
         carry_on_starting();
@@ -223,7 +215,6 @@ bool wifi_hw_service(ubyte port, size_t budget)
     while (opened && budget && event_read != event_write)
     {
         const event = events[event_read++ % events.length];
-        version (BL618WifiTrace) trace_checkpoint(0x0302);
         if (event_callback)
             event_callback(Wifi(port), event.type, event.vif == WifiVif.sta ? null : &event.vif);
         --budget;
@@ -231,7 +222,6 @@ bool wifi_hw_service(ubyte port, size_t budget)
     while (opened && budget && read_index != write_index)
     {
         auto frame = &frames[read_index++ % frames.length];
-        version (BL618WifiTrace) trace_checkpoint(0x0303);
         if ((frame.vif == WifiVif.sta ? sta_receive(*frame) : ap_receive(cast(ubyte)(frame.vif - WifiVif.ap), *frame)) && rx_callback)
             rx_callback(Wifi(port), frame.vif, frame.bytes[0 .. frame.length]);
         --budget;
@@ -244,7 +234,6 @@ bool wifi_hw_service(ubyte port, size_t budget)
             raw_callback(Wifi(port), frame.data, frame.rssi, frame.channel);
         --budget;
     }
-    version (BL618WifiTrace) trace_restore(previous);
     return opened && (event_read != event_write || read_index != write_index || raw_read != raw_write);
 }
 
@@ -297,16 +286,6 @@ void wifi_vendor_event(int code)
             event = WifiEvent.sta_connected;
             break;
         case 5:
-            version (BL618WifiTrace)
-            {
-                import urt.driver.bl618.wifi_probe : trace_number;
-                ushort status, reason;
-                if (!bl618_sta_failure(&status, &reason))
-                {
-                    trace_number("BL618 STA status ", status);
-                    trace_number("BL618 STA reason ", reason);
-                }
-            }
             sta_connected = false;
             if (!sta_requested)
                 return;
@@ -314,21 +293,6 @@ void wifi_vendor_event(int code)
             event = WifiEvent.sta_disconnected;
             break;
         case 9:
-            version (BL618WifiTrace)
-            {
-                if (survey_running)
-                {
-                    import urt.driver.bl618.wifi_probe : trace_number;
-                    survey_running = false;
-                    scan_busy = false;
-                    uint seen;
-                    wifi_mgmr_scan_ap_all(&seen, null, &survey_item);
-                    trace_number("BL618 STA scan AP count ", seen);
-                    if (sta_requested && rtos_task_create(&connect_sta, "sta-join".ptr, 0, 2048, null, 10, null))
-                        wifi_vendor_event(5);
-                    return;
-                }
-            }
             scan_busy = false;
             if (!scan_pending)
                 return;
@@ -336,11 +300,9 @@ void wifi_vendor_event(int code)
             event = WifiEvent.scan_done;
             break;
         case 11:
-            version (BL618WifiTrace) trace_phase(TracePhase.ap_started);
             ap_changed(aps[0], true);
             return;
         case 12:
-            version (BL618WifiTrace) trace_phase(TracePhase.ap_stopped);
             ap_changed(aps[0], false);
             return;
         default:
@@ -999,41 +961,9 @@ extern(C) void connect_sta(void*)
         wifi_vendor_event(5);
         return;
     }
-    version (BL618WifiTrace)
-    {
-        if (!survey_done && !scan_busy && sta_requested)
-        {
-            survey_done = survey_running = scan_busy = true;
-            scan = ScanParams.init;
-            scan.length = station.ssid_len;
-            scan.ssid[] = station.ssid[0 .. 32];
-            if (wifi_mgmr_sta_scan(&scan) == 0)
-                return;
-            survey_running = scan_busy = false;
-        }
-    }
     if (sta_requested && wifi_sta_connect(station.ssid.ptr, station.key_len ? station.key.ptr : null,
         station.bssid[0] ? station.bssid.ptr : null, null, station.pmf, 0, 0, 0) != 0)
         wifi_vendor_event(5);
-}
-
-version (BL618WifiTrace)
-{
-    __gshared bool survey_done, survey_running;
-    extern(C) void survey_item(void* count, void*, ScanItem* item)
-    {
-        ++*cast(uint*)count;
-        if (item.length == station.ssid_len && item.ssid[0 .. item.length] == station.ssid[0 .. item.length])
-        {
-            import urt.driver.bl618.wifi_probe : trace_number;
-            trace_number("BL618 STA target channel ", item.channel);
-            trace_number("BL618 STA signal attenuation in dB ", cast(uint)-cast(int)item.rssi);
-            trace_number("BL618 STA BSSID first 3 bytes ", (uint(item.bssid[0]) << 16) |
-                (uint(item.bssid[1]) << 8) | item.bssid[2]);
-            trace_number("BL618 STA BSSID last 3 bytes ", (uint(item.bssid[3]) << 16) |
-                (uint(item.bssid[4]) << 8) | item.bssid[5]);
-        }
-    }
 }
 
 extern(C) void disconnect_sta(void*)
@@ -1077,7 +1007,6 @@ extern(C)
     int wifi_mgmr_sta_mac_get(ubyte* mac);
     int wifi_mgmr_ap_sta_info_get(VendorStation* station, ubyte index);
     int wifi_mgmr_ap_stop();
-    int bl618_sta_failure(ushort*, ushort*);
     int wifi_sta_disconnect();
     int wifi_sta_connect(const(char)*, const(char)*, const(char)*, const(char)*, ubyte, ushort, ushort, ubyte);
     int wifi_mgmr_sta_get_bssid(ubyte*);

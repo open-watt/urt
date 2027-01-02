@@ -41,7 +41,6 @@ struct Task
     uint priority;
     uint notifications;
     bool stopped;
-    ubyte id;
     AwakenEvent waiting;
     Queue* read_queue;
     static if (tracks_tasks)
@@ -69,10 +68,6 @@ struct Mutex
 {
     Task* owner;
 }
-
-/// Brackets each resume for tracing. The value `trace_enter` returns is passed back to `trace_exit`.
-__gshared uint function(ubyte id) nothrow @nogc trace_enter;
-__gshared void function(uint previous) nothrow @nogc trace_exit;
 
 /// Monotonic ticks until which the caller may idle if no driver wakes it.
 /// Zero requests another pass. An infinite wait needs an external wake.
@@ -103,13 +98,10 @@ bool service_tasks()
         if (!task.stopped && !task.fibre.is_finished &&
             (!task.waiting || task.waiting.ready()))
         {
-            const previous = trace_enter ? trace_enter(task.id) : 0;
             ran = true;
             running = task;
             task.fibre.resume();
             running = null;
-            if (trace_exit)
-                trace_exit(previous);
         }
         task = next;
     }
@@ -131,7 +123,7 @@ bool service_tasks()
 }
 
 /// Higher priorities run first within a service pass. Returns null when out of memory.
-Task* task_create(TaskEntry entry, const(char)* name, size_t stack_bytes, void* context, uint priority, ubyte id = 0)
+Task* task_create(TaskEntry entry, const(char)* name, size_t stack_bytes, void* context, uint priority)
 {
     static if (tracks_tasks)
         if (last_token == size_t.max)
@@ -154,7 +146,6 @@ Task* task_create(TaskEntry entry, const(char)* name, size_t stack_bytes, void* 
     task.entry = entry;
     task.context = context;
     task.priority = priority;
-    task.id = id;
     if (name)
         foreach (i, ref c; task.name[0 .. $ - 1])
         {

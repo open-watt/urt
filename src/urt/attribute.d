@@ -121,6 +121,7 @@ else                    enum bool has_persist = false;
 
 // @fast_data - data in the fastest available RAM (TCM/DTCM/SRAM).
 // Use sparingly: these regions are small and shared with stack/GOT.
+// Only for data that starts as zero: most chips clear the region at boot and drop any initial value.
 // Only meaningful on platforms with distinct fast/slow data regions.
 version (Bouffalo)      enum fast_data = section(".sram_data");
 else version (Beken)    enum fast_data = section(".dtcm_data");

@@ -7,10 +7,11 @@ import urt.driver.bl808_m0.wifi_lmac;
 import urt.driver.bl808_m0.wifi_pm;
 import urt.driver.bl808_m0.wifi_wpa;
 import urt.attribute : fast_data, section;
-import urt.driver.vendor_tasks : service_tasks, Task, task_create;
+import urt.driver.vendor_tasks : next_task_deadline, service_tasks, Task, task_create;
 import urt.mem.alloc : alloc, free;
 import urt.driver.wifi;
 import urt.driver.wpa.eapol;
+import urt.time : get_time, MonoTime;
 
 enum uint num_wifi = 1;
 enum ubyte wifi_max_ap_clients = 5;
@@ -75,9 +76,6 @@ private bool failed(const(char)[] step)
 
 bool wifi_hw_open(ubyte port, ref const WifiConfig cfg)
 {
-    import urt.driver.irq : irq_handler_set, irq_line_enable;
-    import urt.driver.bl618.timer : mtime_freq_hz, mtime_read;
-
     if (port != 0)
         return false;
     reset_queues();
@@ -85,6 +83,74 @@ bool wifi_hw_open(ubyte port, ref const WifiConfig cfg)
     _current_channel = 0;
     if (_sta_ops)
         _sta_ops.reset();
+    if (!library_acquire(LibraryUser.wifi))
+        return false;
+    if (!add_vif_sta())
+    {
+        library_release(LibraryUser.wifi);
+        return failed("add_vif_sta");
+    }
+    return true;
+}
+
+// Wi-Fi, Bluetooth and 802.15.4 share the library. It runs while any of them is open.
+package enum LibraryUser : ubyte { wifi = 1, ble = 2, wpan = 4 }
+
+package bool library_acquire(LibraryUser user)
+{
+    if (!_library_users && !bring_up())
+    {
+        take_down();
+        return false;
+    }
+    _library_users |= user;
+    return true;
+}
+
+package void library_release(LibraryUser user)
+{
+    if (!(_library_users & user))
+        return;
+    _library_users &= ~user;
+    if (_library_users)
+        library_wake();
+    else
+        take_down();
+}
+
+package bool library_used_by(LibraryUser user)
+    => (_library_users & user) != 0;
+
+/// Any open radio's service runs the library for all of them.
+package void library_service()
+{
+    if (_bl_hw.is_up)
+        bl_irq_bottomhalf(&_bl_hw);
+    _library_ran = service_tasks();
+}
+
+/// Asks for a call of an open radio's service. Called for anything that a library task may be waiting for.
+package void library_wake()
+{
+    if (library_used_by(LibraryUser.wifi))
+        wifi_signal_ready();
+}
+
+/// When the library next needs to run unless something wakes it first, or MonoTime.init if it does not.
+package MonoTime library_deadline()
+{
+    const next = _library_ran ? 0 : next_task_deadline();
+    return next == ulong.max ? MonoTime.init : next ? MonoTime(next) : get_time();
+}
+
+private __gshared ubyte _library_users;
+private __gshared bool _library_ran;
+
+// Starts the library, without any interface.
+private bool bring_up()
+{
+    import urt.driver.irq : irq_handler_set, irq_line_enable;
+    import urt.driver.bl618.timer : mtime_freq_hz, mtime_read;
 
     enum uint GLB_WIFI_PLL_CFG0 = 0x2000_0810;
     enum uint PU_WIFIPLL_POSTDIV = 1u << 4;
@@ -181,17 +247,28 @@ bool wifi_hw_open(ubyte port, ref const WifiConfig cfg)
     if (bl_send_start(&_bl_hw) != 0)
         return failed("bl_send_start");
 
-    if (!add_vif_sta())
-        return failed("add_vif_sta");
-
     _bl_hw.is_up = 1;
     return true;
 }
 
-void wifi_hw_close(ubyte port)
+private void take_down()
 {
     import urt.driver.irq : irq_handler_set, irq_line_disable, irq_line_unpend;
 
+    irq_line_disable(70);
+    irq_line_disable(79);
+    irq_line_unpend(70);
+    irq_line_unpend(79);
+    irq_handler_set(70, null);
+    irq_handler_set(79, null);
+    ipc_emb2app_unmask_set(0);
+    ipc_emb2app_ack_clear(0xFFFFFFFF);
+    wifi_hosal_pm_deinit();
+    _bl_hw.is_up = 0;
+}
+
+void wifi_hw_close(ubyte port)
+{
     if (_bl_hw.vif_index_sta >= 0)
     {
         bl_send_remove_if(&_bl_hw, cast(ubyte)_bl_hw.vif_index_sta);
@@ -205,20 +282,10 @@ void wifi_hw_close(ubyte port)
         _bl_hw.vif_index_ap = -1;
     }
 
-    irq_line_disable(70);
-    irq_line_disable(79);
-    irq_line_unpend(70);
-    irq_line_unpend(79);
-    irq_handler_set(70, null);
-    irq_handler_set(79, null);
-    ipc_emb2app_unmask_set(0);
-    ipc_emb2app_ack_clear(0xFFFFFFFF);
-    wifi_hosal_pm_deinit();
+    wifi_hw_set_raw_rx_callback(port, null);
+    library_release(LibraryUser.wifi);
     if (_ap_ops)
         _ap_ops.reset();
-    wifi_hw_set_raw_rx_callback(port, null);
-
-    _bl_hw.is_up = 0;
     _event_cb = null;
     _rx_cb = null;
     reset_queues();
@@ -643,6 +710,9 @@ uint wifi_hw_take_event_drops(ubyte port)
     return drops;
 }
 
+MonoTime wifi_hw_service_deadline(ubyte port)
+    => library_used_by(LibraryUser.wifi) ? library_deadline() : MonoTime.init;
+
 bool wifi_hw_service(ubyte port, size_t budget)
 {
     if (port != 0)
@@ -651,9 +721,7 @@ bool wifi_hw_service(ubyte port, size_t budget)
         return queues_pending();
 
     _servicing = true;
-    if (_bl_hw.is_up)
-        bl_irq_bottomhalf(&_bl_hw);
-    service_tasks();
+    library_service();
     if (_sta_deriving)
         _sta_ops.derive_slice();
     update_rx_filter();
@@ -1013,12 +1081,12 @@ extern(C) void bl_tpc_update_power_rate_11n(byte* power_rate_table);
 void _wifi_mac_irq_thunk(uint /+irq+/) @nogc nothrow
 {
     mac_irq();
-    wifi_signal_ready();
+    library_wake();
 }
 void _wifi_ipc_irq_thunk(uint /+irq+/) @nogc nothrow
 {
     bl_irq_handler();
-    wifi_signal_ready();
+    library_wake();
 }
 
 extern(C) void bl_tx_resend()

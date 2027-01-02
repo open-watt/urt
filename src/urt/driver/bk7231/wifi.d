@@ -213,7 +213,7 @@ void wifi_hw_close(ubyte port)
     stop_sta();
     _sta_state = StaState.offline;
     beken_ethernet_input_handler(null);
-    _mode = WifiMode.none;
+    change_mode(WifiMode.none);
     _open = false;
     version (BekenNative)
     {
@@ -266,7 +266,7 @@ bool wifi_hw_set_mode(ubyte port, WifiMode mode)
     }
     if (_mac_state == MacState.ready && _ap_ops && _ap_ops.channel())
         request_mac_reset();
-    _mode = WifiMode.none;
+    change_mode(WifiMode.none);
     if (_mac_state != MacState.ready)
         return false;
 
@@ -304,7 +304,7 @@ bool wifi_hw_set_mode(ubyte port, WifiMode mode)
             break;
     }
 
-    _mode = mode;
+    change_mode(mode);
     update_tap();
     return true;
 }
@@ -795,6 +795,18 @@ bool wifi_hw_service(ubyte port, size_t budget)
 }
 
 private:
+
+void change_mode(WifiMode mode)
+{
+    _mode = mode;
+    version (BekenNative)
+    {
+        // Bluetooth scans less while Wi-Fi is in use.
+        import urt.driver.bk7231.ble : controller_wake;
+        controller_wake();
+    }
+}
+
 ubyte ap_slot(WifiVif vif) pure
     => cast(ubyte)(vif - WifiVif.ap);
 
@@ -837,8 +849,6 @@ static if (native_ap)
     extern(C) int urt_rw_ap_stop(ubyte vif);
     extern(C) int urt_rw_ap_remove_interface(ubyte vif);
     extern(C) int urt_rw_ap_stop_progress(const(KeMsg)* message);
-    version (BekenNative)
-        extern(C) bool urt_rw_ap_rejoining();
     extern(C) void urt_rw_ap_note_rx(const(ubyte)* station);
     extern(C) bool urt_rw_ap_station_message(const(KeMsg)* message);
     version (BekenNative)
@@ -864,16 +874,11 @@ static if (native_ap)
     WifiVif ap_vif(ubyte slot)
         => cast(WifiVif)(WifiVif.ap + slot);
 
-    Duration ap_poll_interval()
+    void ap_recheck()
     {
-        version (BekenNative)
-        {
-            // Station deletion is asynchronous. Check it within the
-            // association retry window, until removal or request timeout.
-            if (urt_rw_ap_rejoining())
-                return 5.msecs;
-        }
-        return 1.seconds;
+        _ap_poll_at = getTime();
+        if (_ready_cb)
+            _ready_cb();
     }
 
     int ap_mgmt_tx(ubyte* frame, int length, int vif)
@@ -907,13 +912,7 @@ static if (native_ap)
             if (!ap.max_clients)
                 return 0;
             int result = urt_rw_ap_manage(ap.vif, frame, cast(ushort)length);
-            auto at = getTime() + ap_poll_interval();
-            if (!_ap_poll_at || at < _ap_poll_at)
-            {
-                _ap_poll_at = at;
-                if (_ready_cb)
-                    _ready_cb();
-            }
+            ap_recheck();
             return result;
         }
 
@@ -972,6 +971,7 @@ static if (native_ap)
         extern(C) void urt_rw_ap_login_failed(ushort reason)
         {
             urt_rw_ap_warn(ApRejectReason.login_failed, reason);
+            ap_recheck();
         }
 
     extern(C) ubyte urt_rw_ap_peer_capacity();
@@ -997,7 +997,10 @@ static if (native_ap)
             }
         }
         if (ap_channel() && urt_rw_ap_station_message(m))
+        {
+            ap_recheck();
             return true;
+        }
         foreach (ubyte slot, ref ap; _aps)
         {
             switch (ap.state)
@@ -1154,7 +1157,7 @@ static if (native_ap)
             firmware_timeout();
             return;
         }
-        _ap_poll_at = status ? now + ap_poll_interval() : MonoTime.init;
+        _ap_poll_at = status ? now + status.seconds : MonoTime.init;
         foreach (ref ap; _aps)
         {
             if (ap.state != ApState.leaving)
@@ -1165,7 +1168,7 @@ static if (native_ap)
             else if (status == 0)
                 ap_enter(ap, ApState.stopping);
             else
-                _ap_poll_at = now + 5.msecs;
+                _ap_poll_at = now + 2.seconds;
             return;
         }
     }

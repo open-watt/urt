@@ -1,6 +1,6 @@
 module urt.driver.qualcomm.ethernet;
 
-import urt.driver.ethernet : EthernetConfig, EthLinkCallback, EthLinkEvent, EthLinkInfo, EthReadyCallback, EthRxCallback, EthRxInfo, EthSpeed, eth_max_frame;
+import urt.driver.ethernet : EthernetConfig, EthLinkCallback, EthLinkEvent, EthLinkInfo, EthReadyCallback, EthRxCallback, EthRxInfo, EthSpeed, EthSwitchPort, eth_max_frame;
 import urt.driver.qualcomm.timer : GenericTimer;
 
 version (IPQ4018)
@@ -16,6 +16,7 @@ enum bool has_eth_timestamp = false;
 enum bool has_eth_gigabit = true;
 enum bool has_eth_pin_select = false;
 enum bool has_eth_tx_checksum = false;
+enum bool has_eth_trunk = false;
 
 // A pending chip finishes on its own and rings the ready callback; a failed one is retried by the next open or service.
 enum SwitchStart : ubyte
@@ -90,11 +91,11 @@ bool eth_hw_get_link(uint mac, uint port, ref EthLinkInfo info)
 bool eth_hw_set_link_mode(uint mac, uint port, bool autonegotiate, EthSpeed speed, bool full_duplex)
     => false;
 
-bool eth_hw_set_port_groups(uint mac, scope const(ubyte)[] groups)
+bool eth_hw_set_port_groups(uint mac, scope const(EthSwitchPort)[] ports)
 {
     // Only reached from here, so a program that never groups ports links none of it.
     _regroup = &apply_groups;
-    _groups[] = groups[];
+    _groups[] = ports[];
     return apply_groups();
 }
 
@@ -174,7 +175,8 @@ __gshared Port[num_front_ports + 1] _ports;
 __gshared GenericTimer _timer;
 __gshared ulong _links_polled;
 align(8) __gshared ubyte[eth_max_frame] _frame;
-__gshared ubyte[num_front_ports] _groups, _applied;
+__gshared EthSwitchPort[num_front_ports] _groups;
+__gshared ubyte[num_front_ports] _applied;
 __gshared uint _flush_pending;
 __gshared ubyte _link_up;
 __gshared SwitchStart _start;
@@ -211,7 +213,7 @@ bool apply_groups()
     {
         foreach (other; 0 .. num_front_ports)
         {
-            if (_groups[port] && _groups[other] == _groups[port] && other != port && _ports[port].rx && _ports[other].rx)
+            if (_groups[port].group && _groups[other].group == _groups[port].group && other != port && _ports[port].rx && _ports[other].rx)
                 peers |= 1 << switch_port(other);
         }
     }

@@ -18,6 +18,7 @@ else
     enum bool has_eth_gigabit = false;
     enum bool has_eth_pin_select = false;
     enum bool has_eth_tx_checksum = false;
+    enum bool has_eth_trunk = false;
 }
 
 nothrow @nogc:
@@ -126,6 +127,13 @@ struct EthPort
 {
     ubyte mac = ubyte.max;
     ubyte port;
+}
+
+// How a switch forwards between one of its front ports and the others.
+struct EthSwitchPort
+{
+    ubyte group;    // 0 stands alone, to and from the CPU only; ports sharing a group also forward to each other
+    ubyte trunk;    // 0 is none; ports sharing a trunk are one link to the rest of their group; needs has_eth_trunk
 }
 
 bool is_open(ref const EthPort p) pure
@@ -303,22 +311,30 @@ Result eth_set_link_mode(ref EthPort p, bool autonegotiate, EthSpeed speed, bool
     }
 }
 
-// The complete forwarding state of a MAC's front ports, one group per port. Group 0 is standalone, to and
-// from the CPU only; ports sharing a group also forward to each other, with learning, and still flood to the CPU.
-Result eth_set_port_groups(ubyte mac, scope const(ubyte)[] groups)
+// The complete forwarding state of a MAC's front ports. Grouped ports learn addresses and still flood to the CPU.
+// Trunks the switch can't form are refused before anything changes.
+Result eth_set_port_groups(ubyte mac, scope const(EthSwitchPort)[] ports)
 {
     static if (num_ethernet == 0)
         assert(false, "no ethernet MAC on this platform");
     else
     {
-        if (mac >= num_ethernet || groups.length != eth_hw_ports(mac))
+        if (mac >= num_ethernet || ports.length != eth_hw_ports(mac) || !trunks_valid(ports))
             return InternalResult.invalid_parameter;
-        if (groups.length < 2)
+        if (ports.length < 2)
             return InternalResult.unsupported;
-        if (_open_ports[mac] >> groups.length)
+        static if (!has_eth_trunk)
+        {
+            foreach (ref p; ports)
+            {
+                if (p.trunk)
+                    return InternalResult.unsupported;
+            }
+        }
+        if (_open_ports[mac] >> ports.length)
             return InternalResult.already_exists;
-        static if (__traits(compiles, eth_hw_set_port_groups(mac, groups)))
-            return eth_hw_set_port_groups(mac, groups) ? Result.success : InternalResult.failed;
+        static if (__traits(compiles, eth_hw_set_port_groups(mac, ports)))
+            return eth_hw_set_port_groups(mac, ports) ? Result.success : InternalResult.failed;
         else
             return InternalResult.unsupported;
     }
@@ -371,8 +387,29 @@ template EthFrameType(bool pages)
 static if (num_ethernet > 0)
     __gshared uint[num_ethernet] _open_ports;
 
+bool trunks_valid(scope const(EthSwitchPort)[] ports) pure
+{
+    foreach (i, ref p; ports)
+    {
+        if (!p.trunk)
+            continue;
+        if (!p.group)
+            return false;
+        foreach (ref q; ports[0 .. i])
+        {
+            if (q.trunk == p.trunk && q.group != p.group)
+                return false;
+        }
+    }
+    return true;
+}
+
 static assert(() {
     byte[12] pins = 3;
     auto cfg = EthernetConfig(EthPhy.generic, 1, 2, 3, 4, EthPhyInterface.rmii, EthClockMode.output, 5, 6, pins, false, true, false, true);
     return cfg.clock_loopback_gpio == 6 && cfg.data_gpio == pins && cfg.tx_checksum && cfg.rx_headroom == 0;
 }());
+
+static assert(trunks_valid([EthSwitchPort(1), EthSwitchPort(1, 1), EthSwitchPort(1, 1), EthSwitchPort(2, 2)]));
+static assert(!trunks_valid([EthSwitchPort(0, 1), EthSwitchPort(1)]));
+static assert(!trunks_valid([EthSwitchPort(1, 1), EthSwitchPort(2, 1)]));

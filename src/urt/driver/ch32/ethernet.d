@@ -20,6 +20,7 @@ enum bool has_eth_timestamp = false;
 enum bool has_eth_gigabit = false;
 enum bool has_eth_pin_select = false;
 enum bool has_eth_tx_checksum = false;
+enum bool has_eth_trunk = false;
 
 uint eth_hw_ports(uint mac)
     => 1;

@@ -33,6 +33,7 @@ version (ESP32_P4)       enum size_t emac_tx_fifo = 256;
 else version (ESP32_S31) enum size_t emac_tx_fifo = 1024;
 else                     enum size_t emac_tx_fifo = 2048;
 enum bool has_eth_tx_checksum = num_ethernet > 0 && emac_tx_fifo >= eth_max_frame;
+enum bool has_eth_trunk = false;
 
 
 static if (num_ethernet > 0):

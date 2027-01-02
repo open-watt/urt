@@ -1,7 +1,7 @@
 module urt.driver.mt7621.ethernet;
 
 import urt.driver.dma;
-import urt.driver.ethernet : EthernetConfig, EthLinkCallback, EthLinkEvent, EthLinkInfo, EthReadyCallback, EthRxCallback, EthRxInfo, EthSpeed;
+import urt.driver.ethernet : EthernetConfig, EthLinkCallback, EthLinkEvent, EthLinkInfo, EthReadyCallback, EthRxCallback, EthRxInfo, EthSpeed, EthSwitchPort;
 import urt.driver.irq : irq_handler_set, irq_line_disable, irq_line_enable;
 import urt.driver.mt7621 : mmio_read, mmio_write, sysctl_base;
 import urt.system : sleep;
@@ -18,6 +18,7 @@ enum bool has_eth_timestamp = false;
 enum bool has_eth_gigabit = true;
 enum bool has_eth_pin_select = false;
 enum bool has_eth_tx_checksum = false;
+enum bool has_eth_trunk = false;
 
 enum uint num_front_ports = 5;
 
@@ -217,13 +218,13 @@ bool eth_hw_get_link(uint mac, uint port, ref EthLinkInfo info)
 bool eth_hw_set_link_mode(uint mac, uint port, bool autonegotiate, EthSpeed speed, bool full_duplex)
     => false;
 
-bool eth_hw_set_port_groups(uint mac, scope const(ubyte)[] groups)
+bool eth_hw_set_port_groups(uint mac, scope const(EthSwitchPort)[] ports)
 {
     if (!_ready)
         return false;
     // Only reached from here, so a program that never groups ports links none of it.
     _regroup = &switch_apply;
-    _groups[] = groups[];
+    _groups[] = ports[];
     return switch_apply();
 }
 
@@ -560,7 +561,7 @@ __gshared uint _link_up;
 __gshared uint _rx_drops;   // TODO: frames the tag attributes to no port land here and are reported nowhere.
 __gshared ulong _ge2_polled;
 __gshared uint _link_samples;
-__gshared ubyte[num_front_ports] _groups;
+__gshared EthSwitchPort[num_front_ports] _groups;
 __gshared ubyte[num_front_ports] _applied;
 __gshared bool function() nothrow @nogc _regroup;
 __gshared bool _switch_irq_pending;
@@ -698,7 +699,7 @@ bool switch_apply()
         next[p] = 1 << cpu_port;
         foreach (q; 0 .. num_front_ports)
         {
-            if (_groups[p] && q != p && _groups[q] == _groups[p] && (_enabled & (1u << q)))
+            if (_groups[p].group && q != p && _groups[q].group == _groups[p].group && (_enabled & (1u << q)))
                 next[p] |= 1u << q;
         }
     }

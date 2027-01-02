@@ -302,8 +302,10 @@ int bk7258_wlan_leave(ubyte, ushort reason)
 }
 
 // The networks here are open.
-int urt_aes_ecb_encrypt(const(ubyte)*, size_t, const(ubyte)*, ubyte*) => -1;
-int urt_aes_ecb_decrypt(const(ubyte)*, size_t, const(ubyte)*, ubyte*) => -1;
+int urt_aes_open_encrypt(void*, const(ubyte)*, size_t) => -1;
+int urt_aes_open_decrypt(void*, const(ubyte)*, size_t) => -1;
+int urt_aes_crypt(void*, int, const(ubyte)*, ubyte*) => -1;
+void urt_aes_close(void*) {}
 int urt_rng_random(ubyte*, size_t) => -1;
 
 int bk7258_wlan_init() => 0;

@@ -19,7 +19,10 @@ import urt.driver.wifi;
 import urt.log;
 
 version (AmebaD)
+{
+    import urt.driver.ameba.wlan_monitor : radio_channel;
     import urt.driver.ameba.wlan_wpa;
+}
 else
     import urt.driver.ameba.wlan_model;
 
@@ -135,10 +138,13 @@ __gshared ulong started;
 
 enum ulong start_ms = 20_000, settle_ms = 200, stop_ms = 5_000;
 
-/// Yields. False once the network should be abandoned.
-bool proceed()
+/// Yields, until `ready` if there is one. False once the network should be abandoned.
+bool proceed(scope bool delegate() nothrow @nogc ready = null)
 {
-    task_sleep(0);
+    if (ready)
+        wait_until(started + start_ms, () => state != State.starting || ready());
+    else
+        task_sleep(0);
     if (state == State.starting && now_ms() - started >= start_ms)
         ap_stop();
     return state == State.starting;
@@ -184,13 +190,13 @@ string start()
     started = now_ms();
     submitted = indicated = false;
     while (sta_leaving())
-        if (!proceed())
+        if (!proceed(() => !sta_leaving()))
             return "station still leaving";
     configured = true;
     if (const failure = outcome(set_mode(mode_master), "mode"))
         return failure;
     while (!ap_applied())
-        if (!proceed())
+        if (!proceed(() => ap_applied()))
             return "mode, in time";
     restore_station();
     Request r;
@@ -212,7 +218,7 @@ string start()
     if (secured && !ap_wpa_start(&login_finished))
         return "WPA2 authenticator";
     while (!indicated)
-        if (!proceed())
+        if (!proceed(() => indicated))
             return "start indication";
     r = Request.init;
     if (!control(1, Command.get_mode, r) || r.mode != mode_master ||
@@ -248,7 +254,8 @@ bool close()
         }
         else if (now - begun >= stop_ms)
             return false;
-        task_sleep(0);
+        const settled = asked + settle_ms, end = begun + stop_ms;
+        wait_until(settled < end ? settled : end, () => ap_active() != active);
     }
 }
 
@@ -275,10 +282,12 @@ extern(C) void run_ap(void*)
             {
                 if (secured)
                     ap_wpa_service();
+                const tuned = radio_channel();
                 const c = current_channel(1);
                 if (c && state == State.running)
                     channel = c;
-                task_sleep(0);
+                wait_until(secured ? ap_wpa_due() : ulong.max,
+                    () => state != State.running || radio_channel() != tuned || (secured && ap_wpa_pending()));
             }
         }
         // A new request may be waiting already, and stopping again would cancel it.

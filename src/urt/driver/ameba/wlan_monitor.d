@@ -7,7 +7,7 @@ import core.volatile;
 import urt.driver.ameba.wlan_control : rtw_hal_set_hwreg;
 import urt.driver.ameba.wlan_power : hold_radio, RadioUser, release_radio;
 import urt.driver.ameba.wlan_wpa : adapter;
-import urt.driver.vendor_tasks : task_create, task_sleep;
+import urt.driver.vendor_tasks : task_create, task_sleep, wait_for;
 import urt.driver.wifi : Wifi, WifiRawRxCallback;
 import urt.log : log_warning;
 import urt.mem.alloc : alloc, free;
@@ -121,12 +121,16 @@ enum uint receive_filter = 0x4008_0608, data_filter = 0x4008_06a4;
 enum uint any_address = 1, own_network_only = 0xc0;
 
 /// The driver sets its own filter when it scans, joins, leaves or starts an access point.
+bool filter_passes_all()
+    => (volatileLoad(cast(uint*)receive_filter) & (any_address | own_network_only)) == any_address &&
+        volatileLoad(cast(ushort*)data_filter) == 0xffff;
+
+bool on_channel()
+    => !tunable || !wanted_channel || radio_channel == wanted_channel;
+
 void keep_capturing(ubyte* a)
 {
     enum ubyte capture_filter = 0x55;
-    if ((volatileLoad(cast(uint*)receive_filter) & (any_address | own_network_only)) == any_address &&
-        volatileLoad(cast(ushort*)data_filter) == 0xffff)
-        return;
     ubyte mode = all_frames;
     rtw_hal_set_hwreg(a, capture_filter, &mode);
     // This saved the driver's filter, to restore after the capture, but perhaps with our bit still in it.
@@ -135,7 +139,7 @@ void keep_capturing(ubyte* a)
 
 extern(C) void run_monitor(void*)
 {
-    enum int wake_retry_ms = 1000;
+    enum int wake_retry_ms = 1000, retry_ms = 100;
     auto a = adapter(0);
     bool held, warned;
     while (receiver && a)
@@ -160,10 +164,15 @@ extern(C) void run_monitor(void*)
             b[capturing] = 1;
         while (receiver)
         {
-            keep_capturing(a);
-            if (tunable && wanted_channel && radio_channel != wanted_channel)
+            if (!filter_passes_all)
+                keep_capturing(a);
+            if (!on_channel)
                 set_channel_bwmode(a, wanted_channel, 0, 0);
-            task_sleep(0);
+            // The driver has just refused if either is still wrong.
+            if (!filter_passes_all || !on_channel)
+                task_sleep(retry_ms);
+            else
+                wait_for(-1, () => !receiver || !filter_passes_all || !on_channel);
         }
         if (auto b = adapter(1))
             b[capturing] = 0;

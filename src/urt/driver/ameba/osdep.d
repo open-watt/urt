@@ -10,6 +10,8 @@ module urt.driver.ameba.osdep;
 version (AmebaD):
 
 import urt.crypto.random : crypto_random_bytes;
+import urt.driver.ameba.ble : ble_signal = signal;
+import urt.driver.ameba.wifi : signal;
 import urt.driver.baremetal.heap : free_c = free, malloc, calloc;
 import urt.driver.irq : irq_global_disable, irq_global_set;
 import urt.driver.timer : TimerRequest, oneshot_set, timer_cancel;
@@ -23,6 +25,13 @@ nothrow @nogc:
 
 /// Runs the driver's ready tasks. Call from the main loop while the WLAN driver is open.
 alias service_wlan_tasks = service_tasks;
+
+/// Asks each open radio to run the driver's tasks soon. Usable in an interrupt.
+package void wake_radios()
+{
+    signal();
+    ble_signal();
+}
 
 extern(C):
 
@@ -145,6 +154,9 @@ void rtw_free_sema(void** sema)
 void rtw_up_sema(void** sema)
 {
     semaphore_signal(cast(Semaphore*)*sema);
+    // Whatever a task does is followed by another pass, so only interrupts and the main loop have to ask for one.
+    if (in_interrupt() || !in_task())
+        wake_radios();
 }
 
 void rtw_up_sema_from_isr(void** sema)
@@ -546,6 +558,13 @@ void list_insert(list_head* node, list_head* prev, list_head* next)
     prev.next = node;
 }
 
+bool in_interrupt()
+{
+    uint exception;
+    asm nothrow @nogc { "mrs %0, ipsr" : "=r" (exception); }
+    return exception != 0;
+}
+
 int wait_ms(uint timeout_ms) => timeout_ms == rtw_max_delay ? -1 : timeout_ms > int.max ? int.max : cast(int)timeout_ms;
 
 int atomic_add(ATOMIC_T* v, int i)
@@ -575,6 +594,7 @@ void expired(void* context)
         due_head = timer;
     }
     restore_flags();
+    wake_radios();
 }
 
 void unqueue(VendorTimer* timer)

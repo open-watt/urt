@@ -6,7 +6,7 @@ import urt.result;
 // is available, on the software cipher at the bottom of this module.
 version (MbedTLS)      version = AesLib;
 else version (Windows) version = AesLib;
-version (AesLib) { version (unittest) version = AesSw; }
+version (AesLib) version = AesSw;
 else                   version = AesSw;
 
 version (MbedTLS)
@@ -206,7 +206,7 @@ package struct AesBlock(bool decrypt)
 nothrow @nogc:
     @disable this(this);
 
-    version (MbedTLS)
+    version (none)
         import urt.internal.mbedtls;
 
     ~this()
@@ -214,9 +214,9 @@ nothrow @nogc:
         if (_self !is &this)
             return;
         _self = null;
-        version (MbedTLS)
+        version (none)
             urt_aes_close(&_ctx);
-        else version (Windows)
+        else version (none)
         {
             BCryptDestroyKey(_key);
             BCryptCloseAlgorithmProvider(_alg, 0);
@@ -230,7 +230,7 @@ nothrow @nogc:
         if (key.length != 16 && key.length != 24 && key.length != 32)
             return InternalResult.invalid_parameter;
 
-        version (MbedTLS)
+        version (none)
         {
             static if (decrypt)
                 int r = urt_aes_open_decrypt(&_ctx, key.ptr, key.length);
@@ -242,7 +242,7 @@ nothrow @nogc:
                 return InternalResult.failed;
             }
         }
-        else version (Windows)
+        else version (none)
         {
             NTSTATUS status = BCryptOpenAlgorithmProvider(&_alg, BCRYPT_AES_ALGORITHM.ptr, null, 0);
             if (status != 0)
@@ -267,9 +267,9 @@ nothrow @nogc:
     Result crypt(ref const ubyte[16] input, ref ubyte[16] output)
     {
         assert(_self is &this);
-        version (MbedTLS)
+        version (none)
             return urt_aes_crypt(&_ctx, decrypt, input.ptr, output.ptr) == 0 ? Result.success : InternalResult.failed;
-        else version (Windows)
+        else version (none)
         {
             static if (decrypt)
                 alias transform = BCryptDecrypt;
@@ -291,9 +291,9 @@ nothrow @nogc:
 
 private:
     const(void)* _self; // its own address while open; a moved key is not open, as mbedtls 2 points into its own context
-    version (MbedTLS)
+    version (none)
         urt_aes_context _ctx;
-    else version (Windows)
+    else version (none)
     {
         BCRYPT_ALG_HANDLE _alg;
         BCRYPT_KEY_HANDLE _key;

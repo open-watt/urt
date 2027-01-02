@@ -22,14 +22,24 @@ void ppe_init()
     update(l2_global_conf, 0, learning_enable | ageing_enable);
     foreach (port; 0 .. num_front_ports + 1)
         update(cst_state + 4 * port, stp_state, stp_forwarding);
-    update(port_bridge_ctrl, bridge_learning | bridge_isolation | bridge_tx, (all_ports << 8) | bridge_tx);
+    ppe_join_ports(false);
     foreach (port; 0 .. num_front_ports)
-        ppe_set_domain(port, 0);
+        ppe_set_mac(port, false, EthLinkInfo.init);
+}
+
+// Joined, every port learns and forwards to all the others in one VSI. Apart, each front port and the CPU only reach
+// each other.
+void ppe_join_ports(bool join)
+{
+    update(port_bridge_ctrl, bridge_learning | bridge_isolation | bridge_tx, (join ? learning : 0) | (all_ports << 8) | bridge_tx);
     foreach (port; 0 .. num_front_ports)
     {
-        ppe_set_mac(port, false, EthLinkInfo.init);
-        ppe_set_peers(port, 0, false);
+        immutable peers = join ? front_ports & ~(1u << ppe_port(port)) : 0;
+        ppe_set_domain(port, peers);
+        ppe_set_peers(port, peers, join);
     }
+    if (join)
+        set_port_vsi(0, first_vsi);
 }
 
 void ppe_set_peers(uint port, uint peers, bool learn)

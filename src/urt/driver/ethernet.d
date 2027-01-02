@@ -119,7 +119,9 @@ alias EthReadyCallback = void function() nothrow @nogc;
 
 // A MAC is a switch with eth_ports(mac) front ports, one when it is wired to a single PHY. A port
 // is what opens, sends, receives and reports link; the MAC comes up with its first and goes down
-// with its last.
+// with its last. A switch's front ports are isolated until they are opened, each on its own once
+// eth_set_port_groups has been called, or all as one: port eth_ports(mac), the CPU's own, connects them
+// to it and to each other in hardware while it is open, and then no other port of the switch opens.
 struct EthPort
 {
     ubyte mac = ubyte.max;
@@ -156,6 +158,15 @@ const(char)[] eth_name(ubyte mac)
     }
 }
 
+// The device name of the switch behind the MAC, null when it has none.
+const(char)[] eth_switch_name(ubyte mac)
+{
+    static if (__traits(compiles, eth_hw_switch_name(mac)))
+        return mac < num_ethernet ? eth_hw_switch_name(mac) : null;
+    else
+        return null;
+}
+
 uint eth_ports(ubyte mac)
 {
     static if (num_ethernet == 0)
@@ -173,7 +184,11 @@ Result eth_open(ref EthPort p, ubyte mac, ubyte port, ref const EthernetConfig c
     {
         if (p.is_open)
             return InternalResult.already_exists;
-        if (mac >= num_ethernet || port >= eth_hw_ports(mac))
+        if (mac >= num_ethernet)
+            return InternalResult.invalid_parameter;
+        immutable count = eth_hw_ports(mac);
+        immutable whole = count > 1 && port == count;
+        if (port >= count && !whole)
             return InternalResult.invalid_parameter;
         if (cfg.timestamp && !has_eth_timestamp)
             return InternalResult.unsupported;
@@ -181,8 +196,8 @@ Result eth_open(ref EthPort p, ubyte mac, ubyte port, ref const EthernetConfig c
             return InternalResult.unsupported;
         if (cfg.phy_interface == EthPhyInterface.rgmii && !has_eth_gigabit)
             return InternalResult.unsupported;
-        assert(eth_hw_ports(mac) <= 32);
-        if (_open_ports[mac] & (1u << port))
+        assert(count < 32);
+        if (_open_ports[mac] & (whole ? uint.max : (1u << port) | (1u << count)))
             return InternalResult.already_exists;
         if (!eth_hw_open(mac, port, cfg, rx, link, context))
             return InternalResult.failed;
@@ -300,6 +315,8 @@ Result eth_set_port_groups(ubyte mac, scope const(ubyte)[] groups)
             return InternalResult.invalid_parameter;
         if (groups.length < 2)
             return InternalResult.unsupported;
+        if (_open_ports[mac] >> groups.length)
+            return InternalResult.already_exists;
         static if (__traits(compiles, eth_hw_set_port_groups(mac, groups)))
             return eth_hw_set_port_groups(mac, groups) ? Result.success : InternalResult.failed;
         else

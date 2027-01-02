@@ -1,6 +1,6 @@
 module urt.driver.mt7621.netcon;
 
-import urt.driver.mt7621.ethernet : eth_hw_get_hardware_address, fe_tx_tagged, num_front_ports;
+import urt.driver.mt7621.ethernet : eth_hw_get_hardware_address, num_front_ports, switch_tx;
 import urt.endian : bigEndianToNative, nativeToBigEndian;
 
 nothrow @nogc:
@@ -74,7 +74,7 @@ void send(const(char)[] payload)
     foreach (k, c; payload)
         udp[8 + k] = c;
 
-    fe_tx_tagged(f[0 .. 14 + ip_len], (1 << num_front_ports) - 1);
+    switch_tx(f[0 .. 14 + ip_len], (1 << num_front_ports) - 1);
 }
 
 

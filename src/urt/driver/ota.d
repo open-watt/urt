@@ -18,6 +18,7 @@ struct OtaImage
 
 version (BK7231N) version = BekenRBL;
 version (BK7238) version = BekenRBL;
+version (BK7239N) version = BekenRBL;
 
 version (Espressif)
 {

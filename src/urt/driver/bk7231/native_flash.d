@@ -61,7 +61,7 @@ bool read(uint address, ubyte[] buffer)
 }
 
 bool program(uint address, const(ubyte)[] data)
-    => change(address, data, data.length);
+    => change(address, data, cast(uint)data.length);
 
 bool erase(uint address, uint length)
     => !((address | length) & (sector - 1)) && change(address, null, length);

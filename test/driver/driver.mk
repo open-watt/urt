@@ -90,3 +90,17 @@ bk7238-pwm:
 	    $(DRIVER_DIR)/bk7231/alloc.d $(DRIVER_DIR)/bk7231/irq.d $(DRIVER_DIR)/bk7231/pwm.d \
 	    $(filter-out $(DRIVER_DIR)/contract.d,$(DRIVER_COMMON)) -of$(TARGETDIR)/bk7238-pwm$(if $(filter windows,$(OS)),.exe) -od$(OBJDIR)/bk7238-pwm
 	./$(TARGETDIR)/bk7238-pwm$(if $(filter windows,$(OS)),.exe)
+
+# The RBL update receiver on each chip that has one.
+OTA_BACKENDS := bk7231n bk7238 bk7239n
+ota_bk7231n := $(VERSION_FLAG)Beken $(VERSION_FLAG)BK7231 $(VERSION_FLAG)BK7231N $(DRIVER_DIR)/bk7231/alloc.d $(DRIVER_DIR)/bk7231/irq.d
+ota_bk7238 := $(VERSION_FLAG)Beken $(VERSION_FLAG)BK7231 $(VERSION_FLAG)BK7238 $(VERSION_FLAG)BekenNative $(DRIVER_DIR)/bk7231/alloc.d $(DRIVER_DIR)/bk7231/irq.d
+ota_bk7239n := $(VERSION_FLAG)BK7239N $(VERSION_FLAG)BK7258 $(DRIVER_DIR)/bk7258/package.d $(DRIVER_DIR)/bk7258/irq.d
+
+.PHONY: $(OTA_BACKENDS:%=ota-%)
+driver-contract: $(OTA_BACKENDS:%=ota-%)
+$(OTA_BACKENDS:%=ota-%): ota-%:
+	mkdir -p $(TARGETDIR)
+	"$(DC)" $(filter-out -unittest,$(DFLAGS)) -i $(ota_$*) $(DRIVER_DIR)/bk7231/ota.d $(DRIVER_DIR)/model/flash.d \
+	    $(filter-out $(DRIVER_DIR)/contract.d,$(DRIVER_COMMON)) -of$(TARGETDIR)/$@$(if $(filter windows,$(OS)),.exe) -od$(OBJDIR)/$@
+	./$(TARGETDIR)/$@$(if $(filter windows,$(OS)),.exe)

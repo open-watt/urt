@@ -1,6 +1,7 @@
-// The filesystem window a board reserves in the SPI flash. The board's link defines __filesystem_start and
-// __filesystem_end as physical offsets; without them, or when they do not fit the device, there is no partition.
-// The WB5E protects the lower 4 MiB. The BW05S comes unprotected, so keep the window above the application.
+// The windows a board reserves in the SPI flash, for its filesystem and for an image the bootloader is to install.
+// The board's link defines the start and end of each as physical offsets; without them, or when they do not fit
+// the device, there is no partition.
+// The WB5E protects the lower 4 MiB. The BW05S comes unprotected, so keep the windows above the application.
 // Neither platform changes write protection.
 module urt.driver.bk7258.flash;
 
@@ -16,23 +17,27 @@ package(urt):
 
 bool partition(size_t index, out FlashPartition partition)
 {
-    NorWindow w;
-    if (index || !window(w))
-        return false;
-    partition.address = w.start;
-    partition.size = w.end - w.start;
-    partition.erase_size = sector_size;
-    partition.program_size = 1;
-    partition.name = "filesystem";
-    partition.use = FlashUse.filesystem;
-    return true;
+    foreach (use; [FlashUse.filesystem, FlashUse.update])
+    {
+        NorWindow w;
+        if (!window(use, w) || index--)
+            continue;
+        partition.address = w.start;
+        partition.size = w.end - w.start;
+        partition.erase_size = sector_size;
+        partition.program_size = 1;
+        partition.name = use == FlashUse.update ? "update" : "filesystem";
+        partition.use = use;
+        return true;
+    }
+    return false;
 }
 
 // By command: the memory map takes every 34th byte pair for a CRC, and faults where it does not match.
 bool read(uint address, ubyte[] buffer)
 {
     NorWindow w;
-    if (!window(w) || !w.contains(address, buffer.length))
+    if (!window_at(address, buffer.length, w))
         return false;
     while (buffer.length)
     {
@@ -50,13 +55,13 @@ bool read(uint address, ubyte[] buffer)
 bool program(uint address, const(ubyte)[] data)
 {
     NorWindow w;
-    return window(w) && nor_program!(Device, 256, transfer, transfer)(w, address, data);
+    return window_at(address, data.length, w) && nor_program!(Device, 256, transfer, transfer)(w, address, data);
 }
 
 bool erase(uint address, uint length)
 {
     NorWindow w;
-    return window(w) && nor_erase!Device(w, sector_size, address, length);
+    return window_at(address, length, w) && nor_erase!Device(w, sector_size, address, length);
 }
 
 package(urt.driver.bk7258):
@@ -87,7 +92,7 @@ private:
 enum uint sector_size = 4096;
 enum uint transfer = 32;
 version (BK7239N)
-    enum uint lowest_window = 0x1d_c000;    // where the application slot ends; its parts come unprotected
+    enum uint lowest_window = 0x25_3000;    // the bootloader erases everything below this to install an image
 else
     enum uint lowest_window = 0x40_0000;
 enum uint gigadevice = 0xc8;
@@ -119,16 +124,21 @@ enum LineMode : uint
     quad = 2 << 4,
 }
 
-extern(C) extern __gshared const ubyte __filesystem_start, __filesystem_end;
+extern(C) extern __gshared const ubyte __filesystem_start, __filesystem_end, __update_start, __update_end;
 
 __gshared bool _quad;
 __gshared uint _boot_clock;
 
-bool window(out NorWindow w)
+bool window(FlashUse use, out NorWindow w)
 {
-    w = NorWindow(cast(uint)&__filesystem_start, cast(uint)&__filesystem_end);
+    w = use == FlashUse.update ? NorWindow(cast(uint)&__update_start, cast(uint)&__update_end)
+                               : NorWindow(cast(uint)&__filesystem_start, cast(uint)&__filesystem_end);
     return w.start >= lowest_window && w.valid(device_size(), sector_size);
 }
+
+bool window_at(uint address, size_t length, out NorWindow w)
+    => (window(FlashUse.filesystem, w) && w.contains(address, length)) ||
+       (window(FlashUse.update, w) && w.contains(address, length));
 
 // 2^n bytes from the JEDEC capacity code of the identity startup read.
 uint device_size()

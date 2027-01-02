@@ -16,7 +16,12 @@ enum bool has_eth_timestamp = false;
 enum bool has_eth_gigabit = true;
 enum bool has_eth_pin_select = false;
 enum bool has_eth_tx_checksum = false;
-enum bool has_eth_trunk = false;
+enum bool has_eth_trunk = true;
+
+// A trunk has two ports or more, and its group at least one other, so a trunk never exceeds the 4 ports an IPQ4018
+// allows.
+enum uint num_trunks = num_front_ports / 2;
+static assert(num_front_ports <= 5);
 
 // A pending chip finishes on its own and rings the ready callback; a failed one is retried by the next open or service.
 enum SwitchStart : ubyte
@@ -207,15 +212,27 @@ void connect_ports()
 
 bool apply_groups()
 {
-    // The other open ports of each port's group, as a mask of switch ports.
-    ubyte[num_front_ports] next;
-    foreach (port, ref peers; next)
+    // The open ports each port forwards to, as a mask of switch ports: its group without its own trunk.
+    ubyte[num_front_ports] next, trunk;
+    ubyte[num_trunks] trunks;
+    uint used;
+    foreach (uint port, ref peers; next)
     {
         foreach (other; 0 .. num_front_ports)
         {
-            if (_groups[port].group && _groups[other].group == _groups[port].group && other != port && _ports[port].rx && _ports[other].rx)
+            if (!_groups[port].group || _groups[other].group != _groups[port].group || !_ports[port].rx || !_ports[other].rx)
+                continue;
+            if (other == port || (_groups[port].trunk && _groups[other].trunk == _groups[port].trunk))
+                trunk[port] |= 1 << switch_port(other);
+            else
                 peers |= 1 << switch_port(other);
         }
+        if (!peers)
+            trunk[port] = 0;
+        immutable own = 1u << switch_port(port);
+        // switch_port() counts down, so the highest bit is the trunk's first port.
+        if ((trunk[port] & (own - 1)) && trunk[port] < own * 2)
+            trunks[used++] = trunk[port];
     }
     if (_start != SwitchStart.running || (next == _applied && !_flush_pending))
         return true;
@@ -231,8 +248,9 @@ bool apply_groups()
     version (IPQ6010)
     {
         foreach (port; 0 .. num_front_ports)
-            set_port_domain(port, next[port]);
+            set_port_domain(port, next[port] | trunk[port]);
     }
+    set_trunks(trunks);
     if (!flush_addresses(_flush_pending))
         return false;
     _flush_pending = 0;

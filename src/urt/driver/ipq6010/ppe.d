@@ -2,7 +2,7 @@ module urt.driver.ipq6010.ppe;
 
 import urt.driver.ethernet : EthLinkInfo;
 import urt.driver.ipq6010.datapath : set_port_clocks;
-import urt.driver.qualcomm.ethernet : num_front_ports;
+import urt.driver.qualcomm.ethernet : num_front_ports, num_trunks;
 
 import core.volatile : volatileLoad, volatileStore;
 
@@ -47,6 +47,33 @@ void ppe_set_peers(uint port, uint peers, bool learn)
     update(port_bridge_ctrl + 4 * ppe_port(port), bridge_learning | bridge_isolation | bridge_tx, (learn ? learning : 0) | (members(port, peers) << 8) | bridge_tx);
 }
 
+// Each trunk is a mask of its ports. The switch picks the port a frame leaves by from its MAC and IP addresses and its
+// TCP or UDP ports.
+void ppe_set_trunks(ref const ubyte[num_trunks] trunks)
+{
+    write(trunk_hash_field, trunk_hash_flow);
+    foreach (port; 1 .. num_front_ports + 1)
+        write(port_trunk_id + 4 * port, 0);
+    foreach (uint i, ports; trunks)
+    {
+        // The hash picks one of eight slots, so the ports repeat to fill them.
+        uint slots;
+        for (uint slot, port; ports && slot < 8; port = (port + 1) % 8)
+        {
+            if (ports & (1u << port))
+                slots |= port << (4 * slot++);
+        }
+        write(trunk_filter + 4 * i, ports);
+        write(trunk_member + 4 * i, slots);
+        foreach (port; 1 .. num_front_ports + 1)
+        {
+            if (ports & (1u << port))
+                write(port_trunk_id + 4 * port, trunk_enable | (i << 1));
+        }
+    }
+}
+
+// The peers here are all the other ports of the group, also those of the port's own trunk.
 void ppe_set_domain(uint port, uint peers)
 {
     uint first = port;
@@ -111,6 +138,9 @@ enum uint rfdb_tbl = 0x061000, rfdb_valid = 1 << 16;
 enum uint app_ctrl = 0x061400, app_valid = 1 << 0, app_rfdb = 1 << 1, app_rfdb_shift = 2;
 enum uint app_ports = 1 << 2, app_ports_shift = 3, app_bypass_stp = 1 << 12, app_redirect = 3 << 15;
 enum uint l2_global_conf = 0x060038, learning_enable = 1 << 6, ageing_enable = 1 << 7;
+enum uint trunk_hash_field = 0x002068, trunk_hash_flow = 0x7e;
+enum uint trunk_filter = 0x060050, trunk_member = 0x060060, port_trunk_id = 0x060600, trunk_enable = 1;
+static assert(num_trunks <= 2);
 enum uint cst_state = 0x060100, stp_state = 3, stp_forwarding = 3;
 enum uint port_bridge_ctrl = 0x060300;
 enum uint bridge_learning = 0x3f, bridge_isolation = 0xff << 8, bridge_tx = 1 << 16;

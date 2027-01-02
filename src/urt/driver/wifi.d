@@ -17,6 +17,8 @@ else version (BK7258)
     public import urt.driver.bk7258.wifi;
 else version (IPQ4018)
     public import urt.driver.ipq4018.wifi;
+else version (IPQ6010)
+    public import urt.driver.ipq6010.wifi;
 else
     enum uint num_wifi = 0;
 

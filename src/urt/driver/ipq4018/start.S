@@ -135,6 +135,7 @@ ipq4018_enable_translation:
     mrc p15, 0, r0, c1, c0, 0
     bic r0, r0, #0x30000000   /* TEX remap and access flag disabled */
     orr r0, r0, #5            /* M and C */
+    orr r0, r0, #0x1800       /* I and Z, branch prediction */
     mcr p15, 0, r0, c1, c0, 0
     isb
     bx lr

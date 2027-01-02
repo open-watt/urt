@@ -53,6 +53,12 @@ ipq6010_map_runtime:
     str x2, [x0]
     add x2, x2, #4096
     str x2, [x0, #8]
+    /* Instruction fetches must never reach MMIO: XN, plus PXN at EL1. */
+    mov x2, #0x0040000000000000
+    cmp x9, #4
+    b.ne 12f
+    orr x2, x2, #0x0020000000000000
+12:
     adrp x3, _text_start
     adrp x4, _image_end
     add x4, x4, :lo12:_image_end
@@ -102,7 +108,7 @@ normal_block:
     b 5f
 outside_block:
     cmp x5, #512
-    b.lo 5f
+    b.lo device_block
     lsl x13, x5, #21
     ldr x17, =__low_ram_start
     cmp x13, x17
@@ -120,6 +126,9 @@ ram_block:
     b.hs excluded_block
     orr x6, x6, #8
     b normal_block
+device_block:
+    orr x6, x6, x2
+    b 5f
 excluded_block:
     mov x6, xzr
 5:
@@ -151,12 +160,15 @@ outside_page:
     orr x14, x14, #3
     // Only the actual runtime is aliased into the low device window.
     // Adjacent physical DDR pages belong to the cached ordinary heap.
-    tbz x13, #30, store_page
+    tbz x13, #30, device_page
     cmp x5, x18
     b.ne ordinary_page
     cmp x13, x8
     b.lo ordinary_page
     mov x14, xzr
+    b store_page
+device_page:
+    orr x14, x14, x2
     b store_page
 ordinary_page:
     orr x14, x14, #8
@@ -201,6 +213,7 @@ tables_ready:
     bic x0, x0, #0x80000
     orr x0, x0, #1
     orr x0, x0, #4
+    orr x0, x0, #0x1000    /* I */
     msr sctlr_el1, x0
     b 7f
 6:
@@ -216,6 +229,7 @@ tables_ready:
     bic x0, x0, #0x80000
     orr x0, x0, #1
     orr x0, x0, #4
+    orr x0, x0, #0x1000    /* I */
     msr sctlr_el2, x0
 7:
     isb

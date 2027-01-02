@@ -1,4 +1,4 @@
-// The IPQ4018 random source over a model of its generator, which can be slow, stuck or run dry.
+// The Qualcomm random source over a model of its generator, which can be slow, stuck or run dry.
 module fixture;
 
 import urt.driver.qualcomm.trng : trng_read;
@@ -38,8 +38,14 @@ void mmio_write(size_t addr, uint value)
     switch (addr)
     {
     case clock_votes: votes = value; break;
-    case lfsr: oscillators = value; break;
-    case config: enabled = value; break;
+    case lfsr:
+        assert(may_set_up, "the secure firmware's setup must be left alone");
+        oscillators = value;
+        break;
+    case config:
+        assert(may_set_up, "the secure firmware's setup must be left alone");
+        enabled = value;
+        break;
     default: assert(false, "unknown register");
     }
 }
@@ -59,7 +65,9 @@ int main()
     words_left = plenty;
     oscillators = 0xffff_000d;
     enabled = 2;
-    assert(timed(a) && oscillators == 0xffff_dddd, "the first read must configure it");
+    assert(timed(a));
+    version (IPQ4018)
+        assert(oscillators == 0xffff_dddd, "the first read must configure it");
     assert(timed(b) && a != b, "two reads must differ");
 
     a = 0;
@@ -102,8 +110,18 @@ int main()
 
 private:
 
-enum size_t clock_votes = 0x0180_6000, clock_halt = 0x0181_3004;
-enum size_t data = 0x0002_2000, status = 0x0002_2004, lfsr = 0x0002_2100, config = 0x0002_2104;
+version (IPQ4018)
+{
+    enum bool may_set_up = true;
+    enum size_t clock_votes = 0x0180_6000, prng = 0x0002_2000;
+}
+else
+{
+    enum bool may_set_up = false;
+    enum size_t clock_votes = 0x0180_b004, prng = 0x000e_3000;
+}
+enum size_t clock_halt = 0x0181_3004;
+enum size_t data = prng, status = prng + 0x004, lfsr = prng + 0x100, config = prng + 0x104;
 enum uint plenty = 1000;
 
 __gshared bool clock_stuck;

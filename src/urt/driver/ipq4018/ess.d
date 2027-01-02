@@ -8,6 +8,13 @@ import core.volatile : volatileLoad, volatileStore;
 
 nothrow @nogc:
 
+// The switch leaves reset with every port joined, and would forward from the moment the PHYs link.
+void ess_block_ports()
+{
+    foreach (port; 0 .. num_ports)
+        update(port_lookup + lookup_stride * port, lookup_state, 0);
+}
+
 bool ess_init()
 {
     // RouterBOOT allocates the switch queues after the ring bases load.
@@ -22,8 +29,6 @@ bool ess_init()
     write(port_status, cpu_mac | mac_enable);
     update(module_en, 0, mib_enable);
 
-    foreach (port; 0 .. num_ports)
-        update(port_lookup + lookup_stride * port, lookup_state, 0);
     if (!address_table(atu_flush))
         return false;
     // Frames to the reserved bridge addresses, 01-80-C2-00-00-00 to -0F, are redirected to the CPU.

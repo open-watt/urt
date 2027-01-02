@@ -208,18 +208,14 @@ _start:
     bltu    a0, a2, .Lsram_data_tail_copy
 .Lsram_data_tail_done:
 
-    /* Copy .sram_data from flash (LMA) to OCRAM (VMA) -- @fast_data globals.
-     * Empty when no @fast_data is in use; loop is a no-op. */
+    /* Zero .sram_data in OCRAM -- @fast_data globals. */
     la      a0, _sram_data_start
-    la      a1, _sram_data_load
     la      a2, _sram_data_end
     bgeu    a0, a2, .Lsram_data_done
-.Lsram_data_copy:
-    lw      t0, 0(a1)
-    sw      t0, 0(a0)
+.Lsram_data_zero:
+    sw      zero, 0(a0)
     addi    a0, a0, 4
-    addi    a1, a1, 4
-    bltu    a0, a2, .Lsram_data_copy
+    bltu    a0, a2, .Lsram_data_zero
 .Lsram_data_done:
 
     /* Copy .tdata from flash to PSRAM */

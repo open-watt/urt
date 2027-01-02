@@ -59,7 +59,7 @@ driver-contract:
 driver-contract: bk7258-wlan
 bk7258-wlan:
 	mkdir -p $(TARGETDIR)
-	"$(DC)" $(filter-out -unittest,$(DFLAGS)) -i $(VERSION_FLAG)BK7258 $(VERSION_FLAG)BK7258Wlan \
+	"$(DC)" $(filter-out -unittest,$(DFLAGS)) -i $(VERSION_FLAG)BK7258 \
 	    $(addprefix $(DRIVER_DIR)/bk7258/,package.d irq.d pbuf.d wlan.d) \
 	    $(filter-out $(DRIVER_DIR)/contract.d,$(DRIVER_COMMON)) -of$(TARGETDIR)/bk7258-wlan$(if $(filter windows,$(OS)),.exe) -od$(OBJDIR)/bk7258-wlan
 	./$(TARGETDIR)/bk7258-wlan$(if $(filter windows,$(OS)),.exe)

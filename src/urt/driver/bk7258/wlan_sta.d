@@ -1,8 +1,6 @@
 /// The station, open or WPA2-PSK. A task owns each association from request to departure.
 module urt.driver.bk7258.wlan_sta;
 
-version (BK7258Wlan):
-
 import urt.driver.bk7258.wlan_link;
 import urt.driver.bk7258.wlan_monitor : monitor_busy;
 import urt.driver.bk7258.wpan : wifi_may_sleep, wifi_uses_radio;

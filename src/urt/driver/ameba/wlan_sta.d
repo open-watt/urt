@@ -2,10 +2,7 @@
 module urt.driver.ameba.wlan_sta;
 
 version (AmebaD)
-{
-    version (AmebaWlan)
-        version = Station;
-}
+    version = Station;
 else version (unittest)
     version = Station;
 

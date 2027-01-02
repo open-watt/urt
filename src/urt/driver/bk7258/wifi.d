@@ -2,8 +2,6 @@
 /// 5 GHz.
 module urt.driver.bk7258.wifi;
 
-version (BK7258Wlan):
-
 import urt.driver.bk7258.wlan_ap;
 import urt.driver.bk7258.wlan_link;
 import urt.driver.bk7258.wlan_monitor;

@@ -2,10 +2,7 @@
 module urt.driver.ameba.wlan_ap;
 
 version (AmebaD)
-{
-    version (AmebaWlan)
-        version = AccessPoint;
-}
+    version = AccessPoint;
 else version (unittest)
     version = AccessPoint;
 

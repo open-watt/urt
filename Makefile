@@ -34,6 +34,8 @@ ifeq ($(CONFIG),unittest)
   else ifeq ($(PLATFORM),rtl8720)
     BAREMETAL_LD := platforms/ameba/rtl8720.ld
     BAREMETAL_LD_DEPS := tools/pack_amebad.py
+    # No test starts the radio, so ask for its driver by name to check how it links.
+    DFLAGS := $(DFLAGS) $(addprefix -L--undefined=,rltk_wlan_init rltk_wlan_start rltk_wlan_deinit rltk_wlan_control)
   else ifneq ($(filter bk7239n bk7258,$(PLATFORM)),)
     BAREMETAL_LD := platforms/$(PLATFORM)/$(PLATFORM).ld
     BAREMETAL_LD_DEPS := tools/pack_bk7258.py

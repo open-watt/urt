@@ -1,8 +1,6 @@
 /// Raw 802.11 capture, alone on a channel or beside the station and the access point.
 module urt.driver.bk7258.wlan_monitor;
 
-version (BK7258Wlan):
-
 import urt.driver.bk7258.wifi : scan_busy, signal;
 import urt.driver.bk7258.wlan_ap : ap_busy;
 import urt.driver.bk7258.wlan_link : Frames, mac_address;

@@ -6,7 +6,6 @@
 module urt.driver.ameba.wlan_wpa;
 
 version (AmebaD):
-version (AmebaWlan):
 
 import urt.crypto.pbkdf2 : Pbkdf2Sha1;
 import urt.driver.ameba.wlan_control : now_ms;

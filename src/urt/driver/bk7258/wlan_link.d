@@ -2,8 +2,6 @@
 /// vendor's tasks and the main loop.
 module urt.driver.bk7258.wlan_link;
 
-version (BK7258Wlan):
-
 import urt.driver.bk7231.pbuf : beken_ethernet_input_handler;
 import urt.driver.bk7258.identity : chip_unique_id;
 import urt.driver.bk7258.wlan_ap : ap_bridging, ap_receive, ap_transmit;

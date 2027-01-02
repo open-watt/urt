@@ -1,4 +1,4 @@
-/* The requests to Beken's Wi-Fi MAC, which need the vendor's own headers. Built only with BK7258_WLAN=1.
+/* The requests to Beken's Wi-Fi MAC, which need the vendor's own headers.
  *
  * Each request waits for the MAC's confirmation, so its caller must be a vendor task, except where noted. Results are 0
  * for success. The callbacks are in wlan_link.d, whose Network matches struct network here. */

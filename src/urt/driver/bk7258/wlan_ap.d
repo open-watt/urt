@@ -2,8 +2,6 @@
 /// passes the management frames up, and only keeps the table of clients.
 module urt.driver.bk7258.wlan_ap;
 
-version (BK7258Wlan):
-
 import urt.crypto.pbkdf2 : Pbkdf2Sha1;
 import urt.driver.bk7258.wlan_link;
 import urt.driver.bk7258.wlan_sta : sta_channel;

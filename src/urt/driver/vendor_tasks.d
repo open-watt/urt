@@ -11,7 +11,7 @@ import urt.fibre : AwakenEvent, Fibre, ResumeHandler, yield;
 import urt.mem : strcmp;
 import urt.mem.alloc : alloc, free;
 import urt.mem.ring : RingBuffer;
-import urt.time : get_time, msecs;
+import urt.time : get_time, MonoTime, msecs;
 import urt.util : InPlace;
 
 nothrow @nogc:
@@ -89,8 +89,18 @@ ulong next_task_deadline()
     return earliest;
 }
 
-void service_tasks()
+/// `next_task_deadline` as the service deadline of a driver whose interrupts ask for a pass. MonoTime.init means none.
+static if (tracks_tasks)
+MonoTime tasks_due()
 {
+    const due = next_task_deadline();
+    return due == ulong.max ? MonoTime.init : due ? MonoTime(due) : get_time();
+}
+
+/// Returns whether any task ran, in which case another may now be ready.
+bool service_tasks()
+{
+    bool ran;
     for (auto task = tasks; task; )
     {
         auto next = task.next;
@@ -98,6 +108,7 @@ void service_tasks()
             (!task.waiting || task.waiting.ready()))
         {
             const previous = trace_enter ? trace_enter(task.id) : 0;
+            ran = true;
             running = task;
             task.fibre.resume();
             running = null;
@@ -120,6 +131,7 @@ void service_tasks()
         else
             link = &task.next;
     }
+    return ran;
 }
 
 /// Higher priorities run first within a service pass. Returns null when out of memory.
@@ -477,7 +489,7 @@ unittest
     assert(find_task("high") && !find_task("none"));
 
     assert(next_task_deadline() == 0);
-    service_tasks();
+    assert(tasks_due() && service_tasks());
     assert(log[0 .. logged] == "ws");
     assert(next_task_deadline() == 0);
     service_tasks();
@@ -487,7 +499,7 @@ unittest
     for (uint i = 0; tasks && i < 100_000; ++i)
         service_tasks();
     assert(!tasks && timed_out);
-    assert(next_task_deadline() == ulong.max);
+    assert(next_task_deadline() == ulong.max && !tasks_due() && !service_tasks());
     assert(log[0 .. logged] == "wsWS");
 }
 

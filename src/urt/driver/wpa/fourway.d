@@ -518,6 +518,13 @@ nothrow @nogc:
         next_retx_us = now_us + retx_interval_us;
     }
 
+    /// When `tick` next has work, on its clock. ulong.max if nothing waits for an answer.
+    ulong next_tick() const pure
+    {
+        const waiting = state == FourwayAuthState.awaiting_msg2 || state == FourwayAuthState.awaiting_msg4;
+        return waiting && last_tx_len ? next_retx_us : ulong.max;
+    }
+
     void reset()
     {
         state = FourwayAuthState.idle;

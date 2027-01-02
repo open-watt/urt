@@ -6,7 +6,7 @@ import urt.driver.ipq4018.firmware : board_data_length;
 import urt.driver.ipq4018.link : build_scan, ScanWords;
 import urt.driver.ipq4018.radio : above_noise, num_radios, radio_links, RadioBoot, RadioImages, RadioSink;
 import urt.driver.irq : irq_handler_set, irq_line_disable, irq_line_enable, irq_line_set_priority;
-import urt.driver.qualcomm.peer : PeerDescription;
+import urt.driver.qualcomm.peer : PeerDescription, radio_ability;
 import urt.driver.qualcomm.timer : GenericTimer;
 import urt.driver.wifi;
 import urt.driver.wifi_radio;
@@ -181,24 +181,7 @@ nothrow @nogc:
     }
 
     Ability ability() const
-    {
-        const uint ht = ht_ability, vht = vht_ability;
-        const wide = width_limit >= WifiBandwidth.bw_40mhz;
-        Ability found;
-        found.wmm = found.ht = true;
-        found.vht = index != 0;
-        found.width = width_limit;
-        found.ht_caps = cast(ushort)(ht_no_power_save | (ht & 0x2 ? ht_short_guard_20 : 0) | (ht & 0x8 ? ht_send_stbc : 0) | (ht & 0x30) << 4
-            | (ht & 0x40 || (ht & 0x3000) == 0x3000 ? ht_ldpc : 0) | (vht & 3 ? ht_long_amsdu : 0)
-            | (wide ? ht_wide | (index ? 0 : ht_cck_at_40) | (ht & 0x800 ? ht_short_guard_40 : 0) : 0));
-        // 64 KiB bundles, with 8 microseconds between frames.
-        found.ampdu = 3 | 6 << 2;
-        found.ht_rates[] = 0xff;
-        // Beam forming is left out, because nothing here sets it up.
-        found.vht_caps = vht & 0x3380_03b3;
-        found.vht_receive = found.vht_send = 0xfffa;
-        return found;
-    }
+        => radio_ability(ht_ability, vht_ability, index != 0, width_limit);
 
     void create_link(uint link)
     {

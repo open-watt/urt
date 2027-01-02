@@ -83,6 +83,13 @@ bool umac_start()
     return true;
 }
 
+// The block at this address, or null if it isn't one of ours.
+uint* link_block(uint at)
+{
+    const offset = at - address(_links.ptr);
+    return offset < _links.length && !(offset % link_size) ? cast(uint*)(_links.ptr + offset) : null;
+}
+
 
 private:
 

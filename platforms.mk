@@ -640,7 +640,7 @@ ifeq ($(PLATFORM),ipq4018)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/ipq4018 $(URT_SRCDIR)/urt/driver/qualcomm $(URT_SRCDIR)/urt/driver/wpa)
 endif
 ifeq ($(PLATFORM),ipq6010)
-    URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/ipq6010 $(URT_SRCDIR)/urt/driver/qualcomm)
+    URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/ipq6010 $(URT_SRCDIR)/urt/driver/qualcomm $(URT_SRCDIR)/urt/driver/wpa)
 endif
 ifeq ($(OS),windows)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/windows)

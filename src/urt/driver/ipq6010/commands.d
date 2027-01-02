@@ -229,6 +229,12 @@ size_t authorise_peer(ubyte[] command, uint link, ref const ubyte[6] mac)
     return peer_command(command, WmiCommand.peer_parameter, Tag.peer_parameter, link, mac, values);
 }
 
+size_t route_peer(ubyte[] command, uint link, ref const ubyte[6] mac, uint id, uint value)
+{
+    const uint[2] values = [id, value];
+    return peer_command(command, WmiCommand.peer_parameter, Tag.peer_parameter, link, mac, values);
+}
+
 // Tells the radio where the state of a receive queue is, which prepare_queue() has filled in.
 size_t receive_queue(ubyte[] command, uint link, ref const ubyte[6] mac, uint tid, uint queue, uint window)
 {

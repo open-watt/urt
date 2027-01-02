@@ -50,6 +50,15 @@ bool radio_load(const(ubyte)[] board_data, const(ubyte)[] calibration)
     return true;
 }
 
+// Call it once the processor is off.
+void link_stop()
+{
+    _started = false;
+    _waiting = 0;
+    _firmware = Wlfw();
+    _service = Address();
+}
+
 bool link_pending()
     => volatileLoad(&_pending) != 0;
 

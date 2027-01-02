@@ -66,6 +66,10 @@ nothrow @nogc:
     bool room()
         => next != volatileLoad(_mark);
 
+    // How many entries fit in a ring that we fill.
+    uint free()
+        => (volatileLoad(_mark) + entries * words - at - words) % (entries * words) / words;
+
     // Whether there is an entry in a ring that the hardware fills.
     bool waiting()
     {

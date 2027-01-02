@@ -30,6 +30,12 @@ nothrow @nogc:
     // `marks` holds the read and write positions of our ring, then those of theirs.
     void start(ubyte[] marks, ubyte[] outgoing, void function() nothrow @nogc ring, Receive receive)
     {
+        failed = _open = _asked = false;
+        _incoming = null;
+        _rooms.clear();
+        foreach (ref buffer; _buffers[])
+            free(buffer.memory);
+        _buffers.clear();
         _marks = cast(uint*)marks.ptr;
         _outgoing = outgoing;
         _ring = ring;

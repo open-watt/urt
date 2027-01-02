@@ -53,6 +53,7 @@ struct WmiRadio
     ubyte bands;            // 1: 2.4 GHz, 2: 5 GHz
     ubyte transmit_chains, receive_chains;
     ushort first_mhz, last_mhz;
+    uint ht, vht;           // what it can do, in the firmware's own bits
 }
 
 // What the firmware says about itself while it starts.
@@ -158,7 +159,7 @@ private:
                 if (word(part, 0) != mode || radio_count == radios.length)
                     break;
                 const bands = word(part, 4) & 3, chains = bands & 2 ? 20 : 12;
-                radios[radio_count++] = WmiRadio(cast(ubyte)word(part, 1), cast(ubyte)word(part, 2), cast(ubyte)bands, cast(ubyte)word(part, chains), cast(ubyte)word(part, chains + 1));
+                radios[radio_count++] = WmiRadio(cast(ubyte)word(part, 1), cast(ubyte)word(part, 2), cast(ubyte)bands, cast(ubyte)word(part, chains), cast(ubyte)word(part, chains + 1), 0, 0, word(part, chains - 5), bands & 2 ? word(part, 16) : 0);
                 break;
             case Tag.range:
                 foreach (ref r; radios[0 .. radio_count])

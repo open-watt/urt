@@ -1,10 +1,10 @@
 // The radio firmware's services once it operates: commands and events for each radio, and the data path's messages.
 module urt.driver.ipq6010.radio;
 
+import urt.driver.ipq6010.data : receive_memory;
 import urt.driver.ipq6010.htc;
 import urt.driver.ipq6010.htt;
 import urt.driver.ipq6010.pipes;
-import urt.driver.ipq6010.rxdma;
 import urt.driver.ipq6010.umac;
 import urt.driver.ipq6010.wmi;
 
@@ -71,7 +71,6 @@ __gshared Htc _htc;
 __gshared Wmi _wmi;
 __gshared OutPipe[HtcEnd.none] _out;
 __gshared InPipe[2] _in;
-__gshared ReceiveMemory[2] _memory;
 __gshared RadioReceive _receive;
 __gshared bool _open;
 
@@ -104,7 +103,7 @@ void received(const(ubyte)[] message)
 bool open_data()
 {
     radio_send(HtcEnd.data, ask_version(radio_message(HtcEnd.data)));
-    foreach (i, ref memory; _memory[0 .. _wmi.radio_count])
+    foreach (i, ref memory; receive_memory[0 .. _wmi.radio_count])
     {
         if (!memory.start(cast(uint)i))
             return false;

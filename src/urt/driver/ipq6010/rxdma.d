@@ -14,6 +14,10 @@ struct ReceiveMemory
 {
 nothrow @nogc:
 
+    enum uint entries = 2048;
+
+    bool started;
+
     @disable this(this);
 
     ~this()
@@ -42,6 +46,7 @@ nothrow @nogc:
         foreach (i; 0 .. entries - 1)
             offer(i);
         _refill.publish();
+        started = true;
         return true;
     }
 
@@ -58,17 +63,23 @@ nothrow @nogc:
     ubyte[] buffer(uint cookie)
     {
         const index = cookie & 0x3_ffff;
-        if (index >= entries)
+        if (!started || index >= entries)
             return null;
         auto memory = _buffers[index * receive_buffer_size .. (index + 1) * receive_buffer_size];
         dma_complete_rx(memory.ptr, memory.length);
         return memory;
     }
 
+    // The same buffer, once buffer() has fetched it.
+    uint* start_of(uint cookie)
+        => cast(uint*)(_buffers.ptr + (cookie & 0x3_ffff) * receive_buffer_size);
+
     // Gives a buffer back. The radio sees it after publish().
     void recycle(uint cookie)
     {
         const index = cookie & 0x3_ffff;
+        if (index >= entries)
+            return;
         dma_prepare_rx(_buffers.ptr + index * receive_buffer_size, receive_buffer_size);
         offer(index);
     }
@@ -78,10 +89,14 @@ nothrow @nogc:
         _refill.publish();
     }
 
+    // Frames that the radio gave up on while they arrived.
+    ref Ring errors() return
+        => _errors;
+
 
 private:
 
-    enum uint entries = 2048, refill_words = 2;
+    enum uint refill_words = 2;
     enum uint error_entries = 1024, error_words = 8;
     enum uint returns_to_us = 6;
 

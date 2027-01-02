@@ -25,7 +25,8 @@ nothrow @nogc:
     bool start(uint pipe)
     {
         enum size_t ring_size = entries * words * 4;
-        _memory = cast(ubyte[])alloc(ring_size + buffer_size * entries + 4, 64, MemFlags.dma);
+        if (!_memory.ptr)
+            _memory = cast(ubyte[])alloc(ring_size + buffer_size * entries + 4, 64, MemFlags.dma);
         if (!_memory.ptr)
             return false;
         const registers = copy_engine + pipe * pipe_stride;
@@ -53,7 +54,7 @@ nothrow @nogc:
 
 private:
 
-    enum uint entries = 16, words = 4;
+    enum uint entries = 64, words = 4;
     enum size_t buffer_size = pipe_message_max;
 
     Ring _ring;
@@ -78,7 +79,8 @@ nothrow @nogc:
     bool start(uint pipe, Receive receive)
     {
         enum size_t empty_size = entries * empty_words * 4, done_size = entries * done_words * 4;
-        _memory = cast(ubyte[])alloc(empty_size + done_size + pipe_message_max * entries + 8, 64, MemFlags.dma);
+        if (!_memory.ptr)
+            _memory = cast(ubyte[])alloc(empty_size + done_size + pipe_message_max * entries + 8, 64, MemFlags.dma);
         if (!_memory.ptr)
             return false;
         const registers = copy_engine + pipe * pipe_stride + 0x1000;
@@ -92,9 +94,14 @@ nothrow @nogc:
         _done = Ring(cast(uint*)(_memory.ptr + empty_size), entries, done_words);
         _done.start_theirs(registers + 0x58, registers + 0x408, marks + 1, 1, 4096, 80 + pipe);
 
+        _taken = 0;
         foreach (ubyte i; 0 .. entries - 1)
             offer(i);
         _empty.publish();
+        // Signals when a message arrives.
+        enum uint arrived = 1 << 12;
+        write(copy_engine_signals, read(copy_engine_signals) | arrived << pipe);
+        write(copy_engine_signals + 4, read(copy_engine_signals + 4) | 1 << pipe);
         return true;
     }
 
@@ -150,4 +157,5 @@ private:
 
 private:
 
+enum size_t copy_engine_signals = radio_registers + 0xa1_803c;
 enum size_t copy_engine = radio_registers + 0xa0_0000, pipe_stride = 0x2000;

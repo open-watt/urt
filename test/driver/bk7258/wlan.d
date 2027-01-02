@@ -33,6 +33,7 @@ int main()
     copied_broadcasts();
     cancelled_before_it_opens();
     scan_during_open();
+    counted_scan_results();
 
     import core.stdc.stdio : printf;
     printf("BK7258 Wi-Fi driver passed\n");
@@ -45,6 +46,12 @@ private:
 enum WifiVif second = cast(WifiVif)(WifiVif.ap + 1);
 enum ubyte station_vif = 0;     // the first place in the MAC, which the station gets when it is alone
 static immutable ubyte[6] network = [2, 0, 0, 0, 9, 9];
+
+struct Heard
+{
+    ubyte last, channel;
+}
+static immutable Heard[4] heard_networks = [Heard(9, 6), Heard(1, 36), Heard(2, 1), Heard(3, 11)];
 
 struct Place
 {
@@ -232,6 +239,32 @@ void scan_during_open()
     run_until(&idle);
 }
 
+void counted_scan_results()
+{
+    __gshared bool done;
+    wifi_hw_set_event_callback(0, (Wifi, WifiEvent event, const(void)*) {
+        assert(event == WifiEvent.scan_done);
+        WifiScanResult[4] rows;
+        rows[2].channel = 99;
+        assert(wifi_hw_scan_get_results(0, null) == 3, "the 5 GHz network does not count");
+        assert(wifi_hw_scan_get_results(0, rows[0 .. 2]) == 3 && rows[2].channel == 99);
+        assert(wifi_hw_scan_get_results(0, rows[0 .. 3]) == 3);
+        foreach (i, ref row; rows[0 .. 3])
+        {
+            const expected = heard_networks[i ? i + 1 : 0];
+            assert(row.bssid[5] == expected.last && row.channel == expected.channel && row.ssid == "net");
+        }
+        assert(wifi_hw_scan_get_results(0, rows[]) == 3);
+        done = true;
+    });
+    WifiScanConfig low;
+    low.band = WifiBand._2_4ghz;
+    assert(wifi_hw_scan_start(0, low));
+    run_until(() => done);
+    wifi_hw_set_event_callback(0, null);
+    run_until(&idle);
+}
+
 
 extern(C):
 
@@ -285,8 +318,13 @@ void bk7258_wlan_networks(void function(void*, const(void)*) nothrow @nogc found
         ubyte channel;
     }
     static immutable ubyte[5] name = [0, 3, 'n', 'e', 't'];
-    const Network n = {network.ptr, name.ptr, name.length, 1, -40, 6};
-    found(context, &n);
+    foreach (heard; heard_networks)
+    {
+        ubyte[6] address = network;
+        address[5] = heard.last;
+        const Network n = {address.ptr, name.ptr, name.length, 1, -40, heard.channel};
+        found(context, &n);
+    }
 }
 
 int bk7258_wlan_join(ubyte, const(char)*, ubyte, const(ubyte)* bssid, ubyte, const(ubyte)*, ubyte)

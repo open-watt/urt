@@ -516,17 +516,15 @@ else
 {
     size_t wifi_hw_scan_get_results(ubyte port, WifiScanResult[] buf)
     {
-        if (!_open || buf.length == 0)
-            return 0;
-
-        ubyte avail = bk_wlan_get_scan_ap_result_numbers();
-        if (avail == 0)
+        if (!_open)
             return 0;
 
         StaScanResult[8] scratch;
-        size_t count = avail < buf.length ? avail : buf.length;
+        size_t count = bk_wlan_get_scan_ap_result_numbers();
         if (count > scratch.length)
             count = scratch.length;
+        if (count == 0 || count > buf.length)
+            return count;
 
         bk_wlan_get_scan_ap_result(scratch.ptr, cast(ubyte)count);
 

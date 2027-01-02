@@ -32,7 +32,9 @@ extern(C) void sys_init()
     else version (BL618)
     {
         import urt.driver.bl618.reset : latch_reset_cause;
+        import urt.driver.bl_common.flash : flash_clock_80m;
         latch_reset_cause();
+        flash_clock_80m();
     }
     exception_init();
 

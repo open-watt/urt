@@ -1,7 +1,5 @@
-// The IPQ4018's PRNG block, per Linux's qcom-rng.c.
+// The PRNG block, per Linux's qcom-rng.c.
 module urt.driver.qualcomm.trng;
-
-version (IPQ4018):
 
 import urt.driver.qualcomm.gcc;
 import urt.time : get_time, MonoTime, msecs;
@@ -33,7 +31,10 @@ bool trng_read(ubyte[] dst)
 
 private:
 
-enum size_t prng_base = 0x0002_2000;
+version (IPQ4018)
+    enum size_t prng_base = 0x0002_2000;
+else
+    enum size_t prng_base = 0x000e_3000;
 
 enum uint prng_data_out = 0x0000;
 enum uint prng_status = 0x0004;
@@ -50,7 +51,8 @@ enum uint prng_ahb_vote = 1 << 8;
 __gshared bool _enabled;
 __gshared uint _last;
 
-uint prng(uint offset) => volatileLoad(cast(uint*)(prng_base + offset));
+uint prng(uint offset)
+    => volatileLoad(cast(uint*)(prng_base + offset));
 
 void prng(uint offset, uint value)
 {
@@ -66,9 +68,13 @@ bool enable(MonoTime deadline)
             return false;
     }
 
-    // The boot loader starts it. It must not be reset here: it stays silent after that.
-    prng(prng_lfsr_cfg, (prng(prng_lfsr_cfg) & ~lfsr_cfg_mask) | lfsr_cfg_clocks);
-    prng(prng_config, prng(prng_config) | config_hw_enable);
+    // On the IPQ6010 the secure firmware owns this setup.
+    version (IPQ4018)
+    {
+        // The boot loader starts it. It must not be reset here: it stays silent after that.
+        prng(prng_lfsr_cfg, (prng(prng_lfsr_cfg) & ~lfsr_cfg_mask) | lfsr_cfg_clocks);
+        prng(prng_config, prng(prng_config) | config_hw_enable);
+    }
 
     // The first word is never handed out; it primes the repetition check.
     _enabled = raw(_last, deadline);

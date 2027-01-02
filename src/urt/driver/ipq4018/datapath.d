@@ -37,7 +37,7 @@ bool start_dma()
     // RouterBOOT 6.45.9 offsets 0x1294..0x1396; bit 16 latches both bases.
     dma_write(tx_control, 0x0100_0105);
     dma_write(0xa14, 0x1008);
-    dma_write(rx_control, 2);
+    dma_write(rx_control, 0);
     dma_write(tx_ring_base, dma_address(_tx_ring));
     const indices = dma_read(tx_index);
     const head = indices >> 16;
@@ -70,7 +70,7 @@ bool start_dma()
     irq_line_enable(rx_irq);
     dma_write(rx_irq_mask, 1);
     dma_write(tx_control, 0x0100_0105 | tx_enable);
-    dma_write(rx_control, 2 | rx_enable);
+    dma_write(rx_control, rx_enable);
     return true;
 }
 

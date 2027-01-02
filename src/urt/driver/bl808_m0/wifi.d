@@ -121,23 +121,26 @@ package void library_release(LibraryUser user)
 package bool library_used_by(LibraryUser user)
     => (_library_users & user) != 0;
 
-/// Any open radio's service runs the library for all of them.
-package void library_service()
+/// Any open radio's service runs the library for all of them. Returns whether any of its tasks had work.
+package bool library_service()
 {
     if (_bl_hw.is_up)
         bl_irq_bottomhalf(&_bl_hw);
-    _library_ran = service_tasks();
+    return _library_ran = service_tasks();
 }
 
 /// Asks for a call of an open radio's service. Called for anything that a library task may be waiting for.
 package void library_wake()
 {
     import urt.driver.bl808_m0.ble : ble_signal_ready;
+    import urt.driver.bl808_m0.wpan : wpan_signal_ready;
 
     if (library_used_by(LibraryUser.wifi))
         wifi_signal_ready();
     else if (library_used_by(LibraryUser.ble))
         ble_signal_ready();
+    else if (library_used_by(LibraryUser.wpan))
+        wpan_signal_ready();
 }
 
 /// When the library next needs to run unless something wakes it first, or MonoTime.init if it does not.

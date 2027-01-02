@@ -92,15 +92,12 @@ _start:
 .Lgot_done:
 
     la      a0, _sram_data_start
-    la      a1, _sram_data_load
     la      a2, _sram_data_end
     bgeu    a0, a2, .Lsram_data_done
-.Lsram_data_copy:
-    lw      t0, 0(a1)
-    sw      t0, 0(a0)
+.Lsram_data_zero:
+    sw      zero, 0(a0)
     addi    a0, a0, 4
-    addi    a1, a1, 4
-    bltu    a0, a2, .Lsram_data_copy
+    bltu    a0, a2, .Lsram_data_zero
 .Lsram_data_done:
 
     la      a0, _tdata_start

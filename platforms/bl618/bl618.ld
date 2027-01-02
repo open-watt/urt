@@ -116,13 +116,12 @@ SECTIONS
     _got_start = ADDR(.got);
     _got_end   = _got_start + SIZEOF(.got);
 
-    /* @fast_data. */
-    .sram_data : ALIGN(4)
+    /* @fast_data. Zeroed at boot. */
+    .sram_data (NOLOAD) : ALIGN(4)
     {
         *(.sram_data .sram_data.*)
-    } > OCRAM AT > FLASH
+    } > OCRAM
 
-    _sram_data_load  = LOADADDR(.sram_data);
     _sram_data_start = ADDR(.sram_data);
     _sram_data_end   = _sram_data_start + SIZEOF(.sram_data);
 

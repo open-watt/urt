@@ -20,7 +20,8 @@
  *   PSRAM   : 0x50000000  1MB    .data + @bulk_data + .bss + .tdata + .tbss + slow heap
  *
  * OCRAM layout (low to high):
- *   .got, .sram_data @fast_data; LMA in flash, copied at boot
+ *   .got             LMA in flash, copied at boot
+ *   .sram_data       @fast_data, zeroed at boot
  *   ocram heap       small DMA-reachable heap, fills gap to stack low
  *   stack            16K, grows down from .ramfunc
  *   .ramfunc         @critical code, executed through the cached alias (ITCM)
@@ -241,13 +242,12 @@ SECTIONS
     _sram_data_tail_start = ADDR(.sram_data_tail);
     _sram_data_tail_end   = _sram_data_tail_start + SIZEOF(.sram_data_tail);
 
-    /* @fast_data -- app-side fast data in system SRAM. */
-    .sram_data : ALIGN(4)
+    /* @fast_data -- app-side fast data in system SRAM. Zeroed at boot. */
+    .sram_data (NOLOAD) : ALIGN(4)
     {
         *(.sram_data .sram_data.*)
-    } > OCRAM AT > FLASH
+    } > OCRAM
 
-    _sram_data_load  = LOADADDR(.sram_data);
     _sram_data_start = ADDR(.sram_data);
     _sram_data_end   = _sram_data_start + SIZEOF(.sram_data);
 

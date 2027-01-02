@@ -3,7 +3,7 @@ module urt.typereg;
 // One record per registered type. Identity is the NAME; type_id is a process-local
 // accelerator - never persisted, never wired.
 
-import urt.attribute : fast_data, fast_rodata;
+import urt.attribute : fast_rodata;
 import urt.conv;
 import urt.endian : can_reverse_endian, reverse_endian;
 import urt.hash : fnv1a;
@@ -48,14 +48,9 @@ template type_name_of(T)
         enum type_name_of = T.stringof;
 }
 
-// LDC can fold registration into static initializers. Beken's fast data is cleared at boot.
-version (Beken)
-    private enum registry_data;
-else
-    private alias registry_data = fast_data;
-
-@registry_data __gshared immutable(TypeDetails)*[32] g_type_details;
-@registry_data __gshared ushort g_num_type_details = 0;
+// Not @fast_data, which starts as zero: LDC can fold registration into static initializers.
+__gshared immutable(TypeDetails)*[32] g_type_details;
+__gshared ushort g_num_type_details = 0;
 
 typeof(g_type_details)* type_details() => &g_type_details;
 ushort num_type_details() => g_num_type_details;

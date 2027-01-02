@@ -813,11 +813,16 @@ static if (native_ap)
         ubyte vif;
         ubyte max_clients;
         ubyte hidden_ssid_length;
+        ubyte notices;
         ushort beacon_length, tim_offset;
         MonoTime deadline;
         char[32] hidden_ssid = 0;
         align(4) ubyte[128] beacon;
     }
+
+    // A client using Bluetooth hears no Wi-Fi for up to 30 ms at a time, so it can miss only one of these.
+    enum restart_notices = 3;
+    enum restart_notice_interval = 50.msecs;
 
     __gshared AccessPoint[wifi_max_aps] _aps;
     __gshared ubyte _ap_channel;
@@ -827,6 +832,7 @@ static if (native_ap)
     extern(C) int urt_rw_ap_probe_reply(ubyte vif, const(ubyte)* beacon, ushort length, ushort tim_offset, const(ubyte)* station, const(char)* hidden_ssid, ubyte hidden_length);
     extern(C) int urt_rw_ap_manage(ubyte vif, const(ubyte)* frame, ushort length);
     extern(C) int urt_rw_ap_poll();
+    extern(C) bool urt_rw_ap_disown_clients(ubyte vif);
     extern(C) void urt_rw_ap_reset();
     extern(C) int urt_rw_ap_stop(ubyte vif);
     extern(C) int urt_rw_ap_remove_interface(ubyte vif);
@@ -1022,7 +1028,8 @@ static if (native_ap)
                     if (status == 0 && vif == ap.vif)
                     {
                         ap.state = ApState.running;
-                        ap.deadline = MonoTime.init;
+                        ap.notices = restart_notices;
+                        ap.deadline = getTime();
                         _channel = _ap_channel;
                         push_event(WifiEventRecord(WifiEvent.ap_started, StaStatus.init, 0, (ubyte[6]).init, ap_vif(slot)));
                     }
@@ -1105,8 +1112,13 @@ static if (native_ap)
         {
             if (ap.deadline && now >= ap.deadline)
             {
-                firmware_timeout();
-                return;
+                if (ap.state != ApState.running)
+                {
+                    firmware_timeout();
+                    return;
+                }
+                immutable again = urt_rw_ap_disown_clients(ap.vif) && --ap.notices;
+                ap.deadline = again ? now + restart_notice_interval : MonoTime.init;
             }
             version (BekenNative)
                 if (ap.state == ApState.deriving && ap_security.derive_slice(slot))

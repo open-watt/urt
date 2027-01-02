@@ -235,10 +235,6 @@ int urt_rw_ap_start_status(const struct ke_msg *message, uint8_t *vif)
     if (confirmation->status == CO_OK && urt_rw_ap_accept_clients() != 0)
         return CO_FAIL;
 #endif
-    // Clients from before a restart still think they are connected.
-    static const uint8_t everyone[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
-    if (confirmation->status == CO_OK)
-        reply(*vif, 0xc0, everyone, MAC_RS_PREVIOUS_AUTH_NOT_VALID, 0);
     return confirmation->status;
 }
 
@@ -250,12 +246,27 @@ static struct ap_station *find_station(const uint8_t *mac)
     return NULL;
 }
 
-static bool has_room(uint8_t vif)
+static uint8_t client_count(uint8_t vif)
 {
     uint8_t clients = 0;
     for (uint8_t i = 0; i < NX_REMOTE_STA_MAX; ++i)
         clients += stations[i].index != no_station && (stations[i].rejoin ? stations[i].next_vif : stations[i].vif) == vif;
-    return clients < aps[vif].limit;
+    return clients;
+}
+
+static bool has_room(uint8_t vif)
+{
+    return client_count(vif) < aps[vif].limit;
+}
+
+/* Clients from before a restart still think they are connected. Returns false, and sends nothing, once one is joining. */
+bool urt_rw_ap_disown_clients(uint8_t vif)
+{
+    static const uint8_t everyone[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+    if (client_count(vif))
+        return false;
+    reply(vif, 0xc0, everyone, MAC_RS_PREVIOUS_AUTH_NOT_VALID, 0);
+    return true;
 }
 
 static uint16_t station_aid(const struct ap_station *station)

@@ -58,11 +58,13 @@ void ess_join_ports(bool join)
     {
         immutable members = join || port == cpu_port ? all_ports & ~(1 << port) : 1 << cpu_port;
         update(port_lookup + lookup_stride * port, lookup_fields, members | lookup_forward | (join ? lookup_learn : 0));
+        set_address_vlan(port, join ? all_ports : 1 << port);
     }
 }
 
 void ess_set_peers(uint port, uint peers, bool learn)
 {
+    set_address_vlan(ess_port(port), (1 << ess_port(port)) | peers);
     update(port_lookup + lookup_stride * ess_port(port), lookup_fields, (1 << cpu_port) | peers | lookup_forward | (learn ? lookup_learn : 0));
 }
 
@@ -106,6 +108,9 @@ enum uint cpu_mac = EthSpeed.s1000m | mac_flow | mac_full_duplex;
 
 enum uint cpu_header_ctrl = 0x9c, header_rx = 3 << 2, header_rx_all = 2 << 2;
 
+// The VLAN of a port's untagged frames, for the inner and the outer tag.
+enum uint port_vlan = 0x420;
+
 enum uint atu_func = 0x60c, atu_busy = 1u << 31;
 enum uint atu_flush = 1, atu_flush_port = 5, atu_port_enable = 1 << 14, atu_port_shift = 8;
 
@@ -121,6 +126,13 @@ enum uint lookup_fields = lookup_members | lookup_vlan_mode | lookup_state | loo
 enum uint hol_ctrl0 = 0x970, hol_ctrl1 = 0x974;
 
 enum uint reserved_table = 0x3c000, reserved_redirect = 1 << 30, reserved_ports_shift = 16, reserved_valid = 1;
+
+// With VLANs off, a port looks up every address in its own VLAN, whatever tag the frame has. Were it shared, a frame for
+// an address learned outside the port's group would be dropped.
+void set_address_vlan(uint port, uint group)
+{
+    write(port_vlan + 8 * port, (group & -group) * 0x1_0001);
+}
 
 bool address_table(uint command)
 {

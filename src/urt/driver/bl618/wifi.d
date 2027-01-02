@@ -22,6 +22,10 @@ enum bool wifi_supports_apsta = true;
 enum ubyte wifi_max_aps = 2;
 enum bool wifi_has_four_address = true;
 
+// A scan needs no mode, and what a mode started is still stopping after the mode has gone.
+package bool wifi_in_use()
+    => opened && (mode != WifiMode.none || wifi_changing());
+
 private bool has_ap(WifiMode value) => value == WifiMode.ap || value == WifiMode.apsta;
 private bool has_sta(WifiMode value) => value == WifiMode.sta || value == WifiMode.apsta;
 
@@ -50,7 +54,7 @@ void wifi_hw_close(ubyte port)
         return;
     // Nothing runs the radio tasks once Wi-Fi is closed, and an AP stop that is paused times out half done.
     const deadline = getTime() + 3.seconds;
-    while ((!wifi_hw_set_mode(port, WifiMode.none) || aps_changing() || disconnecting || tuning || monitored_channel) && getTime() < deadline)
+    while ((!wifi_hw_set_mode(port, WifiMode.none) || changing()) && getTime() < deadline)
         wifi_hw_service(port, 0);
     if (tuning || monitored_channel)
         log_error("wifi", "monitor mode has not stopped; the next open will retry");
@@ -331,6 +335,7 @@ void wifi_vendor_event(int code)
 
 private bool active(ref const AccessPoint ap) => ap.running || ap.starting || ap.stopping;
 private bool aps_changing() => aps[0].starting || aps[0].stopping || aps[1].starting || aps[1].stopping;
+package bool wifi_changing() => aps_changing() || disconnecting || scan_busy || tuning || monitored_channel;
 
 private void ap_changed(ref AccessPoint ap, bool running)
 {

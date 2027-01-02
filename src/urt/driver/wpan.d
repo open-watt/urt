@@ -10,6 +10,8 @@ else version (BL808_M0)
     public import urt.driver.bl808_m0.wpan;
 else version (BK7258)
     public import urt.driver.bk7258.wpan;
+else version (BL618Wpan)
+    public import urt.driver.bl618.wpan;
 else
     enum uint num_wpan = 0;
 

@@ -445,6 +445,7 @@ __gshared uint repeat_alarm, extensions, extended, aborts;     // the alarm agai
 __gshared uint[6][8] abort_log;     // time, cause, last switch, last answer, listening, sharing register
 __gshared uint alarm_at, lost_alarms, late_answers, answer_late, unfinished, freed;
 __gshared uint free_stuck = 1;
+__gshared uint margin = longest_exchange;
 __gshared uint sharing = 0x1cb30, recover = 1;   // priorities of sending, receiving and listening, 4 bits each from bit 12 down
 __gshared bool sending, restart_wanted;
 __gshared uint switched_at, answered_at;
@@ -498,7 +499,7 @@ void take_turn()
             asked = true;
             asked_at = peek(0x2c000040);
             set_alarm(patience);
-            wifi_pause((turns[1] + (repeat_alarm ? 62 : longest_exchange)) * 16, &wifi_paused);
+            wifi_pause((turns[1] + (repeat_alarm ? 62 : margin)) * 16, &wifi_paused);
             return;
         }
         if (asked && !listening)

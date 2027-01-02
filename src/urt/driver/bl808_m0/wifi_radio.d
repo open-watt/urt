@@ -63,7 +63,8 @@ __gshared uint[2] pause_late;               // ran out waiting for the main loop
 __gshared uint[16] pause_loop;              // wait for the main loop, about 1 ms each
 private __gshared uint _pause_length, _pause_asked;
 private __gshared void function() nothrow @nogc _paused;
-private __gshared bool _holding, _pause_wanted;
+private __gshared bool _holding, _pause_wanted, _reserved;
+__gshared uint release_air = 1, released;    // tells waiting stations that the pause is over
 
 bool wifi_in_use()
 {
@@ -195,6 +196,7 @@ nothrow @nogc:
             return 1;
         }
         update_rx_filter(_links[monitor].raised, _shared);
+        release_reservation();
         pump();
         reserve_pause();
         report_sent();
@@ -1134,24 +1136,43 @@ private:
         const ubyte[6] mac = _default_mac;
         const length = _pause_length;
         const ubyte[10] frame = [0xc4, 0, cast(ubyte)length, cast(ubyte)(length >> 8), mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]];
-        TxDescriptor* descriptor = library_frame(frame, vif);
-        if (!descriptor)
+        if (!give_control(frame, vif, &pause_sent))
         {
             ++pause_counts[2];
-            return _paused();
+            _paused();
         }
-        descriptor.sent = &pause_sent;
+    }
+
+    // Ends the reservation early, because a pause is usually shorter than the longest it may take.
+    void release_reservation()
+    {
+        if (!_reserved || _holding)
+            return;
+        _reserved = false;
+        ubyte vif = none;
+        foreach (ref link; _links)
+            if (link.active && link.vif != none && txl_cntrl_tx_check(&vif_info_tab[link.vif]))
+                vif = link.vif;
+        if (!release_air || vif == none)
+            return;
+        const ubyte[6] mac = _default_mac;
+        const ubyte[16] frame = [0xe4, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]];
+        released += give_control(frame, vif, &release_sent);
+    }
+
+    bool give_control(scope const(ubyte)[] frame, ubyte vif, typeof(TxDescriptor.sent) sent)
+    {
+        TxDescriptor* descriptor = library_frame(frame, vif);
+        if (!descriptor)
+            return false;
+        descriptor.sent = sent;
         descriptor.sent_context = descriptor.hardware;
         // txl_frame_push would wait for an acknowledgement.
         descriptor.hardware.next_frame = descriptor.hardware.next_part = 0;
         descriptor.hardware.acknowledge = 0;
         descriptor.hardware.control = pause_control;
         descriptor.hardware.status = 0;
-        if (!txl_cntrl_push_int(descriptor, cast(ubyte)pause_queue))
-        {
-            ++pause_counts[3];
-            _paused();
-        }
+        return txl_cntrl_push_int(descriptor, cast(ubyte)pause_queue);
     }
 
     TxDescriptor* library_frame(scope const(ubyte)[] data, ubyte vif)
@@ -2169,7 +2190,13 @@ extern(C)
         // The library keeps these bits for the next frame in this buffer.
         (cast(TxHardware*)context).control = 0;
         ++pause_counts[1];
+        _reserved = true;
         _paused();
+    }
+
+    void release_sent(void* context, uint)
+    {
+        (cast(TxHardware*)context).control = 0;
     }
 
     void beacon_sent(void* context, uint)

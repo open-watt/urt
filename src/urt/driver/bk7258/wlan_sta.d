@@ -3,9 +3,9 @@ module urt.driver.bk7258.wlan_sta;
 
 import urt.driver.bk7258.wlan_link;
 import urt.driver.bk7258.wlan_monitor : monitor_busy;
-import urt.driver.bk7258.wpan : wifi_may_sleep, wifi_uses_radio;
+import urt.driver.bk7258.wpan : wifi_may_sleep, wifi_sleep_unsettled, wifi_uses_radio;
 import urt.driver.four_address : is_announcement, Uplink;
-import urt.driver.vendor_tasks : task_create, task_sleep;
+import urt.driver.vendor_tasks : task_create, task_sleep, wait_for;
 import urt.driver.wifi;
 import urt.driver.wpa : wpa2_psk_ccmp_rsn_ie;
 import urt.driver.wpa.fourway : wpa_handshake_reason_message;
@@ -122,10 +122,12 @@ private:
 enum Phase : ubyte { idle, starting, online, closing }
 enum Join : ubyte { none, asked, accepted, refused, left }
 
-enum ulong join_ms = 20_000, leave_ms = 2_000;
+enum ulong join_ms = 20_000;
+enum int leave_ms = 2_000;
 enum ulong address_ms = 15_000;     // enough for three DHCP requests
 enum ushort leaving = 3;            // reason code
 enum uint announcements = 4, announce_ms = 300;
+enum int first_retry_ms = 5, last_retry_ms = 1_280;   // while the library does not accept that it may sleep
 enum uint derive_slice = 32;        // PBKDF2 iterations between yields
 
 __gshared Phase phase;
@@ -172,10 +174,14 @@ void lose(string reason, uint code = 0)
     publish(WifiEvent.sta_disconnected, reason, code);
 }
 
-/// Yields. False once the association should be abandoned.
-bool proceed()
+/// Yields, until `ready` if there is one. False once the association should be abandoned.
+bool proceed(scope bool delegate() nothrow @nogc ready = null)
 {
-    task_sleep(2);
+    const spent = now_ms() - started;
+    if (ready && spent < join_ms)
+        wait_for(cast(int)(join_ms - spent), () => phase != Phase.starting || ready());
+    else
+        task_sleep(0);
     if (phase == Phase.starting && now_ms() - started >= join_ms)
         lose(link == Join.accepted ? "WPA2 login timed out" : "Joining the network timed out");
     return phase != Phase.closing;
@@ -280,7 +286,7 @@ void join()
         return lose("Radio refused the request");
     }
     while (link == Join.asked)
-        if (!proceed())
+        if (!proceed(() => link != Join.asked))
             return;
     if (link != Join.accepted)
         return lose("Network refused the station", status);
@@ -289,7 +295,8 @@ void join()
     {
         while (!login_done)
         {
-            if (!service_login() || !proceed())
+            if (!service_login() ||
+                !proceed(() => login_done || link != Join.accepted || interfaces[WifiVif.sta].logins.first))
                 return;
             // Networks answer a wrong password by dropping the station.
             if (link != Join.accepted)
@@ -305,6 +312,7 @@ void join()
     publish(WifiEvent.sta_connected, null, 0);
     const online = now_ms();
     uint announced;
+    int retry = first_retry_ms;
     while (phase == Phase.online)
     {
         if (link != Join.accepted)
@@ -318,8 +326,29 @@ void join()
                 ++announced;
             }
             // Some networks never assign an address, and 802.15.4 hears nothing until the station sleeps.
-            wifi_may_sleep(!monitor_busy() && (interfaces[WifiVif.sta].addressed || now_ms() - online >= address_ms));
-            task_sleep(5);
+            bool may_sleep()
+                => !monitor_busy() && (interfaces[WifiVif.sta].addressed || now_ms() - online >= address_ms);
+            const sleeps = may_sleep();
+            wifi_may_sleep(sleeps);
+            const unsettled = wifi_sleep_unsettled();
+
+            int due = -1;
+            void by(ulong ms)
+            {
+                const left = ms > now_ms() ? cast(int)(ms - now_ms()) : 1;
+                if (due < 0 || left < due)
+                    due = left;
+            }
+            if (four_address && !uplink.repeats && announced < announcements)
+                by(online + announced * announce_ms);
+            if (!interfaces[WifiVif.sta].addressed && now_ms() - online < address_ms)
+                by(online + address_ms);
+            if (unsettled)
+                by(now_ms() + retry);
+            retry = !unsettled ? first_retry_ms : retry < last_retry_ms ? retry * 2 : retry;
+            wait_for(due, () => phase != Phase.online || link != Join.accepted ||
+                (secured && interfaces[WifiVif.sta].logins.first) || may_sleep() != sleeps ||
+                (!unsettled && wifi_sleep_unsettled()));
         }
     }
 }
@@ -332,8 +361,7 @@ void close()
     if (link == Join.asked || link == Join.accepted)
     {
         bk7258_wlan_leave(interfaces[WifiVif.sta].vif, leaving);
-        for (const begun = now_ms(); link != Join.left && link != Join.refused && now_ms() - begun < leave_ms;)
-            task_sleep(5);
+        wait_for(leave_ms, () => link == Join.left || link == Join.refused);
     }
     link = Join.none;
     on_joined = null;

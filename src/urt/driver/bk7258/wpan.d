@@ -14,19 +14,22 @@ static if (num_wpan == 0)
     package void bluetooth_stopped() nothrow @nogc {}
     package void wifi_uses_radio(bool) nothrow @nogc {}
     package void wifi_may_sleep(bool) nothrow @nogc {}
+    package bool wifi_sleep_unsettled() pure nothrow @nogc => false;
 }
 else:
 
 import core.volatile : volatileLoad, volatileStore;
 import urt.driver.bk7258 : sys_read, sys_write, SysReg;
+import urt.driver.bk7258.wake : Radio, set_wake, wake_radios;
 import urt.driver.bk7258.wifi : radio_failed, radio_started, start_radio;
 import urt.driver.bk7258.wlan_link : interfaces;
 import urt.driver.irq : irq_critical, irq_handler_set, irq_line_enable;
-import urt.driver.vendor_tasks : service_tasks;
+import urt.driver.vendor_tasks : service_tasks, tasks_due;
 import urt.driver.wifi : WifiVif;
 import urt.driver.wpan;
 import urt.log : log_error, log_info;
 import urt.mem.pagepool : Page, page_alloc, page_free;
+import urt.time : MonoTime;
 
 nothrow @nogc:
 
@@ -72,6 +75,8 @@ void wpan_hw_close(uint port)
     received = null;
     completed = null;
     clear_queues();
+    // Bluetooth may use more of the radio now, and tasks that this radio was running are up to the others.
+    wake_radios();
 }
 
 bool wpan_hw_set_channel(uint port, ubyte channel)
@@ -216,6 +221,7 @@ void wpan_hw_set_tx_callback(uint port, WpanTxCallback cb)
 void wpan_hw_set_ready_callback(WpanReadyCallback cb)
 {
     ready = cb;
+    set_wake(Radio.wpan, &wake_start);
     signal();
 }
 
@@ -237,7 +243,7 @@ bool wpan_hw_service(uint port, size_t budget)
     {
         if (failed)
             return false;
-        service_tasks();
+        const ran = service_tasks();
         if (radio_failed)
         {
             failed = true;
@@ -245,10 +251,12 @@ bool wpan_hw_service(uint port, size_t budget)
             return false;
         }
         if (!radio_started)
-            return true;
+            return ran;
         let_wifi_sleep();
         start();
-        return up;
+        if (up)
+            wake_radios();      // Bluetooth leaves it time from now on
+        return up || ran;
     }
 
     servicing = true;
@@ -259,6 +267,10 @@ bool wpan_hw_service(uint port, size_t budget)
             break;
     return opened && (done || head != tail);
 }
+
+/// Only its start needs the vendor's tasks.
+MonoTime wpan_hw_service_deadline(uint port)
+    => !port && opened && !up && !failed ? tasks_due() : MonoTime.init;
 
 /// Whether the radio is in use, so that others should leave it time.
 package bool wpan_active() => up;
@@ -297,6 +309,10 @@ package void wifi_may_sleep(bool allow)
     }
     let_wifi_sleep();
 }
+
+/// Whether wifi_may_sleep has to be repeated, because the library has not yet accepted that it may sleep.
+package bool wifi_sleep_unsettled()
+    => opened && wifi_settled && radio_started && !(wifi_sleeps && ps_cmd_get());
 
 
 private:
@@ -976,4 +992,10 @@ void signal()
 {
     if (ready)
         ready();
+}
+
+void wake_start()
+{
+    if (opened && !up)
+        signal();
 }

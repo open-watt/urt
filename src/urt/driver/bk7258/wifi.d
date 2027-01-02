@@ -2,15 +2,16 @@
 /// 5 GHz.
 module urt.driver.bk7258.wifi;
 
+import urt.driver.bk7258.wake : Radio, set_wake, wake_radios;
 import urt.driver.bk7258.wlan_ap;
 import urt.driver.bk7258.wlan_link;
 import urt.driver.bk7258.wlan_monitor;
 import urt.driver.bk7258.wlan_sta;
 import urt.driver.bk7258.wpan : wifi_uses_radio;
-import urt.driver.vendor_tasks : service_tasks, task_create, task_sleep;
+import urt.driver.vendor_tasks : service_tasks, task_create, tasks_due;
 import urt.driver.wifi;
 import urt.log : log_error;
-import urt.time : get_time, MonoTime, msecs;
+import urt.time : MonoTime;
 
 nothrow @nogc:
 
@@ -54,6 +55,7 @@ bool wifi_hw_stop(ubyte port)
     set_rx(null, null);
     rx = null;
     monitor_set(null);
+    signal();
     return startup != Startup.pending && !ap_busy() && !sta_busy() && !scan_busy() && !monitor_busy();
 }
 
@@ -65,6 +67,8 @@ void wifi_hw_close(ubyte port)
     wifi_hw_stop(port);
     opened = false;
     events_used = 0;
+    // Tasks that this radio was running are now up to the others.
+    wake_radios();
 }
 
 bool wifi_hw_set_mode(ubyte port, WifiMode mode)
@@ -75,12 +79,14 @@ bool wifi_hw_set_mode(ubyte port, WifiMode mode)
     if (sta && ap_pair_active())
         return false;
     set_modes(sta, mode == WifiMode.ap || mode == WifiMode.apsta);
+    signal();
     return true;
 }
 
 void wifi_hw_set_ready_callback(WifiReadyCallback cb)
 {
     ready = cb;
+    set_wake(Radio.wifi, cb);
     if (opened)
         set_rx(rx, ready);
     // Bluetooth may have started the radio, and a monitor has no event to begin the service with.
@@ -115,7 +121,7 @@ bool wifi_hw_service(ubyte port, size_t budget)
     scope(exit) servicing = false;
     if (startup == Startup.done)
         monitor_service();
-    service_tasks();
+    const ran = service_tasks();
     while (events_used && budget)
     {
         // Copy the payload, which must outlive a callback that closes the radio.
@@ -135,12 +141,13 @@ bool wifi_hw_service(ubyte port, size_t budget)
         if (event_handler)
             event_handler(Wifi(0), event, null);
     }
-    return events_used || scan_pending() || (opened && deliver_rx(budget)) || (opened && deliver_raw(budget));
+    const more = events_used || scan_pending() || (opened && deliver_rx(budget)) || (opened && deliver_raw(budget));
+    // What one task did may be what another waits for.
+    return more || (opened && ran);
 }
 
-// The vendor's tasks also need polling while they wait on timers or interrupts.
 MonoTime wifi_hw_service_deadline(ubyte port)
-    => !port && opened && (startup == Startup.pending || startup == Startup.done) ? get_time() + 2.msecs : MonoTime.init;
+    => !port && opened ? tasks_due() : MonoTime.init;
 
 bool wifi_hw_tx(ubyte port, WifiVif vif, const(ubyte)[] frame)
     => !port && opened && send(vif, frame);
@@ -185,6 +192,7 @@ bool wifi_hw_sta_disconnect(ubyte port)
     if (port || !opened || !want_sta)
         return false;
     sta_end();
+    signal();
     return true;
 }
 
@@ -209,6 +217,7 @@ bool wifi_hw_ap_stop(ubyte port, WifiVif vif)
         return false;
     if (!ap_stop(vif))
         enqueue_ap(WifiEvent.ap_stopped, vif, null);
+    signal();
     return true;
 }
 
@@ -274,8 +283,10 @@ bool wifi_hw_raw_tx(ubyte port, const(ubyte)[] frame)
 
 void wifi_hw_set_raw_rx_callback(ubyte port, WifiRawRxCallback cb)
 {
-    if (!port && opened)
-        monitor_set(cb);
+    if (port || !opened)
+        return;
+    monitor_set(cb);
+    signal();
 }
 
 uint wifi_hw_take_raw_rx_drops(ubyte port)
@@ -287,6 +298,7 @@ bool wifi_hw_set_channel(ubyte port, ubyte channel)
     if (port || !opened || want_sta || want_ap || !channel || !channel_usable(channel, fixed_band))
         return false;
     monitor_tune(channel);
+    signal();
     return true;
 }
 

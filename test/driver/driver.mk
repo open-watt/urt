@@ -76,6 +76,16 @@ bl618-ble bl808-ble:
 	    $(filter-out $(DRIVER_DIR)/contract.d,$(DRIVER_COMMON)) -of$(TARGETDIR)/$@$(if $(filter windows,$(OS)),.exe) -od$(OBJDIR)/$@
 	./$(TARGETDIR)/$@$(if $(filter windows,$(OS)),.exe)
 
+# The calls Realtek's WLAN driver makes to its operating system.
+.PHONY: rtl8720-tasks
+driver-contract: rtl8720-tasks
+rtl8720-tasks:
+	mkdir -p $(TARGETDIR)
+	"$(DC)" $(filter-out -unittest,$(DFLAGS)) -i $(VERSION_FLAG)AmebaD \
+	    $(addprefix $(DRIVER_DIR)/ameba/,irq.d radios.d ble.d heap.d tasks.d) \
+	    $(filter-out $(DRIVER_DIR)/contract.d,$(DRIVER_COMMON)) -of$(TARGETDIR)/rtl8720-tasks$(if $(filter windows,$(OS)),.exe) -od$(OBJDIR)/rtl8720-tasks
+	./$(TARGETDIR)/rtl8720-tasks$(if $(filter windows,$(OS)),.exe)
+
 # The IPQ4018 radio driver over a model of its radio.
 .PHONY: ipq4018-radio
 driver-contract: ipq4018-radio

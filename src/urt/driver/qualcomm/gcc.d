@@ -12,7 +12,8 @@ else
 
 enum uint clock_off = 1u << 31;
 
-uint gcc(uint offset) => volatileLoad(cast(uint*)(gcc_base + offset));
+uint gcc(uint offset)
+    => volatileLoad(cast(uint*)(gcc_base + offset));
 
 void gcc(uint offset, uint value)
 {

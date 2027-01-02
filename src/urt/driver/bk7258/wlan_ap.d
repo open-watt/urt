@@ -124,10 +124,11 @@ struct Client
     ulong heard;            // ms
 }
 
-enum ulong quiet_ms = 60_000, answer_ms = 5_000;
+enum ulong quiet_ms = 60_000, answer_ms = 5_000, notice_ms = 50;
 enum ubyte probes = 3;
+enum ubyte restart_notices = 3;      // a client using Bluetooth is away for 30 ms at a time, and can miss only one
 enum uint derive_slice = 32;
-enum ushort leaving = 3, inactive = 4, wrong_password = 15, network_full = 17, no_shared_rate = 18;
+enum ushort login_expired = 2, leaving = 3, inactive = 4, wrong_password = 15, network_full = 17, no_shared_rate = 18;
 enum size_t beacon_map = 6;
 
 __gshared AccessPoint[max_aps] aps;
@@ -250,6 +251,8 @@ nothrow @nogc:
     size_t name_length, secured;
     ubyte channel, client_limit;
     bool hidden, wanted, group_loaded;
+    ubyte notices;          // still to send
+    ulong notice_at;        // ms
     WpaApAuthenticator authenticator;
     static assert(WpaApAuthenticator.max_stations == max_clients);
     ubyte[32] pmk;
@@ -394,6 +397,14 @@ nothrow @nogc:
             authenticator.tick(now_ms() * 1000);
 
         const now = now_ms();
+        if (notices && now >= notice_at)
+        {
+            // Clients from before a restart still think they are connected.
+            static immutable ubyte[6] everyone = 0xff;
+            refuse(0xc0, everyone, login_expired);
+            --notices;
+            notice_at = now + notice_ms;
+        }
         foreach (ref c; clients)
         {
             if (c.peer == no_vif || c.vif != vif)
@@ -426,6 +437,8 @@ nothrow @nogc:
                 if (failure || state != State.starting)
                     break;
                 state = State.running;
+                notices = restart_notices;
+                notice_at = 0;
                 link_changed(vif, true);
                 publish(WifiEvent.ap_started, vif, null);
                 while (state == State.running && (!sta_channel() || sta_channel() == channel))
@@ -543,6 +556,8 @@ nothrow @nogc:
                 // Open system, first frame. WPA2 logs in after the association.
                 if (frame.length < 30 || frame[24] || frame[25] || frame[26] != 1 || frame[27])
                     return;
+                // Another notice would throw this client off again.
+                notices = 0;
                 ubyte[256] reply = void;
                 size_t n = header(reply[], authentication, peer);
                 put(reply, n, 0);

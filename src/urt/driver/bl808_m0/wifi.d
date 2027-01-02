@@ -430,7 +430,7 @@ size_t wifi_hw_scan_get_results(ubyte port, WifiScanResult[] buf)
     size_t n = _scan_results_count;
     if (n > buf.length) n = buf.length;
     buf[0 .. n] = _scan_results[0 .. n];
-    return n;
+    return _scan_results_count;
 }
 
 bool wifi_hw_tx(ubyte port, WifiVif vif, const(ubyte)[] data)

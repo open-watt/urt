@@ -253,10 +253,13 @@ size_t wifi_hw_scan_get_results(ubyte port, WifiScanResult[] results)
         return 0;
     each_network((ref const Network n) {
         const name = n.name;
-        if (used == results.length || (sought_length && name != sought[0 .. sought_length]) ||
+        if ((sought_length && name != sought[0 .. sought_length]) ||
             (sought_band != WifiBand.any && sought_band != band_of(n.channel)))
             return;
-        auto r = &results[used++];
+        immutable i = used++;
+        if (i >= results.length)
+            return;
+        auto r = &results[i];
         *r = WifiScanResult.init;
         r.bssid = n.address[0 .. 6];
         r.channel = n.channel;

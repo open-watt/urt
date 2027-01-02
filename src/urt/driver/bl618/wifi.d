@@ -553,9 +553,12 @@ extern(C) void start_scan(void*)
 extern(C) void scan_item(void* context, void*, ScanItem* item)
 {
     auto outp = cast(ScanOutput*)context;
-    if (outp.used >= outp.rows.length || item.length < 0 || item.length > 32 || item.auth > 7)
+    if (item.length < 0 || item.length > 32 || item.auth > 7)
         return;
-    auto row = &outp.rows[outp.used++];
+    immutable i = outp.used++;
+    if (i >= outp.rows.length)
+        return;
+    auto row = &outp.rows[i];
     row.bssid = item.bssid;
     row.channel = item.channel;
     row.rssi = item.rssi;

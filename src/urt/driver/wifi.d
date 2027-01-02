@@ -561,7 +561,8 @@ void wifi_scan_stop(ref Wifi wifi)
 }
 
 // Retrieve scan results after WifiEvent.scan_done.
-// Returns the number of entries written (up to buf.length).
+// Returns the number of networks heard. If that is more than buf.length, read
+// again with a buffer that holds them all.
 size_t wifi_scan_get_results(ref Wifi wifi, WifiScanResult[] buf)
 {
     static if (num_wifi == 0)

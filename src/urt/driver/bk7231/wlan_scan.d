@@ -20,7 +20,7 @@ nothrow @nogc:
     {
         immutable n = count < output.length ? count : output.length;
         output[0 .. n] = results[0 .. n];
-        return n;
+        return count;
     }
 
     void receive(const(ubyte)[] frame, ushort mhz, byte rssi)
@@ -190,7 +190,7 @@ unittest
     frame[21] = 4;
     scan.receive(frame[], 2412, -50);
     scan.receive(frame[], 2412, -70);
-    assert(scan.copy(outbuf[0 .. 1]) == 1 && outbuf[0].rssi == -50);
+    assert(scan.copy(outbuf[0 .. 1]) == 8 && outbuf[0].rssi == -50);
     assert(scan.copy(outbuf[]) == 8 && outbuf[1].bssid[5] == 9);
     scan.clear();
     frame[58] = 0xff;

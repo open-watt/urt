@@ -13,6 +13,7 @@ enum has_exec     = true;
 enum has_retain   = false;
 enum has_memflags = false;
 enum has_pool_usage = false;
+enum account_usable_size = true;
 
 void[] _alloc(size_t size, size_t alignment, MemFlags) pure
 {

@@ -9,7 +9,7 @@ import urt.driver.bk7231.wifi : prepare_controller, radio_idle, wifi_servicing_r
 import urt.driver.ble;
 import urt.driver.hci_host;
 import urt.driver.irq : irq_critical, irq_handler_set, irq_line_enable, irq_line_disable;
-import urt.time : get_time, MonoTime, msecs, seconds;
+import urt.time : get_time, MonoTime, seconds;
 
 nothrow @nogc:
 
@@ -119,12 +119,13 @@ bool ble_hw_service(uint port, size_t budget)
         }
         until = get_time() + 4.seconds;
     }
+    bool again;
     if (!wifi_servicing_radio())
     {
         import urt.driver.bk7231.osdep : service_radio_timer;
         import urt.driver.vendor_tasks : service_tasks;
         service_radio_timer(get_time());
-        service_tasks();
+        again = service_tasks();
     }
     if (!up && get_time() >= until)
     {
@@ -145,30 +146,29 @@ bool ble_hw_service(uint port, size_t budget)
             host_scan_limit(0, 0);
         else
             host_scan_limit(130, 30);
+        const links = host_has_links;
         host_service();
-        until = get_time() + 100.msecs;
+        again |= links != host_has_links;
     }
-    return opened && !failed && !budget;
+    return opened && !failed && (again || !budget);
 }
 
 MonoTime ble_hw_service_deadline(uint port)
 {
     if (port || !opened || ble_hw_failed(port))
         return MonoTime.init;
-    // Hardware completion comes from FIQ. A slow check bounds stalled
-    // commands even when the controller has stopped signalling.
+    auto next = up ? host_deadline() : until;
     if (!wifi_servicing_radio())
     {
         import urt.driver.bk7231.osdep : radio_deadline;
-        import urt.driver.vendor_tasks : next_task_deadline;
-        auto next = radio_deadline();
-        immutable task = next_task_deadline();
-        if (task < until.ticks && (!next || task < next.ticks))
-            return task ? MonoTime(task) : get_time();
-        if (next && next < until)
-            return next;
+        import urt.driver.vendor_tasks : tasks_due;
+        const timer = radio_deadline(), tasks = tasks_due();
+        if (timer && (!next || timer < next))
+            next = timer;
+        if (tasks && (!next || tasks < next))
+            next = tasks;
     }
-    return until;
+    return next;
 }
 
 void ble_hw_poll(uint port)

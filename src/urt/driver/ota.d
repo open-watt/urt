@@ -30,6 +30,11 @@ else version (BekenRBL)
     enum bool has_ota = true;
     public import urt.driver.bk7231.ota : ota_supported, ota_partition_size, ota_begin, ota_write, ota_end, ota_abort;
 }
+else version (BK7258)
+{
+    enum bool has_ota = true;
+    public import urt.driver.bk7258.ota : ota_supported, ota_partition_size, ota_begin, ota_write, ota_end, ota_abort;
+}
 else
 {
     enum bool has_ota = false;

@@ -62,7 +62,10 @@ extern(C) void bk7258_init()
     version (BK7239N)
         import urt.driver.bk7258.bk7239n : analog_init, clock_init;
     else
+    {
         import urt.driver.bk7258.bk7258 : analog_init, clock_init;
+        import urt.driver.bk7258.flash : protection_restore;
+    }
 
     console_init();
     latch_reset_cause();
@@ -71,6 +74,9 @@ extern(C) void bk7258_init()
     timer_init();
     analog_init();
     clock_init();
+    version (BK7239N) {}
+    else
+        protection_restore();
     fast_reads_enable();
     // The controller gates each line ahead of the NVIC; uRT masks in the NVIC alone.
     sys_write(SysReg.irq_enable, ~0u);

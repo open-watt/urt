@@ -1,4 +1,4 @@
-// A flash chip that holds only the update window, and counts what is done to it.
+// A flash chip that holds only the update window and the BK7258's update record, and counts what is done to it.
 module urt.driver.flash;
 
 nothrow @nogc:
@@ -32,10 +32,15 @@ version (BK7231N)
     enum uint window_start = 0x12A000, window_end = 0x1D0000;
 else version (BK7238)
     enum uint window_start = 0x132000, window_end = 0x1D0000;
-else
+else version (BK7239N)
     enum uint window_start = 0x253000, window_end = 0x37C000;
+else
+    enum uint window_start = 0x400000, window_end = 0x5C0000;
+enum uint record_start = 0x7CB000, record_end = 0x7CD000;
 
 __gshared ubyte[window_end - window_start] window;
+__gshared ubyte[record_end - record_start] record;
+__gshared bool has_record;
 __gshared uint programs, erases;
 
 bool find_flash_partition(FlashUse use, out FlashPartition partition)
@@ -46,19 +51,38 @@ bool find_flash_partition(FlashUse use, out FlashPartition partition)
     return true;
 }
 
+bool find_flash_partition(const(char)[] name, out FlashPartition partition)
+{
+    if (!has_record || name != "update-record")
+        return false;
+    partition = FlashPartition(record_start, record_end - record_start, 4096, "update-record", 1, FlashUse.other);
+    return true;
+}
+
 bool flash_program(ref const FlashPartition partition, size_t offset, const(ubyte)[] data)
 {
-    assert(partition.address == window_start && offset + data.length <= window.length);
+    ubyte[] memory = contents(partition);
+    assert(offset + data.length <= memory.length);
     ++programs;
     foreach (i, b; data)
-        window[offset + i] &= b;
+        memory[offset + i] &= b;
     return true;
 }
 
 bool flash_erase(ref const FlashPartition partition, size_t offset, size_t length)
 {
-    assert(partition.address == window_start && offset + length <= window.length && !((offset | length) & 4095));
+    ubyte[] memory = contents(partition);
+    assert(offset + length <= memory.length && !((offset | length) & 4095));
     ++erases;
-    window[offset .. offset + length] = 0xFF;
+    memory[offset .. offset + length] = 0xFF;
     return true;
+}
+
+
+private:
+
+ubyte[] contents(ref const FlashPartition partition)
+{
+    assert(partition.address == window_start || partition.address == record_start);
+    return partition.address == window_start ? window[] : record[];
 }

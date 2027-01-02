@@ -18,6 +18,7 @@ package:
 alias HciSend = bool function(const(ubyte)[] packet) nothrow @nogc;
 alias HciVendorEvent = void function(const(ubyte)[] parameters) nothrow @nogc;
 alias HciForget = void function(ushort handle) nothrow @nogc;
+alias HciWake = void function() nothrow @nogc;
 
 enum HciPacket : ubyte
 {
@@ -179,10 +180,13 @@ bool is_acl_for(const(ubyte)[] packet, ushort handle)
 
 /// Starts the host on a controller that has just been reset. `vendor` gets the events only its driver understands.
 /// A driver that queues what it sends drops the data of a connection in `forget`, as its handle may be used again.
-void host_start(HciSend send, HciVendorEvent vendor = null, HciForget forget = null)
+/// `wake` is called when `host_deadline` has become earlier.
+void host_start(HciSend send, HciVendorEvent vendor = null, HciForget forget = null, HciWake wake = null)
 {
     _send = send;
     _forget = forget;
+    _wake = wake;
+    _due = MonoTime.init;
     _vendor = vendor;
     _credits = 1;
     _address[] = 0;
@@ -289,6 +293,8 @@ MonoTime host_deadline()
             if (!next || due < next)
                 next = due;
         }
+    if (_retry_at && (!next || _retry_at < next))
+        next = _retry_at;
     return next;
 }
 
@@ -630,7 +636,10 @@ struct Conn
 __gshared HciSend _send;
 __gshared HciVendorEvent _vendor;
 __gshared HciForget _forget;
+__gshared HciWake _wake;
 __gshared MonoTime _command_at;
+__gshared MonoTime _retry_at;   // while there was no memory for a packet
+__gshared MonoTime _due;        // the deadline the driver knows
 __gshared State _state;
 __gshared Op _setup;
 __gshared HciReader _reader;
@@ -774,9 +783,10 @@ bool send_l2cap(ref Conn c, Channel channel, const(ubyte)[] payload)
     for (size_t at; at < total; at += _acl_size)
     {
         const n = total - at < _acl_size ? total - at : _acl_size;
-        auto f = cast(ubyte[])alloc(n + 5, 4);
+        auto f = cast(ubyte[])allocate(n + 5);
         if (!f.ptr)
         {
+            _retry_at = get_time() + 100.msecs;
             while (_acl_used > kept)
                 free(_acl[(_acl_first + --_acl_used) % acl_max].data);
             return false;
@@ -791,6 +801,16 @@ bool send_l2cap(ref Conn c, Channel channel, const(ubyte)[] payload)
 }
 
 void pump()
+{
+    _retry_at = MonoTime.init;
+    send_waiting();
+    const due = host_deadline();
+    if (_wake && due && (!_due || due < _due))
+        _wake();
+    _due = due;
+}
+
+void send_waiting()
 {
     if (_state == State.stopped || _state == State.failed)
         return;
@@ -2128,4 +2148,43 @@ unittest
     foreach (i, b; event)
         assert(r.put(b) == (i == 3));
     assert(r.packet == event);
+}
+
+unittest
+{
+    // The driver hears about each earlier deadline, as it may have nothing else to call the host for.
+    __gshared uint wakes;
+    start_test();
+    join_test();
+    _wake = () { ++wakes; };
+    scope (exit) _wake = null;
+    host_service();
+    assert(!host_deadline() && !wakes);
+    BLEScanConfig scan;
+    host_scan_start(scan);
+    assert(wakes == 1 && host_deadline() == _command_at + 4.seconds);
+    complete(Op.le_scan_parameters, 0);
+    complete(Op.le_scan_enable, 0);
+    assert(!host_deadline());
+
+    // A request without memory for its packet is sent later.
+    wakes = 0;
+    out_of_memory = true;
+    const before = sent_used;
+    assert(host_read(link, 7) && sent_used == before);
+    assert(wakes == 1 && host_deadline() && host_deadline() <= get_time() + 100.msecs);
+    out_of_memory = false;
+    host_service();
+    assert(sent_used == before + 1 && last_sent[9] == Att.read_req && host_deadline() > get_time() + 1.seconds);
+    att(Att.read_rsp, 1);
+
+    // A controller that never answers an accepted command has failed by its deadline.
+    wakes = 0;
+    host_scan_stop();
+    assert(wakes == 1 && host_deadline() == _command_at + 4.seconds);
+    _command_at = get_time() - 5.seconds;
+    assert(host_deadline() < get_time());
+    host_service();
+    assert(host_failed && !host_deadline());
+    host_stop();
 }

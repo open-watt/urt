@@ -173,7 +173,8 @@ MonoTime ble_hw_service_deadline(uint port)
 
 void ble_hw_poll(uint port)
 {
-    ble_hw_service(port, 32);
+    if (ble_hw_service(port, 32))
+        signal();
 }
 
 void ble_hw_set_ready_callback(BLEReadyCallback cb)

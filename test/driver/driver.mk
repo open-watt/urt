@@ -64,6 +64,18 @@ bk7258-wlan:
 	    $(filter-out $(DRIVER_DIR)/contract.d,$(DRIVER_COMMON)) -of$(TARGETDIR)/bk7258-wlan$(if $(filter windows,$(OS)),.exe) -od$(OBJDIR)/bk7258-wlan
 	./$(TARGETDIR)/bk7258-wlan$(if $(filter windows,$(OS)),.exe)
 
+# The BL618 and BL808 Bluetooth drivers over a model of their controller.
+.PHONY: bl618-ble bl808-ble
+driver-contract: bl618-ble bl808-ble
+bl618-ble: BLE_MODEL = $(VERSION_FLAG)BL618 $(VERSION_FLAG)BL618Ble $(addprefix $(DRIVER_DIR)/bouffalo/,bl618_port.d bl618_probe.d bl618_rtos.d bl618_wifi.d)
+bl808-ble: BLE_MODEL = $(VERSION_FLAG)BL808 $(VERSION_FLAG)BL808_M0 $(addprefix $(DRIVER_DIR)/bouffalo/,bl808_port.d bl808_wifi.d)
+bl618-ble bl808-ble:
+	mkdir -p $(TARGETDIR)
+	"$(DC)" $(filter-out -unittest,$(DFLAGS)) -i $(VERSION_FLAG)Bouffalo $(BLE_MODEL) \
+	    $(addprefix $(DRIVER_DIR)/bouffalo/,mcu_irq.d controller.d ble.d) \
+	    $(filter-out $(DRIVER_DIR)/contract.d,$(DRIVER_COMMON)) -of$(TARGETDIR)/$@$(if $(filter windows,$(OS)),.exe) -od$(OBJDIR)/$@
+	./$(TARGETDIR)/$@$(if $(filter windows,$(OS)),.exe)
+
 # The IPQ4018 radio driver over a model of its radio.
 .PHONY: ipq4018-radio
 driver-contract: ipq4018-radio

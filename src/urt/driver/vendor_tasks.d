@@ -11,7 +11,7 @@ import urt.fibre : AwakenEvent, Fibre, ResumeHandler, yield;
 import urt.mem : strcmp;
 import urt.mem.alloc : alloc, free;
 import urt.mem.ring : RingBuffer;
-import urt.time : get_time, msecs;
+import urt.time : get_time, MonoTime, msecs;
 import urt.util : InPlace;
 
 nothrow @nogc:
@@ -29,6 +29,16 @@ else version (unittest)
     enum bool tracks_tasks = true;
 else
     enum bool tracks_tasks = false;
+
+// For drivers that run from events, so a change from outside the tasks has to ask for a pass.
+version (BK7258)
+    enum bool has_pass_request = true;
+else version (AmebaD)
+    enum bool has_pass_request = true;
+else version (unittest)
+    enum bool has_pass_request = true;
+else
+    enum bool has_pass_request = false;
 
 alias TaskEntry = extern(C) void function(void*) nothrow @nogc;
 
@@ -74,6 +84,10 @@ struct Mutex
 __gshared uint function(ubyte id) nothrow @nogc trace_enter;
 __gshared void function(uint previous) nothrow @nogc trace_exit;
 
+/// Asks the main loop for a pass when an interrupt or the main loop may have made a task ready. May run in an interrupt.
+static if (has_pass_request)
+    __gshared void function() nothrow @nogc request_pass;
+
 /// Monotonic ticks until which the caller may idle if no driver wakes it.
 /// Zero requests another pass. An infinite wait needs an external wake.
 /// Polling ready() here would consume a queued message before resume.
@@ -91,6 +105,14 @@ ulong next_task_deadline()
             earliest = task.deadline;
     }
     return earliest;
+}
+
+/// `next_task_deadline` as the service deadline of a driver whose interrupts ask for a pass. MonoTime.init means none.
+static if (tracks_tasks)
+MonoTime tasks_due()
+{
+    const due = next_task_deadline();
+    return due == ulong.max ? MonoTime.init : due ? MonoTime(due) : get_time();
 }
 
 /// Returns whether any task ran, in which case another may now be ready.
@@ -168,6 +190,7 @@ Task* task_create(TaskEntry entry, const(char)* name, size_t stack_bytes, void* 
         link = &(*link).next;
     task.next = *link;
     *link = task;
+    changed_from_outside();
     return task;
 }
 
@@ -180,6 +203,8 @@ void task_stop(Task* task)
     task.stopped = true;
     if (task is running)
         yield();
+    else
+        changed_from_outside();
 }
 
 // SDK task handles can outlive the fibre. Never reuse a retired token.
@@ -210,9 +235,12 @@ Task* find_task(const(char)* name)
 
 void task_notify(Task* task)
 {
-    auto guard = irq_critical();
-    if (task.notifications < int.max)
-        ++task.notifications;
+    {
+        auto guard = irq_critical();
+        if (task.notifications < int.max)
+            ++task.notifications;
+    }
+    changed_from_outside();
 }
 
 uint task_take_notifications(int milliseconds)
@@ -318,6 +346,8 @@ bool queue_write(Queue* queue, const(void)* message, int milliseconds, bool isr,
             }
         }
     }
+    if (written)
+        changed_from_outside();
     return written;
 }
 
@@ -334,6 +364,8 @@ bool queue_read(Queue* queue, void* message, int milliseconds, bool isr)
     }, queue);
     if (reader)
         reader.read_queue = null;
+    if (read)
+        changed_from_outside();
     return read;
 }
 
@@ -345,10 +377,13 @@ void semaphore_delete(Semaphore* sem)
 
 bool semaphore_signal(Semaphore* sem)
 {
-    auto guard = irq_critical();
-    if (sem.count == sem.maximum)
-        return false;
-    ++sem.count;
+    {
+        auto guard = irq_critical();
+        if (sem.count == sem.maximum)
+            return false;
+        ++sem.count;
+    }
+    changed_from_outside();
     return true;
 }
 
@@ -384,9 +419,22 @@ void mutex_unlock(Mutex* mutex)
 {
     assert(mutex.owner is current_task());
     mutex.owner = null;
+    // The main loop takes and releases some of these in every pass, so ask only for a task that waits.
+    static if (has_pass_request)
+        for (auto task = running ? null : tasks; task; task = task.next)
+            if (task.wait_target is mutex)
+                return changed_from_outside();
 }
 
 private:
+
+// A pass in which a task ran is followed by another, which also sees what an interrupt did meanwhile.
+void changed_from_outside()
+{
+    static if (has_pass_request)
+        if (!running && request_pass)
+            request_pass();
+}
 
 // The adapter removes the interrupt-visible handle first. Resume cancelled
 // waits as failures without polling a delegate that captured freed storage.
@@ -399,6 +447,7 @@ void cancel_waiters(void* target)
                 task.wait_target = null;
                 task.read_queue = null;
                 task.waiting = null;
+                changed_from_outside();
             }
 }
 
@@ -485,7 +534,7 @@ unittest
     assert(find_task("high") && !find_task("none"));
 
     assert(next_task_deadline() == 0);
-    service_tasks();
+    assert(tasks_due() && service_tasks());
     assert(log[0 .. logged] == "ws");
     assert(next_task_deadline() == 0);
     service_tasks();
@@ -495,7 +544,7 @@ unittest
     for (uint i = 0; tasks && i < 100_000; ++i)
         service_tasks();
     assert(!tasks && timed_out);
-    assert(next_task_deadline() == ulong.max);
+    assert(next_task_deadline() == ulong.max && !tasks_due() && !service_tasks());
     assert(log[0 .. logged] == "wsWS");
 }
 
@@ -657,4 +706,104 @@ unittest
     assert(!task_by_token(token));
     service_tasks();
     assert(!tasks && !task_by_token(token));
+}
+
+unittest
+{
+    __gshared Queue* empty, full;
+    __gshared Semaphore* gate;
+    __gshared Mutex* lock;
+    __gshared uint requests, done;
+
+    extern(C) static void waiter(void* arg) nothrow @nogc
+    {
+        uint word;
+        switch (cast(size_t)arg)
+        {
+            case 0: queue_read(empty, &word, -1, false); break;
+            case 1: queue_write(full, &word, -1, false); break;
+            case 2: semaphore_wait(gate, -1); break;
+            case 3:
+                if (mutex_lock(lock))
+                    mutex_unlock(lock);
+                break;
+            case 4: task_take_notifications(-1); break;
+            default: assert(false);
+        }
+        ++done;
+    }
+
+    // Like a main loop that runs the tasks only when asked.
+    static void expect_pass(uint finished) nothrow @nogc
+    {
+        assert(requests, "no pass was requested");
+        requests = 0;
+        while (service_tasks()) {}
+        assert(done == finished && !requests);
+    }
+
+    auto saved = tasks;
+    auto saved_request = request_pass;
+    tasks = null;
+    request_pass = () { ++requests; };
+    scope (exit)
+    {
+        tasks = saved;
+        request_pass = saved_request;
+    }
+    empty = queue_create(uint.sizeof, 1);
+    full = queue_create(uint.sizeof, 1);
+    gate = alloc!Semaphore();
+    lock = alloc!Mutex();
+    assert(empty && full && gate && lock);
+    gate.maximum = 1;
+    uint word;
+    assert(queue_write(full, &word, 0, false));
+
+    // With nobody waiting, a mutex changes nothing.
+    requests = 0;
+    assert(mutex_lock(lock));
+    mutex_unlock(lock);
+    assert(!requests && mutex_lock(lock));
+
+    Task*[5] waiters;
+    foreach (i, ref t; waiters)
+    {
+        t = task_create(&waiter, "waiter", 4096, cast(void*)i, 1);
+        assert(t);
+        expect_pass(0);
+    }
+    assert(queue_write(empty, &word, 0, false));
+    expect_pass(1);
+    assert(queue_read(full, &word, 0, false));
+    expect_pass(2);
+    assert(semaphore_signal(gate));
+    expect_pass(3);
+    mutex_unlock(lock);
+    expect_pass(4);
+    task_notify(waiters[4]);
+    expect_pass(5);
+    assert(!tasks);
+
+    // Deleting what a task waits for also lets it run.
+    done = 0;
+    assert(mutex_lock(lock));
+    assert(queue_pending(full) == 1);
+    foreach (i; 0 .. 4)
+        assert(task_create(&waiter, "waiter", 4096, cast(void*)i, 1));
+    expect_pass(0);
+    queue_delete(empty);
+    expect_pass(1);
+    queue_delete(full);
+    expect_pass(2);
+    semaphore_delete(gate);
+    expect_pass(3);
+    mutex_delete(lock);
+    expect_pass(4);
+
+    auto stopped = task_create(&waiter, "stopped", 4096, cast(void*)4, 1);
+    expect_pass(4);
+    task_stop(stopped);
+    expect_pass(4);
+    assert(!tasks);
 }

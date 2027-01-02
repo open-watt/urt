@@ -67,8 +67,10 @@ nothrow @nogc:
     ubyte index, power;
     Beacon[radio_links] beacons;
 
-    bool running() const => boot.step == RadioBoot.Step.running;
-    bool crowded() const => boot.receive_room < 128;
+    bool running() const
+        => boot.step == RadioBoot.Step.running;
+    bool crowded() const
+        => boot.receive_room < 128;
 
     bool open(ref const RadioSettings settings, RadioEvents reports)
     {
@@ -619,8 +621,10 @@ void wake()
         _ready();
 }
 
-uint low(ref const ubyte[6] mac) => mac[0] | mac[1] << 8 | mac[2] << 16 | mac[3] << 24;
-uint high(ref const ubyte[6] mac) => mac[4] | mac[5] << 8;
+uint low(ref const ubyte[6] mac)
+    => mac[0] | mac[1] << 8 | mac[2] << 16 | mac[3] << 24;
+uint high(ref const ubyte[6] mac)
+    => mac[4] | mac[5] << 8;
 
 
 unittest

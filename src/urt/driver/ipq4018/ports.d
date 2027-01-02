@@ -9,7 +9,7 @@ import urt.driver.qualcomm.timer : GenericTimer;
 import urt.driver.timer : mtime_read, oneshot_set, TimerRequest;
 
 public import urt.driver.ipq4018.datapath : poll_rx, set_rx_ready, transmit;
-public import urt.driver.ipq4018.ess : flush_addresses = ess_flush_addresses, set_port_peers = ess_set_peers;
+public import urt.driver.ipq4018.ess : flush_addresses = ess_flush_addresses, join_ports = ess_join_ports, set_port_peers = ess_set_peers;
 
 nothrow @nogc:
 

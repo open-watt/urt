@@ -18,15 +18,16 @@ struct Descriptor
 static assert(Descriptor.sizeof == 8);
 static assert(Descriptor.flags.offsetof == 4);
 
-// The caller owns this DMA buffer and holds it until TX completion.
+// The caller owns this DMA buffer and holds it until TX completion. Port 0 is the CPU's own: the switch looks up
+// where the frame goes.
 bool prepare_tx(ref Descriptor descriptor, scope ubyte[] buffer, uint address, uint port, scope const(ubyte)[] frame)
 {
-    if (port < 1 || port > 5 || frame.length < 14 || frame.length > max_frame_size || buffer.length < metadata_size + frame.length || !address)
+    if (port > 5 || frame.length < 14 || frame.length > max_frame_size || buffer.length < metadata_size + frame.length || !address)
         return false;
 
     prepare_preheader(buffer, address);
     buffer[6] = cast(ubyte)port;
-    buffer[7] = physical_port >> 8;
+    buffer[port ? 7 : 5] = physical_port >> 8;
     foreach (i, byte_value; frame)
         buffer[metadata_size + i] = byte_value;
     descriptor.address = address;
@@ -101,7 +102,8 @@ unittest
     assert(buffer[0 .. 8] == [0, 0x40, 0x12, 1, 0, 0, 5, 0x20]);
     assert(buffer[32 .. 46] == frame[]);
     assert(descriptor.flags == 0x2020_000e);
-    assert(!prepare_tx(descriptor, buffer[], address, 0, frame[]));
+    assert(prepare_tx(descriptor, buffer[], address, 0, frame[]));
+    assert(buffer[0 .. 8] == [0, 0x40, 0x12, 1, 0, 0x20, 0, 0]);
     assert(!prepare_tx(descriptor, buffer[], address, 6, frame[]));
     assert(!prepare_tx(descriptor, buffer[0 .. 44], address, 5, frame[]));
 

@@ -61,10 +61,7 @@ static if (!__traits(compiles, wifi_has_four_address))
 static if (!__traits(compiles, wifi_ap_follows_sta_channel))
     enum bool wifi_ap_follows_sta_channel = false;
 static if (!__traits(compiles, wifi_supports_scan))
-{
-    version (Espressif) enum bool wifi_supports_scan = false;
-    else enum bool wifi_supports_scan = num_wifi > 0;
-}
+    enum bool wifi_supports_scan = num_wifi > 0;
 static if (!__traits(compiles, wifi_selects_width))
     enum bool wifi_selects_width = false;
 static if (!__traits(compiles, wifi_selects_country))
@@ -129,6 +126,7 @@ enum WifiAuth : ubyte
     wpa2_enterprise,
     wpa3_enterprise,
     unknown,    // scan result without authentication information
+    owe,
 }
 
 enum WifiBand : ubyte

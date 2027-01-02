@@ -193,6 +193,8 @@ else ifeq ($(PLATFORM),rp2040)
 else ifeq ($(PLATFORM),rp2350)
     # Raspberry Pi RP2350 -- dual Cortex-M33, 150MHz, 520KB SRAM, XIP QSPI flash
     BUILDNAME := rp2350
+    RTOS_PORT_NAME := ARM_CM33_NTZ/non_secure
+    RTOS_CPU_HZ := 150000000
     PROCESSOR := cortex-m33
     STRICT_ALIGN := 0
     OS = baremetal
@@ -204,6 +206,8 @@ else ifeq ($(PLATFORM),ch32v307)
     CH32_MEMORY ?= c192_r128
 else ifeq ($(PLATFORM),stm32h7)
     BUILDNAME := stm32h7
+    RTOS_PORT_NAME := ARM_CM7/r0p1
+    RTOS_CPU_HZ := 400000000
     PROCESSOR := cortex-m7
     STRICT_ALIGN := 0
     OS = baremetal
@@ -662,10 +666,20 @@ DFLAGS := $(DFLAGS) -preview=bitfields -preview=rvaluerefparam -preview=in #-pre
 
 # OS-level versions
 ifeq ($(OS),freertos)
+  ifeq ($(strip $(RTOS_PORT_NAME)$(filter esp%,$(PLATFORM))),)
+    $(error No FreeRTOS port for $(PLATFORM))
+  endif
+endif
+ifneq ($(and $(filter freertos,$(OS)),$(RTOS_PORT_NAME)),)
+    BUILDNAME := $(BUILDNAME)_freertos
+    URT_STOCK_KERNEL := 1
+    DFLAGS := $(DFLAGS) -d-version=StockFreeRTOS -d-version=StandaloneMCU
+endif
+ifeq ($(OS),freertos)
     DFLAGS := $(DFLAGS) -d-version=FreeRTOS
 endif
 ifeq ($(OS),baremetal)
-    DFLAGS := $(DFLAGS) -d-version=BareMetal
+    DFLAGS := $(DFLAGS) -d-version=BareMetal -d-version=StandaloneMCU
 endif
 ifneq ($(filter freertos baremetal,$(OS)),)
     DFLAGS := $(DFLAGS) -d-version=Embedded
@@ -1233,3 +1247,7 @@ DFLAGS := $(DFLAGS) -J=$(BUILD_CONFIG_DIR)
 # Bouffalo vendor C deps: paths, $(VENDOR_OBJS), compile rules and -L/-I.
 # Consumers just link $(VENDOR_OBJS); the per-blob lists stay private.
 include $(URT_ROOT)vendor.mk
+ifdef URT_STOCK_KERNEL
+    BAREMETAL_CFLAGS += -DURT_FREERTOS
+    include $(URT_ROOT)platforms/freertos/kernel.mk
+endif

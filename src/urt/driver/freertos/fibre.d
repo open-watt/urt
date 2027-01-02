@@ -13,8 +13,7 @@ nothrow @nogc:
 
 
 // Keep a reactor wakeup from resuming a suspended fibre on the same task.
-version (Espressif) private enum fibre_index = 1;
-else private enum fibre_index = tskDEFAULT_INDEX_TO_NOTIFY;
+private enum fibre_index = 1;
 
 struct co_fibre_data
 {
@@ -22,6 +21,7 @@ struct co_fibre_data
     uint stack_size;
     TaskHandle_t task_handle;
     coentry_t coentry;
+    cothread_t owner;
 }
 
 co_fibre_data main_fibre_data;
@@ -51,6 +51,8 @@ cothread_t co_derive(void[] memory, coentry_t entry, void* data)
 extern(C) static void co_freertos_entry(void* param) nothrow @nogc
 {
     co_active_handle = cast(cothread_t)param; // set TLS for this task
+    import urt.fibre : main_fibre;
+    main_fibre = (cast(co_fibre_data*)param).owner;
     ulTaskGenericNotifyTake(fibre_index, pdTRUE, portMAX_DELAY); // block until first co_switch
     (cast(co_fibre_data*)param).coentry();
 }
@@ -58,7 +60,7 @@ extern(C) static void co_freertos_entry(void* param) nothrow @nogc
 cothread_t co_create(size_t stack_size, coentry_t entry, void* data)
 {
     assert(stack_size <= uint.max, "Stack size too large");
-    co_active(); // ensure main fibre initialized
+    auto owner = co_active();
 
     auto fdata = alloc!co_fibre_data(MemFlags.fast);
     if (!fdata) return null;
@@ -66,6 +68,7 @@ cothread_t co_create(size_t stack_size, coentry_t entry, void* data)
     fdata.user_data = data;
     fdata.stack_size = cast(uint)stack_size;
     fdata.coentry = entry;
+    fdata.owner = owner;
 
     UBaseType_t priority = uxTaskPriorityGet(null);
 

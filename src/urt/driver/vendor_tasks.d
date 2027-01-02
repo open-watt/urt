@@ -11,7 +11,7 @@ import urt.fibre : AwakenEvent, Fibre, ResumeHandler, yield;
 import urt.mem : strcmp;
 import urt.mem.alloc : alloc, free;
 import urt.mem.ring : RingBuffer;
-import urt.time : get_time, msecs;
+import urt.time : get_time, MonoTime, msecs;
 import urt.util : InPlace;
 
 nothrow @nogc:
@@ -24,6 +24,8 @@ else version (BekenNative)
 else version (BL618)
     enum bool tracks_tasks = true;
 else version (BL808_M0)
+    enum bool tracks_tasks = true;
+else version (AmebaD)
     enum bool tracks_tasks = true;
 else version (unittest)
     enum bool tracks_tasks = true;
@@ -91,6 +93,14 @@ ulong next_task_deadline()
             earliest = task.deadline;
     }
     return earliest;
+}
+
+/// `next_task_deadline` as the service deadline of a driver whose interrupts ask for a pass. MonoTime.init means none.
+static if (tracks_tasks)
+MonoTime tasks_due()
+{
+    const due = next_task_deadline();
+    return due == ulong.max ? MonoTime.init : due ? MonoTime(due) : get_time();
 }
 
 /// Returns whether any task ran, in which case another may now be ready.
@@ -485,7 +495,7 @@ unittest
     assert(find_task("high") && !find_task("none"));
 
     assert(next_task_deadline() == 0);
-    service_tasks();
+    assert(tasks_due() && service_tasks());
     assert(log[0 .. logged] == "ws");
     assert(next_task_deadline() == 0);
     service_tasks();
@@ -495,7 +505,7 @@ unittest
     for (uint i = 0; tasks && i < 100_000; ++i)
         service_tasks();
     assert(!tasks && timed_out);
-    assert(next_task_deadline() == ulong.max);
+    assert(next_task_deadline() == ulong.max && !tasks_due() && !service_tasks());
     assert(log[0 .. logged] == "wsWS");
 }
 

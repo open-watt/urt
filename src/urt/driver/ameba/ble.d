@@ -4,122 +4,119 @@ module urt.driver.ameba.ble;
 version (AmebaD):
 
 import core.volatile;
+import urt.driver.ameba.osdep : wake_radios;
 import urt.driver.ameba.wifi : radio_failed, radio_idle, radio_started, start_radio;
+import urt.driver.ameba.wlan_control : now_ms, wait_until;
 import urt.driver.ameba.wlan_power : hold_radio, RadioUser, release_radio;
 import urt.driver.ameba.wlan_station : wlan_netif;
 import urt.driver.ameba.wlan_wpa : adapter;
-import urt.driver.ble;
-import urt.driver.hci_host;
+import urt.driver.ble_hci;
 import urt.driver.irq : irq_critical, irq_handler_set, irq_line_disable, irq_line_enable;
-import urt.driver.vendor_tasks : service_tasks, task_create, task_sleep;
+import urt.driver.vendor_tasks : service_tasks, task_create, task_sleep, tasks_due, wait_for;
 import urt.log : log_error, log_info;
 import urt.mem.alloc : alloc, free;
-import urt.time : get_time, MonoTime, msecs;
+import urt.time : MonoTime;
 
 nothrow @nogc:
 
-enum uint num_ble = 1;
+enum uint num_ble_hci = 1;
+enum uint ble_hci_links = 4;
 
-bool ble_hw_open(uint port, ref const BLEConfig cfg)
+bool ble_hci_open(uint port, HciReady ready_)
 {
-    if (port || opened || !start_radio())
+    if (port || opened || !start_radio() || !task_create(&run, "ble", 8192, null, 6))
         return false;
-    // A fibre still turning the controller off carries on by turning it on again.
-    if (!running && !task_create(&run, "ble", 8192, null, 6))
-        return false;
-    running = true;
-    opened = true;
-    ++session;
+    ready = ready_;
+    running = opened = true;
     signal();
     return true;
 }
 
-bool ble_hw_starting(uint port)
-    => !port && opened && !ble_hw_failed(port) && !(up && host_ready);
-
-bool ble_hw_failed(uint port)
-    => !port && opened && (failed || (up && host_failed));
-
-bool ble_hw_stop(uint port)
+bool ble_hci_close(uint port)
 {
     if (port || !opened)
         return true;
     if (!stopping)
-        host_stop();
-    stopping = true;
-    up = false;
-    return !running;
+    {
+        stopping = true;
+        up = false;
+        signal();
+    }
+    if (running)
+        return false;
+    ready = null;
+    opened = stopping = failed = false;
+    // Tasks that this radio was running are now up to WLAN.
+    wake_radios();
+    return true;
 }
 
-void ble_hw_close(uint port)
+HciState ble_hci_state(uint port)
+    => failed ? HciState.failed : up ? HciState.running : HciState.starting;
+
+bool ble_hci_service(uint port, scope HciReceive receive)
 {
     if (port || !opened)
-        return;
-    ble_hw_stop(port);
-    opened = stopping = failed = false;
-}
-
-bool ble_hw_service(uint port, size_t budget)
-{
-    if (port || !opened || servicing)
         return false;
-    servicing = true;
-    scope(exit) servicing = false;
-    service_tasks();
-    for (; up && budget; --budget)
+    const ran = service_tasks();
+    for (uint budget = hci_batch; up && budget; --budget)
     {
         ubyte[64] chunk = void;
         const n = peek(chunk);
         if (!n)
             break;
-        rx_first = cast(uint)((rx_first + host_receive(chunk[0 .. n])) % rx.length);
+        rx_first = cast(uint)((rx_first + n) % rx.length);
+        foreach (b; chunk[0 .. n])
+        {
+            if (!reader.put(b))
+                continue;
+            const packet = reader.packet;
+            if (packet[0] == HciPacket.event && packet[1] == vendor_event)
+                share_report(packet[3 .. $]);
+            receive(packet);
+        }
     }
-    if (up)
-        host_service();
-    return up && rx_first != volatileLoad(&rx_last);
+    // What one task did may be what another waits for.
+    return ran || (up && rx_first != volatileLoad(&rx_last));
 }
 
-/// The controller's start and the WLAN driver's tasks need polling. Received data signals by itself.
-MonoTime ble_hw_service_deadline(uint port)
-    => opened ? get_time() + (up ? 20 : 2).msecs : MonoTime.init;
+MonoTime ble_hci_deadline(uint port)
+    => opened ? tasks_due() : MonoTime.init;
 
-void ble_hw_poll(uint port)
-{
-    ble_hw_service(port, 32);
-}
+bool ble_hci_send(uint port, const(ubyte)[] packet)
+    => up && uart_send(packet);
 
-mixin HciDriver!(opened, up);
+/// Scans less while WLAN is in use, at an interval that drifts past every beacon.
+HciScanTime ble_hci_scan_time(uint port, bool links_open)
+    => radio_idle ? HciScanTime.init : HciScanTime(130, 30);
 
-void ble_hw_set_ready_callback(BLEReadyCallback cb)
-{
-    ready = cb;
-}
-
-uint ble_hw_take_rx_drops(uint port)
+uint ble_hci_take_drops(uint port)
 {
     const n = rx_lost;
     rx_lost = 0;
-    return n + host_take_rx_drops();
+    return n;
 }
 
-private:
-
-__gshared BLEReadyCallback ready;
-__gshared bool opened, up, running, stopping, failed, servicing, coexisting;
-__gshared uint session;
-
-void signal()
+/// Asks the main loop to call ble_hci_service soon. Usable in an interrupt.
+package void signal()
 {
     if (ready)
         ready();
 }
 
-/// Whether the user still wants what the fibre started for `mine`.
-bool wanted(uint mine)
-    => opened && !stopping && session == mine;
+private:
+
+enum ubyte vendor_event = 0xff;
+
+__gshared HciReady ready;
+__gshared bool opened, up, running, stopping, failed, coexisting;
+__gshared HciReader reader;
+
+bool wanted()
+    => opened && !stopping;
 
 /// The controller says what it is doing with the radio, and the WLAN driver shares it accordingly.
-void vendor_event(const(ubyte)[] p)
+void share_report(const(ubyte)[] p)
 {
     enum ubyte coexistence_report = 0x25;
     if (p.length > 3 && p[0] == coexistence_report)
@@ -127,49 +124,42 @@ void vendor_event(const(ubyte)[] p)
 }
 
 /// The WLAN driver's own time slots either starve the clients of an access point, or repeat with our beacons
-/// and can hide those of the network a station has joined. So Bluetooth goes first, and scans less while WLAN is
-/// in use, at an interval that drifts past every beacon.
-void share_radio()
+/// and can hide those of the network a station has joined. So Bluetooth goes first.
+enum bluetooth_first = 2;
+
+bool goes_first()
 {
-    enum bluetooth_first = 2, slots_offset = 0x2278;
-    if (!up)
-        return;
-    if (radio_idle)
-        host_scan_limit(0, 0);
-    else
-        host_scan_limit(130, 30);
+    enum slots_offset = 0x2278;
     const slots = *cast(int**)(adapter(0) + slots_offset);
-    if (slots && *slots != bluetooth_first)
-        rtl8721d_pstdma_table(adapter(0), bluetooth_first);
+    return !slots || *slots == bluetooth_first;
 }
 
 extern(C) void run(void*)
 {
-    while (opened && !stopping && !failed)
+    enum int retry_ms = 100;
+    wait_for(-1, () => !wanted || radio_started || radio_failed);
+    const failure = !wanted ? null : radio_failed ? "the WLAN driver, which it depends on," : start_controller();
+    if (wanted && failure)
     {
-        const mine = session;
-        while (wanted(mine) && !radio_started && !radio_failed)
-            task_sleep(1);
-        const failure = !wanted(mine) ? null : radio_failed ? "the WLAN driver, which it depends on," : start_controller();
-        if (wanted(mine) && failure)
-        {
-            log_error("ble", "controller start failed at: ", failure);
-            failed = true;
-        }
-        else if (wanted(mine))
-        {
-            up = true;
-            host_start(&uart_send, &vendor_event);
-            while (wanted(mine) && !host_failed)
-            {
-                task_sleep(20);
-                share_radio();
-            }
-            failed = wanted(mine);
-        }
-        up = false;
-        stop_controller();
+        log_error("ble", "controller start failed at: ", failure);
+        failed = true;
     }
+    else if (wanted)
+    {
+        up = true;
+        while (wanted)
+        {
+            const alone = radio_idle;
+            signal(); // the scan time depends on it
+            if (!goes_first)
+                rtl8721d_pstdma_table(adapter(0), bluetooth_first);
+            // The driver has just refused if Bluetooth still does not go first.
+            const refused = !goes_first;
+            wait_for(refused ? retry_ms : -1, () => !wanted || radio_idle != alone || (!refused && !goes_first));
+        }
+    }
+    up = false;
+    stop_controller();
     running = false;
     signal();
 }
@@ -192,7 +182,6 @@ __gshared ubyte[0x20] logical;   // eFuse 0x190
 __gshared ubyte[19] factory;     // eFuse 0x120 and 0x1fd
 __gshared ubyte[19] physical;    // the same, with the calibration in use
 __gshared bool calibration_read;
-__gshared HciReader* reply;
 
 void set(uint address, uint bits, bool on)
 {
@@ -216,17 +205,6 @@ string start_controller()
     set(clock_enable, 1 << 24, true);
     task_sleep(5);
     uart_open();
-
-    auto memory = cast(ubyte[])alloc(HciReader.sizeof, 4);
-    if (!memory.ptr)
-        return "memory";
-    reply = cast(HciReader*)memory.ptr;
-    *reply = HciReader.init;
-    scope(exit)
-    {
-        reply = null;
-        free(memory);
-    }
 
     if (!calibrate())
         return "calibration";
@@ -288,19 +266,20 @@ bool command(ushort op, const(ubyte)[] data, out const(ubyte)[] result)
     const ubyte[4] header = [HciPacket.command, cast(ubyte)op, cast(ubyte)(op >> 8), cast(ubyte)data.length];
     p[0 .. 4] = header;
     p[4 .. 4 + data.length] = data[];
-    reply.clear();
+    reader.clear();
     if (!uart_send(p[0 .. 4 + data.length]))
         return false;
-    const start = get_time();
-    while (get_time() - start < 1000.msecs)
+    enum ulong answer_ms = 1000;
+    const end = now_ms() + answer_ms;
+    while (now_ms() < end)
     {
         ubyte[1] b = void;
         while (peek(b))
         {
             rx_first = (rx_first + 1) % rx.length;
-            if (!reply.put(b[0]))
+            if (!reader.put(b[0]))
                 continue;
-            const e = reply.packet;
+            const e = reader.packet;
             if (e.length >= 7 && e[1] == 0x0e && e[4] == (op & 0xff) && e[5] == op >> 8)
             {
                 result = e[7 .. $];
@@ -309,7 +288,7 @@ bool command(ushort op, const(ubyte)[] data, out const(ubyte)[] result)
         }
         if (!opened || stopping)
             return false;
-        task_sleep(1);
+        wait_until(end, () => rx_first != volatileLoad(&rx_last) || !opened || stopping);
     }
     return false;
 }
@@ -461,7 +440,7 @@ enum uint rx_irq = 1, tx_irq = 2, timeout_irq = 0x20;
 __gshared ubyte[2048] rx;
 __gshared ubyte[1024] tx;
 __gshared uint rx_first, rx_last, tx_first, tx_last, rx_lost;
-__gshared bool rx_paused;
+__gshared bool rx_paused, tx_refused;
 
 void uart_open()
 {
@@ -470,7 +449,7 @@ void uart_open()
     set(clock1_enable, 1 << 2, true);
     irq_line_disable(uart_irq);
     rx_first = rx_last = tx_first = tx_last = 0;
-    rx_paused = false;
+    rx_paused = tx_refused = false;
     Init i;
     UART_StructInit(&i);
     i.word = 1; // 8 bits
@@ -518,11 +497,14 @@ size_t peek(ubyte[] into)
 
 bool uart_send(const(ubyte)[] packet)
 {
-    if (tx.length - 1 - used(volatileLoad(&tx_first), tx_last, tx.length) < packet.length)
+    auto guard = irq_critical();
+    if (tx.length - 1 - used(tx_first, tx_last, tx.length) < packet.length)
+    {
+        tx_refused = true;
         return false;
+    }
     foreach (i, b; packet)
         tx[(tx_last + i) % tx.length] = b;
-    auto guard = irq_critical();
     tx_last = cast(uint)((tx_last + packet.length) % tx.length);
     write_reg(ier, read_reg(ier) | tx_irq);
     return true;
@@ -533,7 +515,7 @@ void uart_isr(uint)
     const status = read_reg(lsr);
     if (status & 2)
         ++rx_lost;
-    bool received;
+    bool news;
     while (read_reg(lsr) & 1)
     {
         const next = (rx_last + 1) % rx.length;
@@ -546,7 +528,7 @@ void uart_isr(uint)
         }
         rx[rx_last] = cast(ubyte)read_reg(data_reg);
         rx_last = cast(uint)next;
-        received = true;
+        news = true;
     }
     if ((read_reg(ier) & tx_irq) && (read_reg(lsr) & 0x20))
     {
@@ -558,9 +540,13 @@ void uart_isr(uint)
             tx_first = (tx_first + 1) % tx.length;
         }
         if (tx_first == tx_last)
+        {
             write_reg(ier, read_reg(ier) & ~tx_irq);
+            news |= tx_refused;     // the host sends it again
+            tx_refused = false;
+        }
     }
-    if (received && up)
+    if (news)
         signal();
 }
 

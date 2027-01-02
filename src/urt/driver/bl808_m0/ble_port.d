@@ -7,7 +7,7 @@ import core.volatile : volatileLoad, volatileStore;
 import urt.driver.bl808_m0.ble : controller_received;
 import urt.driver.bl808_m0.wifi : library_wake;
 import urt.driver.bl_common.identity : chip_mac_address;
-import urt.driver.hci_host : HciPacket;
+import urt.driver.ble_hci : HciPacket;
 import urt.driver.irq : irq_critical, irq_handler_set, irq_line_enable, irq_line_disable;
 import urt.driver.vendor_tasks;
 

@@ -1,21 +1,12 @@
 module urt.driver.ble;
 
 import urt.result : Result, InternalResult;
-import urt.time : MonoTime;
 import urt.uuid : GUID;
 
 version (Windows)
     public import urt.driver.windows.ble;
 else version (Espressif)
     public import urt.driver.esp32.ble;
-else version (AmebaD)
-    public import urt.driver.ameba.ble;
-else version (BekenNative)
-    public import urt.driver.bk7231.ble;
-else version (BL808_M0)
-    public import urt.driver.bl808_m0.ble;
-else version (BK7258)
-    public import urt.driver.bk7258.ble;
 else
     enum uint num_ble = 0;
 
@@ -270,39 +261,6 @@ void ble_close(ref BLE ble)
     else
         ble_hw_close(ble.port);
     ble.port = ubyte.max;
-}
-
-// Ends all activity. Keep calling ble_service until this returns true, then close the radio.
-bool ble_stop(ref BLE ble)
-{
-    static if (num_ble == 0)
-        assert(false, "no BLE on this platform");
-    else static if (__traits(compiles, ble_hw_stop(ble.port)))
-        return ble_hw_stop(ble.port);
-    else
-        return true;
-}
-
-// The radio is still starting, which ble_service carries on. Its address is known once this is false.
-bool ble_starting(ref BLE ble)
-{
-    static if (num_ble == 0)
-        assert(false, "no BLE on this platform");
-    else static if (__traits(compiles, ble_hw_starting(ble.port)))
-        return ble_hw_starting(ble.port);
-    else
-        return false;
-}
-
-// The radio could not start, or has stopped working. Closing and opening it tries again.
-bool ble_failed(ref BLE ble)
-{
-    static if (num_ble == 0)
-        assert(false, "no BLE on this platform");
-    else static if (__traits(compiles, ble_hw_failed(ble.port)))
-        return ble_hw_failed(ble.port);
-    else
-        return false;
 }
 
 // --- Scanning (central/observer role) ---
@@ -577,17 +535,6 @@ bool ble_service(ref BLE ble, size_t budget = 32)
     }
 }
 
-// When the backend next needs ble_service without a ready callback, or MonoTime.init if it does not.
-MonoTime ble_service_deadline(ref BLE ble)
-{
-    static if (num_ble == 0)
-        assert(false, "no BLE on this platform");
-    else static if (__traits(compiles, ble_hw_service_deadline(ble.port)))
-        return ble_hw_service_deadline(ble.port);
-    else
-        return MonoTime.init;
-}
-
 // Compatibility polling entry point. Bounded backends signal readiness again
 // when work remains.
 void ble_poll(ref BLE ble)
@@ -650,9 +597,7 @@ unittest
             assert(port.is_open);
             assert(port.port == p);
 
-            do
-                ble_poll(port);
-            while (!ble_stop(port));
+            ble_poll(port);
             ble_close(port);
             assert(!port.is_open);
         }

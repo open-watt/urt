@@ -8,8 +8,7 @@ module urt.driver.bk7258.osdep;
 import urt.driver.baremetal.heap : c_free = free, c_malloc = malloc, c_calloc = calloc, c_realloc = realloc;
 import urt.driver.bk7258 : SysReg, sys_read, sys_write;
 import urt.driver.bk7258.adc : sampler_read, sampler_start, sampler_stop;
-import urt.driver.bk7258.ble : ble_signal = signal;
-import urt.driver.bk7258.wifi : signal;
+import urt.driver.bk7258.wake : wake_radios;
 import urt.driver.bk7258.wlan_link : mac_address;
 import urt.driver.irq : irq_global_disable, irq_global_set, irq_handler_set, irq_line_disable, irq_line_enable, irq_critical;
 import urt.driver.timer : TimerRequest, oneshot_set, timer_cancel;
@@ -35,6 +34,7 @@ int rtos_create_thread(size_t* handle, ubyte priority, const(char)* name, Thread
         return failed;
     // The vendor numbers priorities downwards from 0, the most urgent.
     auto task = task_create(entry, name, stack_bytes, context, 9 - (priority > 9 ? 9 : priority));
+    wake_from_outside();
     if (handle)
         *handle = task_token(task);
     return task ? ok : failed;
@@ -145,7 +145,7 @@ int rtos_set_semaphore(Semaphore** sem)
 {
     if (!*sem || !semaphore_signal(*sem))
         return failed;
-    wake_from_interrupt();
+    wake_from_outside();
     return ok;
 }
 
@@ -613,7 +613,7 @@ int queue_push(Queue** queue, void* message, uint timeout, bool front)
 {
     if (!*queue || !queue_write(*queue, message, wait_ms(timeout), !may_wait(), front))
         return failed;
-    wake_from_interrupt();
+    wake_from_outside();
     return ok;
 }
 
@@ -627,17 +627,12 @@ bool in_interrupt()
     return exception != 0;
 }
 
-void wake()
+// Whatever a task does is followed by another pass, so only interrupts and the main loop have to ask for one. The next
+// beacon is lost unless the MAC's task has it ready in time.
+void wake_from_outside()
 {
-    signal();
-    ble_signal();
-}
-
-// The next beacon is lost unless the MAC's task has it ready in time, so the main loop must not finish its sleep first.
-void wake_from_interrupt()
-{
-    if (in_interrupt())
-        wake();
+    if (!may_wait())
+        wake_radios();
 }
 
 // Above the libraries' own threads, so expiries are delivered before the work they gate.
@@ -760,7 +755,7 @@ void expired(void* context)
         timer.next_due = due_head;
         due_head = timer;
     }
-    wake();
+    wake_radios();
 }
 
 VendorTimer* take_due()

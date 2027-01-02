@@ -14,13 +14,16 @@ import urt.driver.ameba.wlan_glue : WlanEvent, wlan_event_handler;
 import urt.driver.ameba.wlan_packets : deliver_rx, link_changed, set_rx, take_drops, wlan_tx;
 import urt.driver.ameba.wlan_sta;
 import urt.driver.ameba.wlan_station : start_wlan, wlan_netif;
-import urt.driver.vendor_tasks : service_tasks, task_create;
+import urt.driver.vendor_tasks : service_tasks, task_create, tasks_due;
 import urt.driver.wifi;
 import urt.log : log_error;
-import urt.time : get_time, MonoTime, msecs;
+import urt.time : MonoTime;
 
 version (AmebaD)
+{
+    import urt.driver.ameba.osdep : wake_radios;
     import urt.driver.ameba.wlan_monitor;
+}
 else
     import urt.driver.ameba.wlan_model;
 
@@ -72,6 +75,7 @@ bool wifi_hw_stop(ubyte port)
     set_rx(null, null);
     monitor_set(null);
     rx = null;
+    signal();
     return startup != Startup.pending && !ap_busy() && !sta_busy() && !monitor_busy();
 }
 
@@ -83,6 +87,9 @@ void wifi_hw_close(ubyte port)
     wifi_hw_stop(port);
     opened = false;
     events_used = 0;
+    // Tasks that this radio was running are now up to Bluetooth.
+    version (AmebaD)
+        wake_radios();
 }
 
 /// The access point works on 2.4 GHz only, and shares the station's channel.
@@ -92,6 +99,7 @@ bool wifi_hw_set_mode(ubyte port, WifiMode mode)
     if (port || !opened || startup == Startup.failed || stuck || (ap && band == WifiBand._5ghz))
         return false;
     set_modes(mode == WifiMode.sta || mode == WifiMode.apsta, ap);
+    signal();
     return true;
 }
 
@@ -128,10 +136,10 @@ bool wifi_hw_service(ubyte port, size_t budget)
         return false;
     servicing = true;
     scope(exit) servicing = false;
-    service_tasks();
-    sta_check();
     if (usable)
         monitor_service(!want_sta && !want_ap);
+    const ran = service_tasks();
+    sta_check();
     while (events_used && budget)
     {
         // Copy the payload, which must outlive a callback that closes the radio.
@@ -143,12 +151,13 @@ bool wifi_hw_service(ubyte port, size_t budget)
         event_handler(Wifi(0), item.event, item.event == WifiEvent.sta_disconnected ? cast(const(void)*)&info :
             item.peer ? item.mac.ptr : null);
     }
-    return events_used || (opened && deliver_rx(budget)) || (opened && deliver_raw(budget));
+    const more = events_used || (opened && deliver_rx(budget)) || (opened && deliver_raw(budget));
+    // What one task did may be what another waits for.
+    return more || (opened && ran);
 }
 
-// The cooperative SDK tasks also need polling while waiting on timers or IRQs.
 MonoTime wifi_hw_service_deadline(ubyte port)
-    => !port && opened && (startup == Startup.pending || startup == Startup.done) ? get_time() + 2.msecs : MonoTime.init;
+    => !port && opened ? tasks_due() : MonoTime.init;
 
 bool wifi_hw_tx(ubyte port, WifiVif vif, const(ubyte)[] frame)
 {
@@ -195,6 +204,7 @@ bool wifi_hw_sta_disconnect(ubyte port)
     if (port || !opened || !want_sta)
         return false;
     sta_end();
+    signal();
     return true;
 }
 
@@ -227,8 +237,10 @@ bool wifi_hw_raw_tx(ubyte port, const(ubyte)[] frame)
 
 void wifi_hw_set_raw_rx_callback(ubyte port, WifiRawRxCallback cb)
 {
-    if (!port && opened)
-        monitor_set(cb);
+    if (port || !opened)
+        return;
+    monitor_set(cb);
+    signal();
 }
 
 uint wifi_hw_take_raw_rx_drops(ubyte port)
@@ -241,6 +253,7 @@ bool wifi_hw_set_channel(ubyte port, ubyte channel)
         return false;
     home_channel = channel;
     monitor_tune(channel);
+    signal();
     return true;
 }
 
@@ -258,6 +271,13 @@ bool start_radio()
     if (startup == Startup.idle && task_create(&start, "wlan-start", 8192, null, 6))
         startup = Startup.pending;
     return startup == Startup.pending || startup == Startup.done;
+}
+
+/// Asks the main loop to call wifi_hw_service soon. Usable in an interrupt.
+package void signal()
+{
+    if (ready)
+        ready();
 }
 
 private:
@@ -344,12 +364,6 @@ void sta_notice(WifiEvent event, string reason)
 void ap_notice(WifiEvent event, const(ubyte)[] peer)
 {
     enqueue(event, peer);
-}
-
-void signal()
-{
-    if (ready)
-        ready();
 }
 
 void enqueue(WifiEvent event, const(ubyte)[] peer = null)

@@ -8,7 +8,7 @@ import urt.driver.bk7258.wlan_ap : ap_bridging, ap_receive, ap_transmit;
 import urt.driver.bk7258.wlan_monitor : await_monitor;
 import urt.driver.bk7258.wlan_sta : sta_bridging, sta_ignores, sta_receive, sta_transmit;
 import urt.driver.four_address : announcement;
-import urt.driver.vendor_tasks : task_sleep;
+import urt.driver.vendor_tasks : wait_for;
 import urt.driver.wifi;
 import urt.mem : memcpy;
 import urt.mem.pagepool : Page, page_alloc, page_free;
@@ -177,7 +177,7 @@ bool scan_available()
 /// Scans for one network, or for any. One scan runs at a time. The outcome is in `each_network` until the next scan.
 bool scan(const(char)[] name, ubyte channel, WifiBand band)
 {
-    enum ulong scan_ms = 8_000, cancel_ms = 6_000, stray_ms = 1_000;
+    enum uint scan_ms = 8_000, cancel_ms = 6_000, stray_ms = 1_000;
     await_scan();
     scanning = true;
     await_monitor();
@@ -318,12 +318,11 @@ bool open_interface(WifiVif vif, scope bool delegate() nothrow @nogc wanted)
     // The station and the second access point share an address. The other one may still be opening or closing.
     if (vif != WifiVif.ap)
     {
-        while (shared_by != no_vif && shared_by != vif)
-        {
-            task_sleep(2);
-            if (!wanted())
-                return false;
-        }
+        bool free()
+            => shared_by == no_vif || shared_by == vif;
+        wait_for(-1, () => free() || !wanted());
+        if (!free())
+            return false;
         shared_by = vif;
     }
     await_scan();
@@ -458,8 +457,7 @@ extern(C) int bk7258_wlan_send(ubyte vif, ubyte peer, const(ubyte)* frame, ushor
 
 void await_scan()
 {
-    while (scanning || changing)
-        task_sleep(10);
+    wait_for(-1, () => !scanning && !changing);
 }
 
 /// Whether a frame comes from an address that DHCP or the user has assigned. DHCP itself asks from 0.0.0.0.
@@ -474,13 +472,8 @@ bool names_sender(const(ubyte)[] frame)
     return type == 0x86dd && frame.length >= 38 && frame[22] && frame[22] != link_local;
 }
 
-bool scan_ends_within(ulong ms)
-{
-    for (const begun = now_ms(); !scan_ended; task_sleep(5))
-        if (now_ms() - begun > ms)
-            return false;
-    return true;
-}
+bool scan_ends_within(uint ms)
+    => wait_for(ms, () => scan_ended);
 
 // Runs in a vendor task, whose stack is too small for the network stack.
 void receive(uint vif, Page* pages)

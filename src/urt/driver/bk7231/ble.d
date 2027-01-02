@@ -6,25 +6,23 @@ version (BekenNative):
 
 import urt.driver.bk7231.h4;
 import urt.driver.bk7231.wifi : prepare_controller, radio_idle, wifi_servicing_radio;
-import urt.driver.ble;
-import urt.driver.hci_host;
+import urt.driver.ble_hci;
 import urt.driver.irq : irq_critical, irq_handler_set, irq_line_enable, irq_line_disable;
-import urt.time : get_time, MonoTime, msecs, seconds;
+import urt.time : get_time, MonoTime, seconds;
 
 nothrow @nogc:
 
-enum uint num_ble = 1;
+enum uint num_ble_hci = 1;
 
-mixin HciDriver!(opened, up);
-
-// The vendor controller library has no initiator.
+// The BK7231N's controller can only scan. It cannot start a connection, and it stops scanning when it advertises.
 version (BK7231N)
-    bool ble_hw_connect(uint port, ref const ubyte[6] peer, BLEAddrType type, ref const BLEConnConfig cfg)
-        => false;
+    enum uint ble_hci_links = 0;
+else
+    enum uint ble_hci_links = 4;
 
-bool ble_hw_open(uint port, ref const BLEConfig cfg)
+bool ble_hci_open(uint port, HciReady ready_)
 {
-    if (port || opened || servicing)
+    if (port || opened)
         return false;
     {
         auto guard = irq_critical();
@@ -46,21 +44,16 @@ bool ble_hw_open(uint port, ref const BLEConfig cfg)
         irq_line_disable(ble);
         controller_priorities();
     }
+    ready = ready_;
     failed = false;
     opened = true;
-    reset.clear();
+    reader.clear();
     open_transport(&signal);
     until = get_time();
     return true;
 }
 
-bool ble_hw_starting(uint port)
-    => !port && opened && !ble_hw_failed(port) && !(up && host_ready);
-
-bool ble_hw_failed(uint port)
-    => !port && opened && (failed || transport_failed() || (up && host_failed));
-
-bool ble_hw_stop(uint port)
+bool ble_hci_close(uint port)
 {
     if (port || !opened)
         return true;
@@ -72,7 +65,7 @@ bool ble_hw_stop(uint port)
         irq_handler_set(ble, null);
         opened = up = false;
     }
-    host_stop();
+    ready = null;
     close_transport();
     if (started)
     {
@@ -82,21 +75,13 @@ bool ble_hw_stop(uint port)
     return true;
 }
 
-void ble_hw_close(uint port)
-{
-    if (!port)
-    {
-        ble_hw_stop(port);
-        ready = null;
-    }
-}
+HciState ble_hci_state(uint port)
+    => failed || transport_failed() ? HciState.failed : up ? HciState.running : HciState.starting;
 
-bool ble_hw_service(uint port, size_t budget)
+bool ble_hci_service(uint port, scope HciReceive receive)
 {
-    if (port || !opened || servicing || !budget || ble_hw_failed(port))
+    if (port || !opened || ble_hci_state(port) == HciState.failed)
         return false;
-    servicing = true;
-    scope (exit) servicing = false;
     if (!started)
     {
         if (!prepare_controller() || !reserve_heaps())
@@ -119,80 +104,85 @@ bool ble_hw_service(uint port, size_t budget)
         }
         until = get_time() + 4.seconds;
     }
+    bool again;
     if (!wifi_servicing_radio())
     {
         import urt.driver.bk7231.osdep : service_radio_timer;
         import urt.driver.vendor_tasks : service_tasks;
         service_radio_timer(get_time());
-        service_tasks();
+        again = service_tasks();
     }
     if (!up && get_time() >= until)
     {
         failed = true;
         return false;
     }
+    void consume(const(ubyte)[] bytes)
+    {
+        foreach (value; bytes)
+        {
+            if (!reader.put(value))
+                continue;
+            const packet = reader.packet;
+            if (up)
+            {
+                const handle = closed_link(packet);
+                if (handle != ushort.max)
+                    forget_packets(handle);
+                receive(packet);
+            }
+            else if (packet.length == 7 && packet[1] == 14 && packet[4] == 3 && packet[5] == 12)
+            {
+                up = !packet[6] && packet[3];
+                failed = !up;
+            }
+        }
+    }
+    uint budget = hci_batch;
     rwip_schedule();
-    while (budget && opened && !failed && service_transport(&receive_packet))
+    while (budget && !failed && service_transport(&consume))
     {
         --budget;
-        if (opened && !failed)
-            rwip_schedule();
+        rwip_schedule();
     }
-    if (up)
-    {
-        // Scanning all the time would starve links and Wi-Fi. This interval drifts past every beacon.
-        if (radio_idle && !host_has_links)
-            host_scan_limit(0, 0);
-        else
-            host_scan_limit(130, 30);
-        host_service();
-        until = get_time() + 100.msecs;
-    }
-    return opened && !failed && !budget;
+    return !failed && (again || !budget);
 }
 
-MonoTime ble_hw_service_deadline(uint port)
+MonoTime ble_hci_deadline(uint port)
 {
-    if (port || !opened || ble_hw_failed(port))
+    if (port || !opened || ble_hci_state(port) == HciState.failed)
         return MonoTime.init;
-    // Hardware completion comes from FIQ. A slow check bounds stalled
-    // commands even when the controller has stopped signalling.
+    auto next = up ? MonoTime.init : until;
     if (!wifi_servicing_radio())
     {
         import urt.driver.bk7231.osdep : radio_deadline;
-        import urt.driver.vendor_tasks : next_task_deadline;
-        auto next = radio_deadline();
-        immutable task = next_task_deadline();
-        if (task < until.ticks && (!next || task < next.ticks))
-            return task ? MonoTime(task) : get_time();
-        if (next && next < until)
-            return next;
+        import urt.driver.vendor_tasks : tasks_due;
+        const timer = radio_deadline(), tasks = tasks_due();
+        if (timer && (!next || timer < next))
+            next = timer;
+        if (tasks && (!next || tasks < next))
+            next = tasks;
     }
-    return until;
+    return next;
 }
 
-void ble_hw_poll(uint port)
-{
-    ble_hw_service(port, 32);
-}
+bool ble_hci_send(uint port, const(ubyte)[] packet)
+    => up && send_packet(packet);
 
-void ble_hw_set_ready_callback(BLEReadyCallback cb)
-{
-    ready = cb;
-    if (opened)
-        signal();
-}
+/// Scanning all the time would starve links and Wi-Fi. The longer interval drifts past every beacon.
+HciScanTime ble_hci_scan_time(uint port, bool links_open)
+    => radio_idle && !links_open ? HciScanTime.init : HciScanTime(130, 30);
 
-uint ble_hw_take_rx_drops(uint port)
-    => host_take_rx_drops();
+uint ble_hci_take_drops(uint port)
+    => 0;
 
 private:
 
 enum uint btdm = 29, ble = 30;
-__gshared BLEReadyCallback ready;
-__gshared bool opened, up, failed, servicing, started;
+__gshared HciReady ready;
+__gshared bool opened, up, failed, started;
 __gshared MonoTime until;
-__gshared HciReader reset;
+__gshared HciReader reader;
 
 extern(C)
 {
@@ -231,29 +221,6 @@ void interrupt(uint line)
     else
         rwble_isr();
     signal();
-}
-
-size_t receive_packet(const(ubyte)[] bytes)
-{
-    if (up)
-        return host_receive(bytes);
-    foreach (i, value; bytes)
-    {
-        if (!reset.put(value))
-            continue;
-        auto event = reset.packet;
-        if (event.length == 7 && event[0] == 4 && event[1] == 14 && event[4] == 3 && event[5] == 12)
-        {
-            failed = event[6] != 0 || !event[3];
-            if (!failed)
-            {
-                up = true;
-                host_start(&send_packet, null, &forget_packets);
-            }
-            return i + 1;
-        }
-    }
-    return bytes.length;
 }
 
 // The controller calls the application entry point after bringing up H4.

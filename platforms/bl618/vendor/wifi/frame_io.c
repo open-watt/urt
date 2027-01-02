@@ -2,7 +2,6 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
-#include "include/wifi_mgmr_ext.h"
 
 /* Only the ABI used by libwifi6's net_al.o. RX descriptors belong to the
  * radio. TX descriptors live in the headroom requested by net_buf_tx_alloc.
@@ -408,16 +407,4 @@ int __wrap_fhost_tx_start(struct radio_interface *iface, struct pbuf *frame, sen
         sent(frame, 0, context);
     pbuf_free(frame);
     return 0;
-}
-
-/* Retain only diagnostic codes. The SDK structure also contains the passphrase. */
-int bl618_sta_failure(uint16_t *status, uint16_t *reason)
-{
-    wifi_mgmr_connect_ind_stat_info_t info;
-    int result = wifi_mgmr_sta_connect_ind_stat_get(&info);
-    if (result == 0) {
-        *status = info.status_code;
-        *reason = info.reason_code;
-    }
-    return result;
 }

@@ -72,13 +72,7 @@ extern(C) void _crash_handler(size_t* regs, size_t mcause, size_t mepc, size_t m
     import urt.driver.reset : reset_record_crash;
     reset_record_crash();
 
-    version (BL618WifiTrace)
-    {
-        import urt.driver.bl618.wifi_trace : trace_exception;
-        trace_exception();
-    }
-    else
-        report_exception(regs, mcause, mepc, mtval);
+    report_exception(regs, mcause, mepc, mtval);
 }
 
 private void report_exception(size_t* regs, size_t mcause, size_t mepc, size_t mtval) @nogc nothrow

@@ -3,6 +3,7 @@
  * D0 has no image of its own in flash. M0 carries it deflated after the end of the M0
  * image and inflates each load segment straight to its run address, then starts D0 at
  * the ELF entry. Nothing is copied at boot; start.S only zeroes .bss and .tbss.
+ * Build and flash both cores together: the messages between them in XRAM carry no version.
  *
  *   PSRAM:   0x50100000, 60MB  (.text .. .data, then .bss and the heap)
  *   SRAM:    0x3eff8000, 64KB  (.got + fast data and rodata + .tdata/.tbss + stack)

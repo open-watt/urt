@@ -6,7 +6,7 @@ import urt.result;
 // is available, on the software cipher at the bottom of this module.
 version (MbedTLS)      version = AesLib;
 else version (Windows) version = AesLib;
-version (AesLib) { version (unittest) version = AesSw; }
+version (AesLib) version = AesSw;
 else                   version = AesSw;
 
 version (MbedTLS)
@@ -202,7 +202,7 @@ Result aes_gcm_decrypt(const(ubyte)[] key,
 // Each direction is instantiated by itself, so a build links only what it uses.
 package Result with_aes_key(bool decrypt, alias use)(const(ubyte)[] key)
 {
-    version (MbedTLS)
+    version (none)
     {
         import urt.internal.mbedtls;
 
@@ -217,7 +217,7 @@ package Result with_aes_key(bool decrypt, alias use)(const(ubyte)[] key)
             return InternalResult.failed;
         return use(AesKey!decrypt(&ctx));
     }
-    else version (Windows)
+    else version (none)
     {
         BCRYPT_ALG_HANDLE alg;
         NTSTATUS status = BCryptOpenAlgorithmProvider(&alg, BCRYPT_AES_ALGORITHM.ptr, null, 0);
@@ -251,9 +251,9 @@ package struct AesKey(bool decrypt)
 nothrow @nogc:
     Result crypt(ref const ubyte[16] input, ref ubyte[16] output)
     {
-        version (MbedTLS)
+        version (none)
             return urt_aes_crypt(_key, decrypt, input.ptr, output.ptr) == 0 ? Result.success : InternalResult.failed;
-        else version (Windows)
+        else version (none)
         {
             static if (decrypt)
                 alias transform = BCryptDecrypt;
@@ -274,12 +274,12 @@ nothrow @nogc:
     }
 
 private:
-    version (MbedTLS)
+    version (none)
     {
         import urt.internal.mbedtls : urt_aes_context, urt_aes_crypt;
         urt_aes_context* _key;
     }
-    else version (Windows)
+    else version (none)
         BCRYPT_KEY_HANDLE _key;
     else
         const(AesSw)* _key;

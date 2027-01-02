@@ -77,11 +77,15 @@ struct RadioBoot
     }
 
     // A stopped radio has no clock, and touching its registers then stalls the CPU.
-    bool powered() const => step >= Step.initialise && step <= Step.running;
+    bool powered() const
+        => step >= Step.initialise && step <= Step.running;
 
-    uint ht_ability() const => service[22];
-    uint vht_ability() const => service[23];
-    uint chains() const => service[21];
+    uint ht_ability() const
+        => service[22];
+    uint vht_ability() const
+        => service[23];
+    uint chains() const
+        => service[21];
 
     // Queues one firmware command. Commands leave in order, as fast as the firmware grants credits.
     bool command(uint id, scope const(uint)[] words)
@@ -234,7 +238,8 @@ struct RadioBoot
     }
 
     // How many frames the radio can still take in before the link layer gives some back.
-    uint receive_room() const => receive_buffers - _held;
+    uint receive_room() const
+        => receive_buffers - _held;
 
     // The firmware fetches the beacon itself, some time after it takes the command.
     void beacon(uint vdev, scope const(ubyte)[] frame, bool group_waiting)
@@ -277,11 +282,14 @@ struct RadioBoot
         mask_interrupts();
     }
 
-    uint transmit_pending() const => _transmit_used;
+    uint transmit_pending() const
+        => _transmit_used;
 
-    bool settled() const => step == Step.idle || step == Step.stopped || step == Step.failed;
+    bool settled() const
+        => step == Step.idle || step == Step.stopped || step == Step.failed;
 
-    bool reusable() const => settled && !_memory;
+    bool reusable() const
+        => settled && !_memory;
 
     // A cold core must reach release before it can be halted.
     void stop()
@@ -920,7 +928,8 @@ private:
     enum uint link_word = 0;
     enum uint undecrypted = 1 << 29 | 1 << 28 | 1 << 27 | 1 << 17 | 1 << 16 | 1 << 13, damaged = 1 << 30, unknown_sender = 1 << 3, not_data = 1 << 9 | 1 << 8 | 1 << 7;
 
-    static uint padding(uint* buffer) => volatileLoad(buffer + 18) >> 10 & 7;
+    static uint padding(uint* buffer)
+        => volatileLoad(buffer + 18) >> 10 & 7;
 
     void post_receive(uint item)
     {
@@ -1000,10 +1009,14 @@ private:
         _memory = null;
     }
 
-    uint gcc_block() const => gcc + 0x1_f000 + _radio * 0x1000;
-    uint radio_base() const => 0x0a00_0000 + _radio * 0x80_0000;
-    uint halt_request() const => tcsr + 0x5_2000 + _radio * 0x10;
-    uint ce(uint pipe) const => radio_base + 0x4_a000 + pipe * 0x400;
+    uint gcc_block() const
+        => gcc + 0x1_f000 + _radio * 0x1000;
+    uint radio_base() const
+        => 0x0a00_0000 + _radio * 0x80_0000;
+    uint halt_request() const
+        => tcsr + 0x5_2000 + _radio * 0x10;
+    uint ce(uint pipe) const
+        => radio_base + 0x4_a000 + pipe * 0x400;
 
     uint next(Step value)
     {
@@ -1232,8 +1245,10 @@ struct Pipe
         write(_registers + 0x40, _destination_write);
     }
 
-    uint pending() const => (_source_write - read(_registers + 0x44)) & (entries - 1);
-    bool sent() const => !pending();
+    uint pending() const
+        => (_source_write - read(_registers + 0x44)) & (entries - 1);
+    bool sent() const
+        => !pending();
 
     bool received(out uint length)
     {
@@ -1309,14 +1324,18 @@ void release(ubyte[] memory)
     free(cast(void[])memory);
 }
 
-uint address(const void* pointer) => cast(uint)pointer;
+uint address(const void* pointer)
+    => cast(uint)pointer;
 
-uint read(uint register) => volatileLoad(cast(uint*)register);
+uint read(uint register)
+    => volatileLoad(cast(uint*)register);
 
 void write(uint register, uint value)
 {
     volatileStore(cast(uint*)register, value);
 }
 
-void set(uint register, uint bits) => write(register, read(register) | bits);
-void clear(uint register, uint bits) => write(register, read(register) & ~bits);
+void set(uint register, uint bits)
+    => write(register, read(register) | bits);
+void clear(uint register, uint bits)
+    => write(register, read(register) & ~bits);

@@ -114,7 +114,8 @@ struct RadioLoader
         return true;
     }
 
-    bool finished() const => _stage == Stage.finished;
+    bool finished() const
+        => _stage == Stage.finished;
 
     // Returns the message length, or zero when the firmware has been started. reply is the expected response length.
     size_t next(ref ubyte[max_message] message, out size_t reply)

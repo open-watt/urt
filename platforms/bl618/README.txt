@@ -40,7 +40,10 @@ Outputs (in bin/bl618_unittest/):
 
 Toolchain required: ldc, gcc-riscv64-unknown-elf, picolibc-riscv64-unknown-elf.
 Linker script: third_party/urt/platforms/bl618/bl618.ld (uses flash XIP from
-0xA0000000, OCRAM at 0x22020000, DTCM at 0x20000000).
+0xA0000000 and 320 KiB of OCRAM at 0x62FC0000). The heap uses the normal
+memory window for stacks and general allocations. Only MemFlags.dma maps
+whole cache lines through the uncached alias at 0x22FC0000. Unaligned
+word accesses there can trap, including string copies on a fibre stack.
 
 Flash
 -----
@@ -60,7 +63,7 @@ variant of the same die, the tool only knows the bl616 family identifier.
 Console
 -------
 
-UART0 on the default pins (GPIO14 TX, GPIO15 RX on the M0P Dock, exposed
+UART0 on the default pins (GPIO23 TX, GPIO22 RX on the M0P Dock, exposed
 on the onboard USB-serial bridge). 2 Mbaud, 8N1. The unittest harness
 prints test results to stdout, then halts; tap RESET to re-run.
 

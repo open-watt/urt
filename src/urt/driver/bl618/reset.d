@@ -5,6 +5,7 @@ version (BL618):
 import core.volatile : volatileLoad, volatileStore;
 
 import urt.attribute : critical;
+import urt.driver.bl808.watchdog : wdt_stop;
 import urt.driver.reset : ResetCause, ResetMark, reset_record_mark;
 
 nothrow @nogc:
@@ -52,6 +53,7 @@ private:
     alias ResetFn = extern(C) int function() nothrow @nogc;
     if (download)
     {
+        wdt_stop();
         // Match the BL616/BL618 SDK's interface reboot sequence before invoking ROM POR.
         alias DelayFn = extern(C) int function(uint) nothrow @nogc;
         alias PeripheralResetFn = extern(C) int function(uint) nothrow @nogc;

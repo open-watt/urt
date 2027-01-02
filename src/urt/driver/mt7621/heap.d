@@ -12,7 +12,8 @@ enum MemFlags c_heap_flags = MemFlags.none;
 immutable HeapRegion[1] heap_regions = [HeapRegion(&__heap_start, &__heap_end, "RAM")];
 immutable ubyte[8] pool_by_flags;
 
-import urt.driver.mt7621.cache : cache_line, cached_alias, dcache_writeback_invalidate, kseg1_bit;
+public import urt.driver.mt7621.cache : cached_alias, is_uncached;
+import urt.driver.mt7621.cache : cache_line, dcache_writeback_invalidate, kseg1_bit;
 
 enum dma_granule = cache_line;
 void* dma_map(void* ptr, size_t size)
@@ -31,7 +32,6 @@ private extern(C) extern immutable(ubyte) __heap_start, __heap_end;
 
 unittest
 {
-    import urt.driver.mt7621.cache : is_uncached;
     import urt.mem.alloc : alloc, default_alignment, free, realloc;
 
     void[] a = alloc(40, MemFlags.dma);

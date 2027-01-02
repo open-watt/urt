@@ -253,7 +253,8 @@ const(ubyte)[] channels(uint port) pure
     return port ? high_channels[] : low_channels[];
 }
 
-bool needs_radar_check(uint number) pure => number >= 52 && number <= 144;
+bool needs_radar_check(uint number) pure
+    => number >= 52 && number <= 144;
 
 // Zero for a channel that this radio does not have.
 uint frequency(uint port, uint number) pure
@@ -329,13 +330,18 @@ unittest
         bool running, settled, crowded;
         string error;
 
-        bool open(ref const RadioSettings, RadioEvents) => true;
-        ubyte[6] address(uint) const => typeof(return).init;
-        bool start() => true;
+        bool open(ref const RadioSettings, RadioEvents)
+            => true;
+        ubyte[6] address(uint) const
+            => typeof(return).init;
+        bool start()
+            => true;
         void stop() {}
-        uint advance() => 1;
+        uint advance()
+            => 1;
         void set_power(int) {}
-        Ability ability() const => Ability.init;
+        Ability ability() const
+            => Ability.init;
         void create_link(uint) {}
         void start_link(uint, ref const LinkSettings) {}
         void stop_link(uint) {}
@@ -346,14 +352,18 @@ unittest
         void remove_peer(uint, ref const ubyte[6]) {}
         void set_peer(uint, ref const ubyte[6], uint, uint, scope const(ubyte)[], ref const Ability, WifiBandwidth, bool) {}
         void authorise(uint, ref const ubyte[6]) {}
-        bool install_key(uint, ref const ubyte[6], uint, bool, scope const(ubyte)[]) => true;
-        int transmit(uint, scope const(ubyte)[], Encapsulation, bool, uint) => -1;
-        uint transmit_pending() const => 0;
+        bool install_key(uint, ref const ubyte[6], uint, bool, scope const(ubyte)[])
+            => true;
+        int transmit(uint, scope const(ubyte)[], Encapsulation, bool, uint)
+            => -1;
+        uint transmit_pending() const
+            => 0;
         void describe(uint, ref Received) {}
         void header(uint, ref ubyte[32]) {}
         void unpack(uint, scope void delegate(const(ubyte)[]) nothrow @nogc) {}
         void recycle(uint) {}
-        bool start_scan(ref const WifiScanConfig) => true;
+        bool start_scan(ref const WifiScanConfig)
+            => true;
         void stop_scan() {}
     }
     static assert(check_radio!Complete);
@@ -363,7 +373,8 @@ unittest
         Complete base;
         alias base this;
         @disable void stop_scan();
-        int transmit(uint, scope const(ubyte)[]) nothrow @nogc => -1;
+        int transmit(uint, scope const(ubyte)[]) nothrow @nogc
+            => -1;
         enum string clients = "many";
     }
     static assert(!provides!(Lacking, "transmit") && !declares!(Lacking, "clients"));

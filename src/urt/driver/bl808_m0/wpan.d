@@ -229,7 +229,8 @@ enum ubyte fcf_ack_request = 1 << 5, fcf_version = 3 << 4, fcf_version_2015 = 2 
 enum uint ack_start = 6;            // after the end of the frame it answers
 enum uint longest_frame = 280;      // with some to spare
 enum uint longest_exchange = 300;   // a frame and its acknowledgement
-enum uint wifi_turn = 312, turn = 500;
+extern(C) __gshared uint trial_wifi_turn = 312, trial_turn = 500, trial_spread = 127;
+alias wifi_turn = trial_wifi_turn, turn = trial_turn;
 
 enum Reg : uint
 {
@@ -411,7 +412,7 @@ void take_turn()
     {
         // Turns of a fixed length would fall in step with a device that sends at regular times, and never hear it.
         random = random * 1_103_515_245 + 12_345;
-        length = wifi_turn + (random >> 16 & 127);
+        length = wifi_turn + (random >> 16 & trial_spread);
     }
     set_alarm(length);
 }

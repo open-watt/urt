@@ -2,16 +2,17 @@
 /// calibrates it.
 module urt.driver.bk7258.ble;
 
+import urt.driver.bk7258.wake : Radio, set_wake, wake_radios;
 import urt.driver.bk7258.wifi : radio_failed, radio_idle, radio_started, start_radio;
 import urt.driver.bk7258.wlan_link : Frames;
 import urt.driver.bk7258.wpan : bluetooth_stopped, wpan_active;
 import urt.driver.ble;
 import urt.driver.hci_host;
-import urt.driver.vendor_tasks : service_tasks, task_create, task_sleep;
+import urt.driver.vendor_tasks : service_tasks, task_create, tasks_due, wait_for;
 import urt.log : log_error, log_info;
 import urt.mem : memcpy;
 import urt.mem.pagepool : page_alloc, page_free;
-import urt.time : get_time, MonoTime, msecs;
+import urt.time : MonoTime;
 
 nothrow @nogc:
 
@@ -45,6 +46,7 @@ bool ble_hw_stop(uint port)
         host_stop();
     stopping = true;
     up = false;
+    signal();
     return !running;
 }
 
@@ -54,6 +56,8 @@ void ble_hw_close(uint port)
         return;
     ble_hw_stop(port);
     opened = stopping = failed = false;
+    // Tasks that this radio was running are now up to the others.
+    wake_radios();
 }
 
 bool ble_hw_service(uint port, size_t budget)
@@ -62,9 +66,12 @@ bool ble_hw_service(uint port, size_t budget)
         return false;
     servicing = true;
     scope(exit) servicing = false;
-    service_tasks();
+    // What one task did may be what another waits for, and the controller's own task waits for what happens here.
+    bool again = service_tasks();
+    const links = host_has_links;
     for (; up && budget && received.first; --budget)
     {
+        again = true;
         // Detach before the host's callbacks, which can close the controller.
         auto page = received.pop();
         scope(exit) page_free(page);
@@ -73,12 +80,16 @@ bool ble_hw_service(uint port, size_t budget)
     }
     if (up)
         host_service();
-    return up && received.first;
+    return opened && (again || received.first || links != host_has_links);
 }
 
-// The vendor's tasks also need polling while they wait on timers or interrupts.
 MonoTime ble_hw_service_deadline(uint port)
-    => opened ? get_time() + 2.msecs : MonoTime.init;
+{
+    if (port || !opened)
+        return MonoTime.init;
+    const tasks = tasks_due(), host = up ? host_deadline() : MonoTime.init;
+    return !tasks || (host && host < tasks) ? host : tasks;
+}
 
 void ble_hw_poll(uint port)
 {
@@ -90,6 +101,9 @@ mixin HciDriver!(opened, up);
 void ble_hw_set_ready_callback(BLEReadyCallback cb)
 {
     ready = cb;
+    set_wake(Radio.bluetooth, cb);
+    if (opened)
+        signal();
 }
 
 uint ble_hw_take_rx_drops(uint port)
@@ -127,6 +141,9 @@ extern(C) int bk_ble_hci_raw_to_controller(const(ubyte)* packet, ushort length);
 bool wanted(uint mine)
     => opened && !stopping && session == mine;
 
+bool has_radio_alone()
+    => radio_idle && !wpan_active && !host_has_links;
+
 /// The controller's calls may wait, so its packets go out from the task.
 bool send(const(ubyte)[] packet)
 {
@@ -136,7 +153,9 @@ bool send(const(ubyte)[] packet)
     if (!page)
         return false;
     memcpy(cast(void*)page.data.ptr, packet.ptr, packet.length);
-    return sending.push(page);
+    sending.append(page);
+    signal();
+    return true;
 }
 
 void forget(ushort handle)
@@ -156,8 +175,7 @@ extern(C) void bk7258_ble_task(void*)
     while (opened && !stopping && !failed)
     {
         const mine = session;
-        while (wanted(mine) && !radio_started && !radio_failed)
-            task_sleep(1);
+        wait_for(-1, () => !wanted(mine) || radio_started || radio_failed);
         const started = wanted(mine) && !radio_failed && bk7258_ble_start() == 0;
         if (wanted(mine) && !started)
         {
@@ -181,11 +199,13 @@ extern(C) void bk7258_ble_task(void*)
                     page_free(page);
                 }
                 // Scanning all the time would starve links and Wi-Fi. This interval drifts past every beacon.
-                if (radio_idle && !wpan_active && !host_has_links)
+                const alone = has_radio_alone();
+                if (alone)
                     host_scan_limit(0, 0);
                 else
                     host_scan_limit(130, 30);
-                task_sleep(1);
+                wait_for(-1, () => !wanted(mine) || host_failed || (!received.first && sending.first) ||
+                    has_radio_alone() != alone);
             }
             failed = wanted(mine);
         }

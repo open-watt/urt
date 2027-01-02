@@ -27,12 +27,14 @@ int main()
 {
     WifiConfig config;
     assert(wifi_hw_open(0, config));
+    wifi_hw_set_ready_callback(() { woken = true; });
     run_until(() => !wifi_hw_starting(0));
 
     station_after_cancelled_access_point();
     copied_broadcasts();
     cancelled_before_it_opens();
     scan_during_open();
+    rests_when_idle();
 
     import core.stdc.stdio : printf;
     printf("BK7258 Wi-Fi driver passed\n");
@@ -57,12 +59,25 @@ __gshared bool hold;
 __gshared uint cycles, opens, scans;
 __gshared ubyte scanned;
 __gshared bool four_address;
-__gshared uint heard;
+__gshared uint heard, passes;
+__gshared bool woken;
+
+/// Like the main loop: runs the driver only when it has asked for that, or when its deadline is due.
+void step()
+{
+    const due = wifi_hw_service_deadline(0);
+    if (!woken && !(due && get_time() >= due))
+        return;
+    ++passes;
+    woken = false;
+    if (wifi_hw_service(0, 32))
+        woken = true;
+}
 
 void run(uint ms)
 {
     for (const begun = get_time(); get_time() - begun < ms.msecs;)
-        wifi_hw_service(0, 32);
+        step();
 }
 
 void run_until(bool function() nothrow @nogc done)
@@ -70,7 +85,7 @@ void run_until(bool function() nothrow @nogc done)
     for (const begun = get_time(); !done();)
     {
         assert(get_time() - begun < 5000.msecs, "the driver is stuck");
-        wifi_hw_service(0, 32);
+        step();
     }
 }
 
@@ -229,6 +244,25 @@ void scan_during_open()
     hold = false;
     run_until(() => scans == scans_before + 1);
     assert(opens == before + 1 && places[scanned].ap, "and then uses the access point's interface");
+    run_until(&idle);
+}
+
+void rests_when_idle()
+{
+    start_second();
+    run_until(() => wifi_hw_get_channel(0) == 6);
+    run(1000);
+    passes = 0;
+    run(3000);
+    assert(!passes, "an access point without clients");
+    run_until(&idle);
+
+    start_station();
+    run_until(&online);
+    run(16_000);    // it waits 15 s for an address
+    passes = 0;
+    run(3000);
+    assert(!passes, "a joined station");
     run_until(&idle);
 }
 

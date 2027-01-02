@@ -26,6 +26,9 @@ ifeq ($(PLATFORM),bl808)
   BL_WIFI_LIBS := $(BL_WIFI_DIR)/lib/libwifi.a $(BL_WIFI_DIR)/lib/libbl606p_phyrf.a
   DFLAGS := $(DFLAGS) $(addprefix -L,$(BL_WIFI_LIBS)) -L--wrap=assert_err -L--wrap=rxu_cntrl_frame_handle -L--wrap=mm_check_beacon
   DFLAGS := $(DFLAGS) -L$(URT_ROOT)platforms/bl808_m0/vendor/ble/lib/libbtblecontroller_bl616_ble1m10s1bredr0.a
+  BL_WPAN_LIB := $(OBJDIR)/bl_wpan/liblmac154.a
+  BAREMETAL_LD_DEPS := $(BAREMETAL_LD_DEPS) $(BL_WPAN_LIB)
+  DFLAGS := $(DFLAGS) -L$(BL_WPAN_LIB) -L--wrap=mm_hw_idle_evt -L--defsym=arch_memcpy=memcpy
 
   BL_STD_DIR  := $(URT_ROOT)platforms/bl808_m0/vendor/bl808_std
   BL_STD_INC  := $(BL_STD_DIR)/include
@@ -130,6 +133,14 @@ ifdef BL_WIFI_DIR
 $(OBJDIR)/bl_wifi/%.o: $(BL_WIFI_DIR)/src/%.c
 	@mkdir -p $(OBJDIR)/bl_wifi
 	$(BAREMETAL_GCC) $(BL_WIFI_CFLAGS) -c -o $@ $<
+endif
+
+ifdef BL_WPAN_LIB
+# wpan.d replaces the weakened functions, which do not suit the BL808. Only a global symbol can be weakened.
+$(OBJDIR)/bl_wpan/%.a: $(URT_ROOT)platforms/bl618/vendor/wpan/lib/%.a
+	@mkdir -p $(OBJDIR)/bl_wpan
+	$(BAREMETAL_GCC:-gcc=-objcopy) $(addprefix --globalize-symbol=,lmac154_recvInfo LMAC154_GET_MPDU LMAC154_SET_MPDU) $< $@.global
+	$(BAREMETAL_GCC:-gcc=-objcopy) $(addprefix --weaken-symbol=,LMAC154_GET_MPDU LMAC154_SET_MPDU lmac154_writeTxAckFrame) $@.global $@
 endif
 
 ifdef BL_STD_DIR

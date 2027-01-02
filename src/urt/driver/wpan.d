@@ -2,9 +2,12 @@ module urt.driver.wpan;
 
 import urt.result : Result, InternalResult;
 import urt.mem.page : Page;
+import urt.time : MonoTime;
 
 version (Espressif)
     public import urt.driver.esp32.wpan;
+else version (BL808_M0)
+    public import urt.driver.bl808_m0.wpan;
 else version (BK7258)
     public import urt.driver.bk7258.wpan;
 else
@@ -249,6 +252,17 @@ bool wpan_service(ref Wpan wpan, size_t budget = 16)
         assert(false, "no 802.15.4 radio on this platform");
     else
         return wpan_hw_service(wpan.port, budget);
+}
+
+// When the backend next needs wpan_service without a ready callback, or MonoTime.init if it does not.
+MonoTime wpan_service_deadline(ref Wpan wpan)
+{
+    static if (num_wpan == 0)
+        assert(false, "no 802.15.4 radio on this platform");
+    else static if (__traits(compiles, wpan_hw_service_deadline(wpan.port)))
+        return wpan_hw_service_deadline(wpan.port);
+    else
+        return MonoTime.init;
 }
 
 uint wpan_take_rx_drops(ref Wpan wpan)

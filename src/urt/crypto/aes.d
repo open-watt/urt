@@ -206,7 +206,7 @@ struct AesBlock(bool decrypt)
 nothrow @nogc:
     @disable this(this);
 
-    version (MbedTLS)
+    version (none)
     {
         import urt.internal.mbedtls;
 
@@ -215,7 +215,7 @@ nothrow @nogc:
             urt_aes_close(&_ctx);
         }
     }
-    else version (Windows)
+    else version (none)
     {
         ~this()
         {
@@ -232,7 +232,7 @@ nothrow @nogc:
         if (key.length != 16 && key.length != 24 && key.length != 32)
             return InternalResult.invalid_parameter;
 
-        version (MbedTLS)
+        version (none)
         {
             static if (decrypt)
                 int r = urt_aes_open_decrypt(&_ctx, key.ptr, key.length);
@@ -240,7 +240,7 @@ nothrow @nogc:
                 int r = urt_aes_open_encrypt(&_ctx, key.ptr, key.length);
             return r == 0 ? Result.success : InternalResult.failed;
         }
-        else version (Windows)
+        else version (none)
         {
             NTSTATUS status = BCryptOpenAlgorithmProvider(&_alg, BCRYPT_AES_ALGORITHM.ptr, null, 0);
             if (status == 0)
@@ -260,9 +260,9 @@ nothrow @nogc:
 
     Result crypt(ref const ubyte[16] input, ref ubyte[16] output)
     {
-        version (MbedTLS)
+        version (none)
             return urt_aes_crypt(&_ctx, decrypt, input.ptr, output.ptr) == 0 ? Result.success : InternalResult.failed;
-        else version (Windows)
+        else version (none)
         {
             uint result_len;
             static if (decrypt)
@@ -282,9 +282,9 @@ nothrow @nogc:
     }
 
 private:
-    version (MbedTLS)
+    version (none)
         urt_aes_context _ctx;
-    else version (Windows)
+    else version (none)
     {
         BCRYPT_ALG_HANDLE _alg;
         BCRYPT_KEY_HANDLE _key;

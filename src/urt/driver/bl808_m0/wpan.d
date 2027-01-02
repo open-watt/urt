@@ -405,6 +405,8 @@ void count_interrupt(uint irq)
         missed += !(cause & 1 << 28);
         answering = sending = false;
     }
+    else if (cause & (1 << 26 | 1 << 27 | 1u << 31))
+        answering = sending = false;
     if (cast(int)(peek(0x2c000040) - alarm_at) >= 0)
     {
         lost_alarms += !(cause & 1 << turn_alarm);

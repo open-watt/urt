@@ -117,7 +117,7 @@ enum Phase { idle, starting, submitted, online, closing }
 __gshared Phase phase;
 __gshared StaNotify publish;
 __gshared ubyte[6] peer;
-__gshared char[32] name;
+__gshared char[32] name = 0;
 __gshared size_t length;
 __gshared char[64] secret = 0;
 __gshared size_t secured; // password length, 0 for an open network

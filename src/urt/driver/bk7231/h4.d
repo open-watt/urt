@@ -164,7 +164,11 @@ struct Transfer
 }
 
 __gshared Transfer read, write;
-__gshared RingBuffer!1025 commands;
+version (BK7231N)
+    enum queue_size = 256;  // it only scans, so this holds commands but no connection data
+else
+    enum queue_size = 1024;
+__gshared RingBuffer!(queue_size + 1) commands;
 __gshared void function() nothrow @nogc notify;
 __gshared size_t partial;
 __gshared bool enabled, fault;
@@ -295,9 +299,9 @@ unittest
     assert(commands.empty());
     controller.write(test.ptr, 4, &done, &wakes);
     assert(service_transport(&accept) && consumed == 4 && completions == 3);
-    foreach (i; 0 .. 256)
+    foreach (i; 0 .. queue_size / command.length)
         assert(send_packet(command[]));
-    assert(!send_packet(command[]) && commands.pending() == 1024);
+    assert(!send_packet(command[]) && commands.pending() == queue_size);
     controller.write(test.ptr, 4, &done, &wakes);
     assert(!service_transport(&stop) && completions == 3);
     open_transport(&signal);

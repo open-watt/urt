@@ -234,7 +234,7 @@ struct WifiScanResult
     WifiBand band;
     WifiBandwidth bandwidth;
     ubyte ssid_len;
-    char[32] ssid_buf;
+    char[32] ssid_buf = 0;
 
     const(char)[] ssid() const pure nothrow @nogc
         => ssid_buf[0 .. ssid_len];

@@ -29,7 +29,7 @@ void netcon_flush()
 
 private:
 
-__gshared char[1024] _line;
+__gshared char[1024] _line = 0;
 __gshared uint _len;
 __gshared ushort _ip_id;
 

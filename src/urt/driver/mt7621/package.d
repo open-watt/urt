@@ -49,7 +49,7 @@ extern(C) void sys_init()
 // "MT7621 ver:1 eco:3", read from the chip's own name and revision registers, as Linux reports it.
 string chip_id()
 {
-    __gshared char[32] buf;
+    __gshared char[32] buf = 0;
     __gshared size_t len;
     if (!len)
     {

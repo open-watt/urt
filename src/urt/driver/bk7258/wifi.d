@@ -373,7 +373,7 @@ __gshared ubyte home_channel; // for an access point that asks for none
 __gshared WifiBand fixed_band, sought_band;
 __gshared bool opened, servicing, want_sta, want_ap;
 __gshared Request request;
-__gshared char[32] sought;
+__gshared char[32] sought = 0;
 __gshared size_t sought_length;
 __gshared string diagnostic;
 __gshared WifiReadyCallback ready;

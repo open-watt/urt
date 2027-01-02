@@ -240,11 +240,11 @@ bool wifi_hw_scan_start(uint port, ref const WifiScanConfig cfg)
 
 void wifi_hw_scan_stop(uint port)
 {
-    if (_scan == Scan.idle || _scan == Scan.stopping)
+    if (_scan != Scan.running)
         return;
-    // A successful stop posts SCAN_DONE. If refused, the running scan
-    // still owns the list until its original completion arrives.
-    _scan = esp_wifi_scan_stop() == ESP_OK ? Scan.stopping : Scan.cancelled;
+    // SCAN_DONE still follows, and only then can another scan start.
+    esp_wifi_scan_stop();
+    _scan = Scan.cancelled;
 }
 
 size_t wifi_hw_scan_get_results(uint port, WifiScanResult[] buf)
@@ -267,7 +267,6 @@ size_t wifi_hw_scan_get_results(uint port, WifiScanResult[] buf)
         r.band = r.channel > 14 ? WifiBand._5ghz : WifiBand._2_4ghz;
         r.bandwidth = bandwidth >= WIFI_BW160 ? WifiBandwidth.bw_160mhz : bandwidth ? cast(WifiBandwidth)(bandwidth - WIFI_BW20) : WifiBandwidth.bw_20mhz;
     }
-    esp_wifi_clear_ap_list();
     return count;
 }
 
@@ -585,7 +584,7 @@ bool wifi_hw_service(uint port, size_t budget)
 
 private:
 
-enum Scan : ubyte { idle, running, stopping, cancelled }
+enum Scan : ubyte { idle, running, cancelled, finishing }
 __gshared Scan _scan;
 // One scan at a time. Its sole completion must survive a full event queue.
 shared int _scan_done;
@@ -599,11 +598,11 @@ bool scan_finish(Wifi wifi)
         return false;
     atomicStore!(MemoryOrder.release)(_scan_done, 0);
     bool deliver = _scan == Scan.running && _event_cb !is null;
-    _scan = Scan.idle;
-    if (!deliver || done != 1)
-        esp_wifi_clear_ap_list();
+    _scan = Scan.finishing;
     if (deliver)
         _event_cb(wifi, done == 1 ? WifiEvent.scan_done : WifiEvent.scan_failed, null);
+    esp_wifi_clear_ap_list();
+    _scan = Scan.idle;
     return true;
 }
 

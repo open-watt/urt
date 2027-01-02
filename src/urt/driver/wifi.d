@@ -558,9 +558,10 @@ void wifi_scan_stop(ref Wifi wifi)
         wifi_hw_scan_stop(wifi.port);
 }
 
-// Retrieve scan results after WifiEvent.scan_done.
-// Returns the number of networks heard. If that is more than buf.length, read
-// again with a buffer that holds them all.
+// Retrieve scan results. Call from the WifiEvent.scan_done callback, as they may
+// be gone once it returns. Returns how many the driver holds, which may be fewer
+// than it heard. If that is more than buf.length, buf has no usable results: read
+// again with a buffer that holds them all. That read may consume them.
 size_t wifi_scan_get_results(ref Wifi wifi, WifiScanResult[] buf)
 {
     static if (num_wifi == 0)

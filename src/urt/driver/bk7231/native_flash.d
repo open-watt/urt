@@ -324,8 +324,13 @@ bool write_data(uint address, const(ubyte)[] data, uint length)
 unittest
 {
     FlashPartition part;
-    assert(partition(2, part) && part.address == download && part.address + part.size == storage);
-    assert(partition(3, part) && part.address == storage && part.address + part.size == factory);
+    uint end;
+    foreach (i; 0 .. layout.length)
+    {
+        assert(partition(i, part) && part.address == end);
+        end += part.size;
+    }
+    assert(end == capacity && !partition(layout.length, part));
     assert(!erase(download - sector, sector) && !erase(factory, sector));
     assert(!erase(storage - sector, sector * 2) && !erase(storage, 1));
     ubyte[2] data;

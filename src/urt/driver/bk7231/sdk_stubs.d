@@ -79,7 +79,7 @@ version (BekenNative)
     uint manual_cal_load_adc_cali_flash() => 0;
     uint manual_cal_load_temp_tag_flash() => 0;
     int power_save_dtim_disable() => 0;
-    int urt_rf_register(uint, uint) => 0;
+    int urt_rf_register(uint, uint) => 1;
     int urt_rw_transfer_four_address(ubyte, ubyte, void*, uint) => 0;
     ubyte urt_rw_rx_station() => 0;
     bool urt_rw_rx_four_address() => false;

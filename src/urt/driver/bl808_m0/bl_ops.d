@@ -94,8 +94,8 @@ void wifi_firmware_log(int level, const(char)* text, size_t length)
     import urt.string : trim;
 
     // Even its warnings come several times a second while all is well.
-    enum int level_error = 4;
-    Severity severity = level < level_error ? Severity.debug_ : Severity.error;
+    enum int level_info = 2, level_error = 4;
+    Severity severity = level < level_info ? Severity.trace : level < level_error ? Severity.debug_ : Severity.error;
 
     const(char)[] line = text[0 .. length].trim;
     if (!line.length)
@@ -118,6 +118,14 @@ void __wrap_assert_err(const(char)* condition, const(char)* file, int line)
 {
     bl_ops_assert(file, line, null, condition);
 }
+
+// Parts of a debug dump that nothing asks for. vendor.mk has the linker send the library's calls to these, which drops the originals.
+void __wrap_ipc_emb_dump() {}
+void __wrap_rxl_cntrl_dump() {}
+void __wrap_rxl_hwdesc_dump() {}
+void __wrap_txl_cfm_dump() {}
+void __wrap_txl_cntrl_env_dump() {}
+void __wrap_txl_frame_dump() {}
 
 void bl_ops_free(void* p)
 {

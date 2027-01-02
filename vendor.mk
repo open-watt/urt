@@ -1,5 +1,18 @@
 # Embedded C dependencies included through platforms.mk.
 
+# Who runs a Wi-Fi radio's stations and access points: the chip vendor's code, or ours on the bare radio.
+# A chip that offers only one of them needs no choice. The BL808's library can only be linked for one.
+ifeq ($(PLATFORM),bl808)
+  WIFI_MAC ?= vendor
+endif
+ifeq ($(WIFI_MAC),own)
+  DFLAGS := $(DFLAGS) -d-version=WifiMacOwn
+else ifeq ($(WIFI_MAC),vendor)
+  DFLAGS := $(DFLAGS) -d-version=WifiMacVendor
+else ifneq ($(WIFI_MAC),)
+  $(error WIFI_MAC must be vendor or own)
+endif
+
 ifeq ($(OS),baremetal)
 TLSF_DIR  := $(URT_ROOT)third_party/tlsf
 TLSF_SRCS := $(TLSF_DIR)/tlsf.c
@@ -24,7 +37,8 @@ ifeq ($(PLATFORM),bl808)
   BL_WIFI_INC  := $(BL_WIFI_DIR)/include
   BL_WIFI_SRCS := $(wildcard $(BL_WIFI_DIR)/src/*.c)
   BL_WIFI_LIBS := $(BL_WIFI_DIR)/lib/libwifi.a $(BL_WIFI_DIR)/lib/libbl606p_phyrf.a
-  DFLAGS := $(DFLAGS) $(addprefix -L,$(BL_WIFI_LIBS)) -L--wrap=assert_err -L--wrap=rxu_cntrl_frame_handle -L--wrap=mm_check_beacon
+  DFLAGS := $(DFLAGS) $(addprefix -L,$(BL_WIFI_LIBS)) -L--wrap=assert_err -L--wrap=rxu_cntrl_frame_handle -L--wrap=mm_check_beacon \
+      $(addprefix -L--wrap=,ipc_emb_dump rxl_cntrl_dump rxl_hwdesc_dump txl_cfm_dump txl_cntrl_env_dump txl_frame_dump)
   DFLAGS := $(DFLAGS) -L$(URT_ROOT)platforms/bl808_m0/vendor/ble/lib/libbtblecontroller_bl616_ble1m10s1bredr0.a
   # Replaced in ble_port.d, so that unused key exchange is not linked.
   DFLAGS := $(DFLAGS) $(addprefix -L--wrap=,ecc_init ecc_generate_key256 ecc_gen_new_public_key ecc_gen_new_secret_key llm_cmd_stat_send)

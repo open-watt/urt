@@ -531,6 +531,8 @@ ifeq ($(PLATFORM),bl808)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/bl618)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/wpa)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/bl808_m0)
+else ifeq ($(CONFIG)$(filter windows linux ubuntu freebsd,$(OS)),unittest$(OS))
+    URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/bl808_m0/frame.d $(URT_SRCDIR)/urt/driver/bl808_m0/rates.d
 endif
 ifeq ($(PLATFORM),bl808_d0)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/bl808_d0)

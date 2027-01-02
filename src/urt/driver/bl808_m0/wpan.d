@@ -1,13 +1,16 @@
 /// The BL808's 802.15.4 radio, driven by the BL616's library.
 ///
 /// Wi-Fi, Bluetooth and 802.15.4 share one receiver. The BL808 hears Wi-Fi or 802.15.4, never both, so while Wi-Fi is open the
-/// two take turns. Wi-Fi clients are not told of the turns: light traffic only waits for them, heavy traffic breaks down.
+/// two take turns. Our own Wi-Fi MAC asks other stations to wait meanwhile. The library's does not: light traffic only comes later,
+/// heavy traffic breaks down.
 module urt.driver.bl808_m0.wpan;
 
 version (BL808_M0):
 
 import core.volatile : volatileLoad, volatileStore;
 import urt.driver.bl808_m0.wifi : library_acquire, library_deadline, library_release, library_service, library_used_by, LibraryUser;
+version (WifiMacOwn)
+    import urt.driver.bl808_m0.wifi_radio : wifi_hold, wifi_pause;
 import urt.driver.bl_common.identity : chip_mac_address;
 import urt.driver.irq : irq_critical, irq_handler_set, irq_line_disable, irq_line_enable;
 import urt.driver.wpan;
@@ -51,8 +54,10 @@ void wpan_hw_close(uint port)
     if (up)
     {
         irq_line_disable(irq_line);
-        listening = false;
+        listening = asked = false;
         listen(false);
+        version (WifiMacOwn)
+            wifi_hold(false);
         lmac154_disableRx();
         lmac154_disable1stStack();
     }
@@ -242,8 +247,17 @@ enum ubyte fcf_ack_request = 1 << 5, fcf_version = 3 << 4, fcf_version_2015 = 2 
 // All times are in symbols of 16 us.
 enum uint ack_start = 6;            // after the end of the frame it answers
 enum uint longest_frame = 280;      // with some to spare
-enum uint longest_exchange = 300;   // a frame and its acknowledgement
-enum uint wifi_turn = 312, turn = 500;
+enum uint turn = 500;
+enum uint grace = 300;              // the longest frame and its acknowledgement may finish after the turn
+version (WifiMacOwn)
+{
+    // Few turns need the grace. Reserving it for all of them costs more Wi-Fi traffic than running over now and then.
+    enum uint reservation = turn + 16;
+    enum uint patience = 300;       // for the other Wi-Fi stations to be told of a turn
+    enum uint wifi_turn = 190, spread = 256;
+}
+else
+    enum uint wifi_turn = 312, spread = 128;
 
 enum Reg : uint
 {
@@ -333,7 +347,7 @@ __gshared
     bool transmitting, done;
     int tx_status;
     extern(C) void function() nothrow @nogc library_interrupt;
-    bool listening, turn_over, answering;
+    bool listening, turn_over, answering, asked;
     bool frame_timed;                   // the interrupt came with a frame's end
     uint interrupted_at, received_at, answered_at, alarm_at;
     uint random = 1;
@@ -410,24 +424,43 @@ bool hearing()
 
 void take_turn()
 {
-    // A frame that is arriving or being sent may finish, and its interrupt then ends the turn.
+    // A frame that is arriving or being sent gets some time to finish, and its interrupt then ends the turn.
     if (listening && !turn_over && occupied())
     {
         turn_over = true;
-        set_alarm(longest_exchange);
+        set_alarm(grace);
         return;
     }
-    turn_over = answering = false;
+    version (WifiMacOwn)
+    {
+        if (!listening && !asked && library_used_by(LibraryUser.wifi) && wifi_pause(reservation * 16, &wifi_paused))
+        {
+            asked = true;
+            set_alarm(patience);
+            return;
+        }
+    }
+    turn_over = answering = asked = false;
     listening = !listening || !library_used_by(LibraryUser.wifi);
     listen(listening);
+    version (WifiMacOwn)
+        wifi_hold(listening);
     uint length = turn;
     if (!listening)
     {
         // Turns of a fixed length would fall in step with a device that sends at regular times, and never hear it.
         random = random * 1_103_515_245 + 12_345;
-        length = wifi_turn + (random >> 16 & 127);
+        length = wifi_turn + (random >> 16) % spread;
     }
     set_alarm(length);
+}
+
+version (WifiMacOwn)
+void wifi_paused()
+{
+    auto guard = irq_critical();
+    if (up && asked)
+        take_turn();
 }
 
 // The priorities of sending, receiving and listening, 4 bits each from bit 12 down. Whichever radio listens with the higher one

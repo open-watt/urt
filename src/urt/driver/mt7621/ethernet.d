@@ -220,6 +220,9 @@ bool eth_hw_set_port_groups(uint mac, scope const(ubyte)[] groups)
     return switch_apply();
 }
 
+bool eth_hw_flush_addresses(uint mac, uint ports)
+    => mac != 0 || !ports || (_ready && sw_command(mt7530_atc, atc_busy | atc_flush_learned, atc_busy));
+
 void eth_hw_set_ready_callback(EthReadyCallback cb)
 {
     _ready_callback = cb;

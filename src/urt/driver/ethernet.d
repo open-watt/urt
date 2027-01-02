@@ -307,6 +307,23 @@ Result eth_set_port_groups(ubyte mac, scope const(ubyte)[] groups)
     }
 }
 
+// Forget the addresses learned on the front ports in the mask, leaving the groups as they are. A switch that can't
+// pick ports forgets those of every port.
+Result eth_flush_addresses(ubyte mac, uint ports)
+{
+    static if (num_ethernet == 0)
+        assert(false, "no ethernet MAC on this platform");
+    else
+    {
+        if (mac >= num_ethernet || ports >> eth_hw_ports(mac))
+            return InternalResult.invalid_parameter;
+        static if (__traits(compiles, eth_hw_flush_addresses(mac, ports)))
+            return eth_hw_flush_addresses(mac, ports) ? Result.success : InternalResult.failed;
+        else
+            return InternalResult.unsupported;
+    }
+}
+
 // Deliver queued frames and link events of every port on the MAC in caller context; returns true
 // when work remains after budget callbacks, false for a MAC with no port open.
 bool eth_service(ubyte mac, size_t budget = 32)

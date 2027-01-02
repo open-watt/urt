@@ -117,6 +117,12 @@ nothrow @nogc:
         foreach (i, ref c; _clients)
             if (c.joined && c.ap == ap)
                 leave(cast(Id)i);
+        forget(ap);
+    }
+
+    /// The network behind the access point has changed, so any device may have moved.
+    void forget(ubyte ap)
+    {
         foreach (ref d; _devices)
             if (d.used && d.ap == ap)
                 d = Device.init;
@@ -426,6 +432,14 @@ unittest
     t.join(1, 0, bridge);
     t.bridging(1);
     assert(gives(0, 0, wired, 2, false, true));
+
+    // Forgetting one network's devices keeps its clients and the other network
+    t.learn(0, 1, behind);
+    t.learn(0, Table.host, wired);
+    assert(gives(0, 0, behind, 2, false, false) && gives(0, 0, wired, 0, false, true));
+    t.forget(0);
+    assert(t.bridges(1) && gives(0, 0, behind, 2, false, true) && gives(0, 0, wired, 2, false, true));
+    assert(gives(1, 2, wired, 0, false, true));
 
     // A device seen behind the host may have moved while nobody bridged.
     t.learn(0, Table.host, wired);

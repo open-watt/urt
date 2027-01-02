@@ -212,6 +212,11 @@ bool wifi_hw_ap_stop(ubyte port, WifiVif vif)
     return true;
 }
 
+void wifi_hw_ap_forget_devices(ubyte port, WifiVif vif)
+{
+    ap_forget_devices(vif);
+}
+
 bool wifi_hw_ap_set_max_clients(ubyte port, ubyte count)
     => false;
 

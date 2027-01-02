@@ -100,6 +100,11 @@ void ap_bridging(ubyte peer, bool encrypted)
         bridges.bridging(peer);
 }
 
+void ap_forget_devices(WifiVif vif)
+{
+    bridges.forget(slot_of(vif));
+}
+
 size_t ap_clients(WifiStaInfo[] list)
 {
     size_t used;

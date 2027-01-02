@@ -16,6 +16,7 @@ enum has_memflags = false;
 enum has_pool_usage = false;
 
 __gshared uint fail_after = uint.max;
+__gshared bool exhausted;
 __gshared int live;
 
 void[] _alloc(size_t size, size_t alignment, MemFlags) pure
@@ -49,6 +50,8 @@ private:
 
 bool take_failure()
 {
+    if (exhausted)
+        return true;
     if (fail_after == uint.max)
         return false;
     if (fail_after == 0)

@@ -119,6 +119,14 @@ void __wrap_assert_err(const(char)* condition, const(char)* file, int line)
     bl_ops_assert(file, line, null, condition);
 }
 
+// Parts of a debug dump that nothing asks for. vendor.mk has the linker send the library's calls to these, which drops the originals.
+void __wrap_ipc_emb_dump() {}
+void __wrap_rxl_cntrl_dump() {}
+void __wrap_rxl_hwdesc_dump() {}
+void __wrap_txl_cfm_dump() {}
+void __wrap_txl_cntrl_env_dump() {}
+void __wrap_txl_frame_dump() {}
+
 void bl_ops_free(void* p)
 {
     if (p !is null)

@@ -61,9 +61,31 @@ bool erase(uint address, uint length)
     return true;
 }
 
+/// Runs the flash at 80 MHz from the PLL. The boot header may leave it on the 40 MHz crystal. This runs from RAM because
+/// the flash cannot be read while its clock changes, so it must not be inlined into a caller that runs from flash.
+pragma(inline, false)
+@critical void flash_clock_80m()
+{
+    enum uint flash_config = 0x2000_0170, clock_enable = 1 << 11, clock_select = 3 << 12, mux_pll_80m = 1 << 12, divider = 7 << 8;
+
+    // let an instruction fetch already in flight finish, which takes up to 2.4 us at 40 MHz
+    uint start, clock;
+    asm nothrow @nogc { "rdcycle %0" : "=r" (start); }
+    do
+        asm nothrow @nogc { "rdcycle %0" : "=r" (clock); }
+    while (clock - start < 5 * cpu_mhz);
+
+    uint config = volatileLoad(cast(uint*)flash_config) & ~clock_enable;
+    volatileStore(cast(uint*)flash_config, config);
+    config = config & ~(clock_select | divider) | mux_pll_80m;
+    volatileStore(cast(uint*)flash_config, config);
+    volatileStore(cast(uint*)flash_config, config | clock_enable);
+}
+
 
 private:
 
+enum uint cpu_mhz = 320;
 static immutable uint[2] partition_tables = [ 0xE000, 0xF000 ];
 enum uint sector_size = 4096;
 enum uint partition_max = 16;

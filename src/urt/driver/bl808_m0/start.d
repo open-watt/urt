@@ -8,8 +8,8 @@
 module urt.driver.bl808_m0.start;
 
 import core.volatile;
-import urt.attribute : critical;
 import urt.zip : uncompress;
+import urt.driver.bl_common.flash : flash_clock_80m;
 import urt.driver.bl_common.uart : uart0_early_init, uart0_hw_puts;
 import urt.driver.bl808.clock : d0_clock_hz, m0_clock_hz, mtime_hz;
 import urt.driver.bl808.ipc : ipc_reset;
@@ -64,7 +64,6 @@ enum uint PDS_CTL2              = 0x2000_E010;
 enum uint MM_CLK_CTRL_CPU       = 0x3000_7000;
 enum uint MM_CLK_CTRL_PERI      = 0x3000_7010;
 enum uint MCU_MISC_MCU_BUS_CFG1 = 0x2000_9004;
-enum uint GLB_SF_CFG0           = 0x2000_0170;
 enum uint GLB_PARM_CFG0         = 0x2000_0510;
 enum uint MM_MISC_VRAM_CTRL     = 0x3000_0050;
 enum uint MM_MISC_CPU0_BOOT     = 0x3000_0000;
@@ -145,27 +144,6 @@ void wifi_em_carveout()
 {
     enum uint GLB_SRAM_CFG3 = 0x2000_060C;
     mmio_set_field(GLB_SRAM_CFG3, 0, 0xFF, 0xFF);
-}
-
-// The boot header may leave the flash on the 40 MHz crystal. This runs from RAM because the flash cannot be
-// read while its clock changes, so it must not be inlined into a caller that runs from flash.
-pragma(inline, false)
-@critical void flash_clock_80m()
-{
-    enum uint clock_enable = 1 << 11, clock_select = 3 << 12, mux_pll_80m = 1 << 12, divider = 7 << 8;
-
-    // let an instruction fetch already in flight finish, which takes up to 2.4 us at 40 MHz
-    uint start, now;
-    asm @nogc nothrow { "rdcycle %0" : "=r" (start); }
-    do
-        asm @nogc nothrow { "rdcycle %0" : "=r" (now); }
-    while (now - start < 5 * m0_clock_hz / 1_000_000);
-
-    uint config = mmio_read(GLB_SF_CFG0) & ~clock_enable;
-    mmio_write(GLB_SF_CFG0, config);
-    config = config & ~(clock_select | divider) | mux_pll_80m;
-    mmio_write(GLB_SF_CFG0, config);
-    mmio_write(GLB_SF_CFG0, config | clock_enable);
 }
 
 void mcu2ext_bus_threshold()

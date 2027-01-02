@@ -514,6 +514,13 @@ static if (wifi_max_aps > 1)
 Result wifi_ap_stop(ref Wifi wifi, WifiVif vif)
     => wifi_hw_ap_stop(wifi.port, vif) ? Result.success : InternalResult.failed;
 
+// Forgets which client, or whether the host, each bridged device is behind. Only drivers that bridge through clients know.
+void wifi_ap_forget_devices(ref Wifi wifi, WifiVif vif)
+{
+    static if (__traits(compiles, wifi_hw_ap_forget_devices(wifi.port, vif)))
+        wifi_hw_ap_forget_devices(wifi.port, vif);
+}
+
 Result wifi_ap_set_max_clients(ref Wifi wifi, WifiClientCount max_clients, WifiVif vif = WifiVif.ap)
 {
     static if (num_wifi == 0)

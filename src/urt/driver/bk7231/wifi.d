@@ -461,6 +461,12 @@ bool wifi_hw_ap_stop(ubyte port, WifiVif vif)
         return false;
 }
 
+version (BekenNative)
+void wifi_hw_ap_forget_devices(ubyte port, WifiVif vif)
+{
+    _clients.forget(ap_slot(vif));
+}
+
 bool wifi_hw_ap_set_max_clients(ubyte port, ubyte max_clients)
     => false;
 

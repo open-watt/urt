@@ -25,6 +25,8 @@ else version (BL618)
     enum bool tracks_tasks = true;
 else version (BL808_M0)
     enum bool tracks_tasks = true;
+else version (AmebaD)
+    enum bool tracks_tasks = true;
 else version (unittest)
     enum bool tracks_tasks = true;
 else

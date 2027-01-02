@@ -158,10 +158,13 @@ void lose(string reason)
     publish(WifiEvent.sta_disconnected, reason);
 }
 
-/// Yields. False once the association should be abandoned.
-bool proceed()
+/// Yields, until `ready` if there is one. False once the association should be abandoned.
+bool proceed(scope bool delegate() nothrow @nogc ready = null)
 {
-    task_sleep(0);
+    if (ready)
+        wait_until(started + join_ms, () => phase == Phase.closing || ready());
+    else
+        task_sleep(0);
     if (phase != Phase.closing && now_ms() - started >= join_ms)
         lose(secured && indicated ? "WPA2 login timed out" : "Network not found");
     return phase != Phase.closing;
@@ -195,7 +198,7 @@ void join()
     started = now_ms();
     indicated = false;
     while (!rltk_wlan_running(0))
-        if (!proceed())
+        if (!proceed(() => rltk_wlan_running(0) != 0))
             return;
     if (!limit_channels(allowed))
         return lose("Radio refused the band");
@@ -215,9 +218,11 @@ void join()
     if (!control(0, Command.set_ssid, r))
         return lose("Radio refused the request");
 
-    while (!indicated || (secured && !sta_wpa_done()))
+    bool finished()
+        => indicated && (!secured || sta_wpa_done());
+    while (!finished())
     {
-        if (!proceed())
+        if (!proceed(() => finished() || sta_wpa_pending()))
             return;
         sta_wpa_service();
         if (const failure = sta_wpa_failure())
@@ -246,7 +251,7 @@ void join()
                 lose(failure);
         }
         sta_check();
-        task_sleep(0);
+        wait_until(ulong.max, () => phase != Phase.online || (secured && sta_wpa_pending()));
     }
 }
 
@@ -275,13 +280,15 @@ bool close()
 {
     const begun = now_ms();
     ulong asked;
+    // The driver ignores the request until it has joined, and goes on to finish the join.
+    bool is_attached()
+        => (station_state() & (StationState.linked | StationState.linking)) != 0 || rltk_wlan_is_connected_to_ap() == 0;
+    // The result of a scan still running would be taken for that of the next join.
+    bool is_quiet()
+        => !is_attached() && !(station_state() & StationState.scanning);
     for (bool first = true;; first = false)
     {
-        // The driver ignores the request until it has joined, and goes on to finish the join.
-        const attached = (station_state() & (StationState.linked | StationState.linking)) != 0 ||
-            rltk_wlan_is_connected_to_ap() == 0;
-        // The result of a scan still running would be taken for that of the next join.
-        const quiet = !attached && !(station_state() & StationState.scanning);
+        const attached = is_attached(), quiet = is_quiet();
         const now = now_ms();
         if (first || (attached && now - asked >= settle_ms))
         {
@@ -295,6 +302,8 @@ bool close()
             return true;
         else if (now - begun >= leave_ms)
             return false;
-        task_sleep(0);
+        const settled = asked + settle_ms, end = begun + leave_ms;
+        wait_until((attached || quiet) && settled < end ? settled : end,
+            () => is_attached() != attached || is_quiet() != quiet);
     }
 }

@@ -10,6 +10,8 @@ module urt.driver.ameba.osdep;
 version (AmebaD):
 
 import urt.crypto.random : crypto_random_bytes;
+import urt.driver.ameba.ble : ble_signal = signal;
+import urt.driver.ameba.wifi : signal;
 import urt.driver.baremetal.heap : free_c = free, malloc, calloc;
 import urt.driver.irq : irq_global_disable, irq_global_set;
 import urt.driver.timer : TimerRequest, oneshot_set, timer_cancel;
@@ -23,6 +25,13 @@ nothrow @nogc:
 
 /// Runs the driver's ready tasks. Call from the main loop while the WLAN driver is open.
 alias service_wlan_tasks = service_tasks;
+
+/// Asks each open radio to run the driver's tasks soon. Usable in an interrupt.
+package void wake_radios()
+{
+    signal();
+    ble_signal();
+}
 
 extern(C):
 
@@ -575,6 +584,7 @@ void expired(void* context)
         due_head = timer;
     }
     restore_flags();
+    wake_radios();
 }
 
 void unqueue(VendorTimer* timer)

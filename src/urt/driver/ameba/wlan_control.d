@@ -9,6 +9,7 @@ else version (unittest)
 version (Control):
 
 import core.volatile : volatileStore;
+import urt.driver.vendor_tasks : wait_for;
 import urt.driver.wifi : WifiBand;
 import urt.time : get_time, msecs;
 
@@ -170,6 +171,13 @@ void restore_station()
         return;
     ushort joined = 1; // The high byte is the station's number, 0.
     rtw_hal_set_hwreg(adapter(0), media_status, &joined);
+}
+
+/// Yields until `changed`, or until `due` on the clock of `now_ms`. ulong.max waits for as long as it takes.
+void wait_until(ulong due, scope bool delegate() nothrow @nogc changed)
+{
+    const now = now_ms();
+    wait_for(due == ulong.max ? -1 : due > now ? cast(int)(due - now) : 1, () => changed() || now_ms() >= due);
 }
 
 /// The driver did not finish leaving a network or stopping its own. Only a reboot recovers it.

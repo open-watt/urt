@@ -55,6 +55,7 @@ private struct Client
 
 private enum invalid = ubyte.max;
 private enum uplink = invalid - 1;
+private enum ticks_per_us = mtime_freq_hz / 1_000_000;
 
 private struct Security
 {
@@ -64,7 +65,6 @@ private struct Security
     ubyte[32] ssid;
     ubyte[6] address;
     bool secured, deriving, group_loaded;
-    MonoTime tick_at;
 }
 
 private __gshared
@@ -152,8 +152,14 @@ MonoTime security_deadline()
 {
     MonoTime next = confirm_by;
     foreach (ref a; aps)
-        if (a.tick_at && (!next || a.tick_at < next))
-            next = a.tick_at;
+    {
+        immutable tick = a.auth.next_tick();
+        if (tick == ulong.max)
+            continue;
+        immutable at = tick ? MonoTime(tick * ticks_per_us) : getTime();
+        if (!next || at < next)
+            next = at;
+    }
     return next;
 }
 
@@ -161,13 +167,10 @@ bool security_tick(MonoTime now)
 {
     if (confirm_by && now >= confirm_by)
         return false;
+    immutable now_us = now.ticks / ticks_per_us;
     foreach (ref a; aps)
-    {
-        if (!a.tick_at || now < a.tick_at)
-            continue;
-        a.auth.tick(now.ticks / (mtime_freq_hz / 1_000_000));
-        a.tick_at = a.auth.needs_tick() ? now + msecs(100) : MonoTime.init;
-    }
+        if (a.auth.next_tick() <= now_us)
+            a.auth.tick(now_us);
     return !failed;
 }
 
@@ -275,7 +278,6 @@ extern(C) void urt_ap_join(ubyte id, ubyte slot, ubyte station, const(ubyte)* ma
         }
         if (!auth.station_join(clients[slot].mac))
             failed = true;
-        tick_at = getTime() + msecs(100);
     }
 }
 

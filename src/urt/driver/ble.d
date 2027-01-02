@@ -12,6 +12,8 @@ else version (AmebaD)
     public import urt.driver.ameba.ble;
 else version (BekenNative)
     public import urt.driver.bk7231.ble;
+else version (BL808_M0)
+    public import urt.driver.bl808_m0.ble;
 else version (BK7258)
     public import urt.driver.bk7258.ble;
 else

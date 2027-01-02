@@ -1987,8 +1987,8 @@ enum OptType : ubyte
 }
 
 
-__gshared immutable ubyte[] s_optTypeRtSize = [ 0, bool.sizeof, int.sizeof, int.sizeof, int.sizeof, Duration.sizeof, IPAddr.sizeof, MulticastGroup.sizeof, 0, MulticastGroup6.sizeof, uint.sizeof, 0 ];
-__gshared immutable ubyte[] s_optTypePlatformSize = [ 0, 0, int.sizeof, int.sizeof, int.sizeof, 0, in_addr.sizeof, ip_mreq.sizeof, linger.sizeof, 0, 0, ipv6_mreq.sizeof ];
+__gshared immutable ubyte[OptType.max + 1] s_optTypeRtSize = [ 0, bool.sizeof, int.sizeof, int.sizeof, int.sizeof, Duration.sizeof, IPAddr.sizeof, MulticastGroup.sizeof, 0, MulticastGroup6.sizeof, uint.sizeof, 0 ];
+__gshared immutable ubyte[OptType.max + 1] s_optTypePlatformSize = [ 0, 0, int.sizeof, int.sizeof, int.sizeof, 0, in_addr.sizeof, ip_mreq.sizeof, linger.sizeof, 0, 0, ipv6_mreq.sizeof ];
 
 
 struct OptInfo

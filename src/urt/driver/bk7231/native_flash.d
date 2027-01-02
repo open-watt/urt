@@ -109,7 +109,7 @@ struct Chip
         => protection > 0xFF;
 }
 
-immutable Chip[] chips = [
+immutable Chip[21] chips = [
     Chip(0x0B4015, 0x407C, 0x34),
     Chip(0x0B4016, 0x407C, 0),
     Chip(0x0E4016, 0x407C, 0),

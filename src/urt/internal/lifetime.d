@@ -1,6 +1,6 @@
 module urt.internal.lifetime;
 
-import urt.lifetime : forward;
+import urt.lifetime;
 
 /+
 emplaceRef is a package function for druntime internal use. It works like
@@ -34,10 +34,10 @@ void emplaceRef(T, UT, Args...)(ref UT chunk, auto ref Args args)
             T payload;
             this()(auto ref Args args)
             {
-                static if (__traits(compiles, payload = forward!args))
-                    payload = forward!args;
+                static if (args.length == 1 && __traits(compiles, payload = forward!args))
+                    mixin("payload = " ~ forward_list!("args", args) ~ ";");
                 else
-                    payload = T(forward!args);
+                    mixin("payload = T(" ~ forward_list!("args", args) ~ ");");
             }
         }
         if (__ctfe)
@@ -61,7 +61,7 @@ void emplaceRef(T, UT, Args...)(ref UT chunk, auto ref Args args)
     {
         // This catches the rare case of local types that keep a frame pointer
         emplaceInitializer(chunk);
-        chunk.__ctor(forward!args);
+        mixin("chunk.__ctor(" ~ forward_list!("args", args) ~ ");");
     }
     else
     {

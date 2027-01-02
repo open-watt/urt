@@ -365,14 +365,7 @@ static int add_station(struct ap_station *slot, uint8_t response)
     return 0;
 }
 
-bool urt_rw_ap_rejoining(void)
-{
-    for (uint8_t i = 0; i < NX_REMOTE_STA_MAX; ++i)
-        if (stations[i].index < pending_station && stations[i].rejoin)
-            return true;
-    return false;
-}
-
+/* Returns the seconds until it is next needed, 0 if that takes an event, or -1 if the firmware has stopped answering. */
 int urt_rw_ap_poll(void)
 {
     uint32_t now = urt_rw_ap_seconds();
@@ -385,7 +378,7 @@ int urt_rw_ap_poll(void)
     if (pending && now - pending->since >= request_timeout)
         return -1;
 
-    bool active = pending != NULL;
+    uint32_t due = pending ? pending->since + request_timeout : UINT32_MAX;
     for (uint8_t i = 0; i < NX_REMOTE_STA_MAX; ++i)
     {
         struct ap_station *slot = &stations[i];
@@ -412,7 +405,7 @@ int urt_rw_ap_poll(void)
                 slot->vif = slot->next_vif;
                 if (add_station(slot, slot->response))
                     return -1;
-                active = true;
+                due = now + request_timeout;
             }
         }
         else
@@ -443,10 +436,14 @@ int urt_rw_ap_poll(void)
                         slot->probe = 0;
                 }
             }
-            active = true;
+            uint32_t next = slot->since + (slot->removing ? request_timeout : station_timeout);
+            if (next <= now)
+                next = now + 1;
+            if (next < due)
+                due = next;
         }
     }
-    return active;
+    return due == UINT32_MAX ? 0 : (int)(due - now);
 }
 
 int urt_rw_ap_manage(uint8_t vif, const uint8_t *frame, uint16_t length)
@@ -550,6 +547,8 @@ int urt_rw_ap_manage(uint8_t vif, const uint8_t *frame, uint16_t length)
 
 bool urt_rw_ap_station_message(const struct ke_msg *message)
 {
+    if (message->id == ME_STA_DEL_CFM)
+        return true;
     if (message->id != ME_STA_ADD_CFM || !pending)
         return false;
 

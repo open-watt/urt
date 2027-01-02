@@ -6,7 +6,7 @@ import urt.driver.bl618.ble : controller_received;
 import urt.driver.bl618.wifi_probe : share_radio;
 import urt.driver.bl618.wifi_rtos : controller_queue_ready, service_radio_tasks, wake_tasks;
 import urt.driver.bl_common.identity : chip_mac_address;
-import urt.driver.hci_host : HciPacket;
+import urt.driver.ble_hci : HciPacket;
 import urt.driver.irq : irq_critical, irq_handler_set, irq_line_enable, irq_line_disable;
 
 nothrow @nogc:

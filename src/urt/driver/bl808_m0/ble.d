@@ -3,62 +3,52 @@ module urt.driver.bl808_m0.ble;
 
 version (BL808_M0):
 
-import urt.driver.ble;
+import urt.driver.ble_hci;
 import urt.driver.bl808_m0.ble_port : controller_ready, controller_send, start_controller;
 import urt.driver.bl808_m0.wifi : library_acquire, library_deadline, library_release, library_service, LibraryUser;
-import urt.driver.hci_host;
 import urt.log : log_error;
 import urt.time : get_time, MonoTime, seconds;
 
 nothrow @nogc:
 
-enum uint num_ble = 1;
+enum uint num_ble_hci = 1;
+enum uint ble_hci_links = 4;
 
-bool ble_hw_open(uint port, ref const BLEConfig cfg)
+bool ble_hci_open(uint port, HciReady ready_)
 {
-    if (port || opened || cfg.tx_power || cfg.preferred_phy != BLEPhy.phy_1m || !library_acquire(LibraryUser.ble))
+    if (port || opened || !library_acquire(LibraryUser.ble))
         return false;
+    ready = ready_;
     opened = true;
     began = get_time();
     if (phase == Phase.failed || phase == Phase.idle)
         reset();
+    ble_signal_ready();
     return true;
 }
 
-bool ble_hw_starting(uint port)
-    => !port && opened && !ble_hw_failed(port) && !up;
-
-bool ble_hw_failed(uint port)
-    => !port && opened && (phase == Phase.failed || host_failed);
-
-bool ble_hw_stop(uint port)
+bool ble_hci_close(uint port)
 {
     if (port || !opened)
         return true;
-    if (phase == Phase.running)
-    {
-        host_stop();
-        reset();
-    }
     stopping = true;
-    return phase != Phase.resetting;
-}
-
-void ble_hw_close(uint port)
-{
-    if (port || !opened)
-        return;
-    ble_hw_stop(port);
+    if (phase == Phase.running)
+        reset();
+    if (phase == Phase.resetting)
+        return false;
+    ready = null;
     opened = stopping = false;
     library_release(LibraryUser.ble);
+    return true;
 }
 
-bool ble_hw_service(uint port, size_t budget)
+HciState ble_hci_state(uint port)
+    => phase == Phase.failed ? HciState.failed : phase == Phase.running ? HciState.running : HciState.starting;
+
+bool ble_hci_service(uint port, scope HciReceive receive)
 {
-    if (port || !opened || servicing)
+    if (port || !opened)
         return false;
-    servicing = true;
-    scope(exit) servicing = false;
     library_service();
     if (phase == Phase.radio)
     {
@@ -72,105 +62,43 @@ bool ble_hw_service(uint port, size_t budget)
         log_error("ble", "controller did not start");
         phase = Phase.failed;
     }
-    for (; phase == Phase.running && rx_used && budget; --budget)
+    for (uint budget = hci_batch; phase == Phase.running && rx_used && budget; --budget)
     {
-        const end = rx_first + rx_used;
-        const n = host_receive(rx[rx_first .. end < rx.length ? end : rx.length]);
-        rx_first = (rx_first + cast(uint)n) % rx.length;
-        rx_used -= n;
+        bool whole;
+        while (!whole && rx_used)
+        {
+            whole = reader.put(rx[rx_first]);
+            rx_first = (rx_first + 1) % rx.length;
+            --rx_used;
+        }
+        if (whole)
+            receive(reader.packet);
     }
-    if (phase == Phase.running)
-        host_service();
     return phase == Phase.running && rx_used;
 }
 
-MonoTime ble_hw_service_deadline(uint port)
+MonoTime ble_hci_deadline(uint port)
 {
     if (!opened)
         return MonoTime.init;
-    const own = phase == Phase.running ? host_deadline() :
-        phase == Phase.radio || phase == Phase.resetting ? began + start_limit : MonoTime.init;
+    const own = phase == Phase.radio || phase == Phase.resetting ? began + start_limit : MonoTime.init;
     const next = library_deadline();
     return !own || (next && next < own) ? next : own;
 }
 
-void ble_hw_poll(uint port)
-{
-    ble_hw_service(port, 32);
-}
+// The service sends again once the controller has emptied a full queue.
+bool ble_hci_send(uint port, const(ubyte)[] packet)
+    => phase == Phase.running && send(packet);
 
-bool ble_hw_scan_start(uint port, ref const BLEScanConfig cfg)
-{
-    if (opened)
-        host_scan_start(cfg);
-    return opened;
-}
+/// Leaves the shared antenna to Wi-Fi for beacons and association.
+HciScanTime ble_hci_scan_time(uint port, bool links_open)
+    => HciScanTime(100, 10);
 
-void ble_hw_scan_stop(uint port)
-{
-    host_scan_stop();
-}
-
-BLEAdv ble_hw_adv_start(uint port, ref const BLEAdvConfig cfg)
-{
-    if (!opened || cfg.tx_power || !host_adv_start(cfg))
-        return BLEAdv.init;
-    return BLEAdv(0);
-}
-
-void ble_hw_adv_stop(uint port, BLEAdv)
-{
-    host_adv_stop();
-}
-
-bool ble_hw_connect(uint port, ref const ubyte[6] peer, BLEAddrType type, ref const BLEConnConfig cfg)
-    => up && host_connect(peer, type, cfg);
-void ble_hw_connect_cancel(uint port)
-{
-    if (up)
-        host_connect_cancel();
-}
-bool ble_hw_disconnect(uint port, BLEConn conn)
-    => up && host_disconnect(conn);
-bool ble_hw_gatt_discover(uint port, BLEConn conn)
-    => up && host_discover(conn);
-bool ble_hw_gatt_read(uint port, BLEConn conn, ushort handle)
-    => up && host_read(conn, handle);
-bool ble_hw_gatt_write(uint port, BLEConn conn, ushort handle, const(ubyte)[] data, bool with_response)
-    => up && host_write(conn, handle, data, with_response);
-bool ble_hw_gatt_subscribe(uint port, BLEConn conn, ushort handle, bool enable)
-    => up && host_subscribe(conn, handle, enable);
-ushort ble_hw_get_mtu(uint port, BLEConn conn)
-    => up ? host_mtu(conn) : 0;
-byte ble_hw_get_rssi(uint port, BLEConn conn)
-    => up ? host_rssi(conn) : -128;
-
-bool ble_hw_get_mac(uint port, ref ubyte[6] mac)
-{
-    if (!up)
-        return false;
-    mac = host_address;
-    return true;
-}
-
-void ble_hw_set_ready_callback(BLEReadyCallback cb)
-{
-    ready = cb;
-    ble_signal_ready();
-}
-
-void ble_hw_set_scan_callback(uint port, BLEScanCallback cb) { host_callbacks.scan = cb; }
-void ble_hw_set_conn_callback(uint port, BLEConnCallback cb) { host_callbacks.conn = cb; }
-void ble_hw_set_discover_callback(uint port, BLEDiscoverCallback cb) { host_callbacks.discover = cb; }
-void ble_hw_set_read_callback(uint port, BLEReadCallback cb) { host_callbacks.read = cb; }
-void ble_hw_set_write_callback(uint port, BLEWriteCallback cb) { host_callbacks.write = cb; }
-void ble_hw_set_notify_callback(uint port, BLENotifyCallback cb) { host_callbacks.notify = cb; }
-
-uint ble_hw_take_rx_drops(uint port)
+uint ble_hci_take_drops(uint port)
 {
     const n = rx_lost;
     rx_lost = 0;
-    return n + host_take_rx_drops();
+    return n;
 }
 
 /// Takes one packet from a controller task. Adverts leave room for the packets the host cannot lose.
@@ -182,10 +110,8 @@ package void controller_received(const(ubyte)[] packet, bool advert)
         if (phase == Phase.idle && opened && !stopping)
         {
             rx_used = 0;
+            reader.clear();
             phase = Phase.running;
-            host_start(&send);
-            // Leaves the shared antenna to Wi-Fi for beacons and association.
-            host_scan_limit(100, 10);
         }
     }
     else if (phase == Phase.running)
@@ -222,17 +148,14 @@ enum Phase : ubyte
 
 enum start_limit = 3.seconds;
 
-__gshared BLEReadyCallback ready;
+__gshared HciReady ready;
 __gshared Phase phase;
-__gshared bool opened, stopping, servicing;
+__gshared bool opened, stopping;
 __gshared MonoTime began;
 __gshared ubyte[2048] rx;
 __gshared uint rx_first, rx_used, rx_lost;
+__gshared HciReader reader;
 
-bool up()
-    => opened && phase == Phase.running && host_ready;
-
-// The service sets the host's next timeout, and sends again once the controller has emptied a full queue.
 bool send(const(ubyte)[] packet)
 {
     const sent = controller_send(packet);

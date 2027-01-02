@@ -1,8 +1,9 @@
 // AES-128-CCM with a 13-byte nonce, as 802.15.4, Zigbee, Thread, Bluetooth LE and Matter use it (RFC 3610 with L = 2).
 module urt.crypto.aes_ccm;
 
-import urt.crypto.aes : aes_ecb_encrypt;
+import urt.crypto.aes : AesKey, with_aes_key;
 import urt.endian;
+import urt.result : InternalResult, Result;
 
 nothrow @nogc:
 
@@ -13,7 +14,7 @@ nothrow @nogc:
 // False when the tag does not match or the cipher fails. The text is wiped then, and the message is of no further use.
 bool aes_ccm(ref const ubyte[16] key, ref const ubyte[13] nonce, ubyte[] message, size_t text, size_t mic, bool open)
 {
-    if (ccm(key, nonce, message, text, mic, open))
+    if (with_aes_key!(false, aes => ccm(aes, nonce, message, text, mic, open) ? Result.success : InternalResult.data_error)(key))
         return true;
     message[text .. $ - mic] = 0;
     return false;
@@ -22,7 +23,7 @@ bool aes_ccm(ref const ubyte[16] key, ref const ubyte[13] nonce, ubyte[] message
 
 private:
 
-bool ccm(ref const ubyte[16] key, ref const ubyte[13] nonce, ubyte[] message, size_t text, size_t mic, bool open)
+bool ccm(AesKey!false aes, ref const ubyte[13] nonce, ubyte[] message, size_t text, size_t mic, bool open)
 {
     assert(text < 0xFF00 && mic >= 4 && mic <= 16 && (mic & 1) == 0);
     assert(message.length >= text + mic && message.length - text - mic <= ushort.max);
@@ -33,7 +34,7 @@ bool ccm(ref const ubyte[16] key, ref const ubyte[13] nonce, ubyte[] message, si
     counter[0] = cast(ubyte)((text ? 0x41 : 1) + ((mic - 2) << 2));
     counter[1 .. 14] = nonce[];
     storeBigEndian(cast(ushort*)&counter[14], cast(ushort)(end - text));
-    if (!encrypt(key, counter, tag))
+    if (!aes.crypt(counter, tag))
         return false;
     tag[0] ^= cast(ubyte)(text >> 8);
     tag[1] ^= cast(ubyte)text;
@@ -49,11 +50,11 @@ bool ccm(ref const ubyte[16] key, ref const ubyte[13] nonce, ubyte[] message, si
             const size_t at = (i - text) & 15;
             if (at == 0)
             {
-                if (fill && !encrypt(key, tag, tag))
+                if (fill && !aes.crypt(tag, tag))
                     return false;
                 fill = 0;
                 storeBigEndian(cast(ushort*)&counter[14], cast(ushort)++block);
-                if (!encrypt(key, counter, stream))
+                if (!aes.crypt(counter, stream))
                     return false;
             }
             message[i] ^= stream[at];
@@ -62,14 +63,14 @@ bool ccm(ref const ubyte[16] key, ref const ubyte[13] nonce, ubyte[] message, si
         }
         tag[fill] ^= b;
         fill = (fill + 1) & 15;
-        if (fill == 0 && !encrypt(key, tag, tag))
+        if (fill == 0 && !aes.crypt(tag, tag))
             return false;
     }
-    if (fill && !encrypt(key, tag, tag))
+    if (fill && !aes.crypt(tag, tag))
         return false;
 
     counter[14 .. 16] = 0;
-    if (!encrypt(key, counter, stream))
+    if (!aes.crypt(counter, stream))
         return false;
     uint differ;
     foreach (i, ref b; message[end .. $])
@@ -82,9 +83,6 @@ bool ccm(ref const ubyte[16] key, ref const ubyte[13] nonce, ubyte[] message, si
     }
     return differ == 0;
 }
-
-bool encrypt(ref const ubyte[16] key, ref const ubyte[16] input, ref ubyte[16] output)
-    => aes_ecb_encrypt(key, input, output).succeeded;
 
 
 unittest

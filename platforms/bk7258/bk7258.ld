@@ -1,7 +1,9 @@
 ENTRY(Reset_Handler)
-/* A board that reserves a filesystem window in flash defines both as physical offsets. */
+/* A board that reserves flash for a filesystem or for updates defines the window as physical offsets. */
 PROVIDE(__filesystem_start = 0);
 PROVIDE(__filesystem_end = 0);
+PROVIDE(__update_start = 0);
+PROVIDE(__update_end = 0);
 EXTERN(_write _read _close _lseek _fstat _isatty _exit _kill _getpid)
 EXTERN(_Dmodule_ref __errno_location stdout)
 

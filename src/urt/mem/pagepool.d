@@ -440,6 +440,10 @@ struct SlabHeader
 }
 enum slab_header_size = (SlabHeader.sizeof + 15) & ~15;
 enum size_t page_flag_heap = page_next_flags;
+static if (__traits(compiles, page_flags))
+    enum MemFlags slab_flags = page_flags;
+else
+    enum MemFlags slab_flags = MemFlags.dma;
 static assert(Page.link.offsetof == 0, "a free page stacks through its first word");
 
 struct Counters
@@ -506,7 +510,7 @@ shared bool _trimming;
     if (!grow)
         return null;
 
-    void[] mem = alloc(bytes, 16, MemFlags.dma);
+    void[] mem = alloc(bytes, 16, slab_flags);
     if (!mem.ptr)
     {
         atomicFetchAdd(_jumbo.fail_count, 1);
@@ -657,7 +661,7 @@ bool add_slab(Category* c)
 {
     if (c.slab_count >= c.cfg.max_slabs)
         return false;
-    void[] mem = alloc(slab_bytes(c.cfg), 16, MemFlags.dma);
+    void[] mem = alloc(slab_bytes(c.cfg), 16, slab_flags);
     if (!mem.ptr)
         return false;
 

@@ -70,7 +70,10 @@ extern(C)
         void bk_misc_check_start_type();
     uint func_init_basic();
 
-    void drv_model_init();
+    version (BekenNative)
+        uint drv_model_init();
+    else
+        void drv_model_init();
     void sctrl_init();
     void icu_init();
     void wdt_init();

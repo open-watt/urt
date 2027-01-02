@@ -236,7 +236,7 @@ boot_reserved:
     .type do_swi, %function
 do_swi:
     ldmfd   sp!, {r0-r1}
-#ifdef BK7238
+#ifdef BEKEN_NATIVE
     b       bk_trap_resv
 #else
     b       vPortYieldProcessor

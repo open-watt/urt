@@ -40,6 +40,8 @@ struct WpaApAuthenticator
     // max_clients on top of this. Sized for a small embedded AP.
     version (BK7258)
         enum size_t max_stations = 4;   // all that the radio takes
+    else version (BekenNative)
+        enum size_t max_stations = 2;
     else
         enum size_t max_stations = 8;
 

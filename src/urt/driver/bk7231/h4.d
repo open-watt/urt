@@ -5,7 +5,7 @@ module urt.driver.bk7231.h4;
 
 version (BekenNative):
 
-import urt.driver.hci_host : HciPacket, is_acl_for;
+import urt.driver.ble_hci : HciPacket, is_acl_for;
 import urt.driver.irq : irq_critical;
 import urt.mem.ring : RingBuffer;
 
@@ -77,10 +77,10 @@ void forget_packets(ushort handle)
     }
 }
 
-alias Consume = size_t function(const(ubyte)[]) nothrow @nogc;
+alias Consume = void delegate(const(ubyte)[]) nothrow @nogc;
 
 // Returns true when one transfer progressed. The caller bounds each batch.
-bool service_transport(Consume consume)
+bool service_transport(scope Consume consume)
 {
     Transfer item;
     immutable current = epoch;
@@ -105,18 +105,9 @@ bool service_transport(Consume consume)
     }
     if (output)
     {
-        while (item.data.length)
-        {
-            immutable used = consume(item.data);
-            if (current != epoch)
-                return false;
-            if (!used || used > item.data.length)
-            {
-                fault = true;
-                return false;
-            }
-            item.data = item.data[used .. $];
-        }
+        consume(item.data);
+        if (current != epoch)
+            return false;
     }
     // The controller asks for a packet in parts, each from the completion of
     // the last. Finish the packet here, before it can close or reuse a link.
@@ -250,15 +241,14 @@ unittest
         if (++completions == 1)
             controller.read(tail.ptr, 4, &done, &wakes);
     }
-    static size_t accept(const(ubyte)[] bytes) nothrow @nogc
+    void accept(const(ubyte)[] bytes) nothrow @nogc
     {
-        assert(bytes[0] == ++consumed);
-        return 1;
+        foreach (b; bytes)
+            assert(b == ++consumed);
     }
-    static size_t stop(const(ubyte)[] bytes) nothrow @nogc
+    void stop(const(ubyte)[]) nothrow @nogc
     {
         close_transport();
-        return 1;
     }
 
     open_transport(&signal);

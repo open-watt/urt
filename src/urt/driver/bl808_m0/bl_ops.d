@@ -16,6 +16,7 @@ version (BL808_M0):
 
 import urt.driver.bl618.timer : mtime_freq_hz, mtime_read;
 import urt.driver.bl_common.uart : uart0_hw_puts;
+import urt.driver.bl808_m0.wifi : library_wake;
 import urt.driver.irq : irq_global_disable, irq_global_set;
 import urt.driver.vendor_tasks;
 import urt.mem.alloc : alloc, free;
@@ -208,7 +209,7 @@ void bl_ops_event_group_delete(Semaphore* done)
 uint bl_ops_event_group_send(Semaphore* done, uint bits)
 {
     semaphore_signal(done);
-    wifi_signal_ready();
+    library_wake();
     return bits;
 }
 
@@ -216,8 +217,12 @@ uint bl_ops_event_group_wait(Semaphore* done, uint bits, int, int, uint)
 {
     if (in_task())
         semaphore_wait(done, -1);
-    else while (!semaphore_wait(done, 0))
-        service_tasks();
+    else
+    {
+        while (!semaphore_wait(done, 0))
+            service_tasks();
+        library_wake();
+    }
     return bits;
 }
 
@@ -226,7 +231,7 @@ Task* bl_ops_task_get_current() => current_task();
 void bl_ops_task_notify(Task* task)
 {
     task_notify(task);
-    wifi_signal_ready();
+    library_wake();
 }
 
 void bl_ops_task_wait(Task*, uint)
@@ -240,5 +245,6 @@ int bl_ops_mutex_lock(Mutex* mutex) => mutex_lock(mutex) ? 0 : -1;
 int bl_ops_mutex_unlock(Mutex* mutex)
 {
     mutex_unlock(mutex);
+    library_wake();
     return 0;
 }

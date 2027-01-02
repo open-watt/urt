@@ -241,7 +241,7 @@ size_t host_receive(const(ubyte)[] bytes)
     return bytes.length;
 }
 
-/// Applies timeouts and sends what is waiting. Call regularly.
+/// Applies timeouts and sends what is waiting. Call it after receiving, and by `host_deadline`.
 void host_service()
 {
     const now = get_time();
@@ -270,6 +270,26 @@ void host_service()
         }
     }
     pump();
+}
+
+/// When the next timeout is due, or MonoTime.init if there is none.
+MonoTime host_deadline()
+{
+    MonoTime next;
+    if (_state == State.failed || _state == State.stopped)
+        return next;
+    if (!_credits)
+        next = _command_at + 4.seconds;
+    if (_state == State.ready)
+        foreach (ref c; _conns)
+        {
+            if (!c.active || (!c.leaving && (c.closing || !c.ops_used || !c.sent)))
+                continue;
+            const due = c.sent_at + (c.leaving ? 40.seconds : 30.seconds);
+            if (!next || due < next)
+                next = due;
+        }
+    return next;
 }
 
 uint host_take_rx_drops()

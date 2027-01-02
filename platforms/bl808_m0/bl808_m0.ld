@@ -86,6 +86,7 @@ SECTIONS
 
     .rodata : ALIGN(8)
     {
+        *(.version .version.*)
         *(.rodata .rodata.*)
         *(.sclock_rlt_const .sclock_rlt_const.*)
 
@@ -123,6 +124,7 @@ SECTIONS
     .ramfunc : ALIGN(4)
     {
         *(.ramfunc .ramfunc.*)
+        *(.tcm_code .tcm_code.*)
     } > ITCM AT > FLASH
 
     _ramfunc_load  = LOADADDR(.ramfunc);

@@ -60,6 +60,18 @@ extern(C)
     // The transmit power then stays at the library's default.
     int rfparam_load(void*)
         => -1;
+
+    // The controller's P-256, which the host never uses. vendor.mk has the linker send the library's calls to these,
+    // which drops the originals.
+    void __wrap_ecc_init() {}
+    void __wrap_ecc_generate_key256() {}
+    void __wrap_ecc_gen_new_public_key() {}
+    void __wrap_ecc_gen_new_secret_key() {}
+    void __wrap_llm_cmd_stat_send(ushort opcode, ubyte status)
+    {
+        enum ubyte unknown_command = 1;
+        __real_llm_cmd_stat_send(opcode, is_p256(opcode) ? unknown_command : status);
+    }
 }
 
 /// The radio must be ready. The controller owns long-lived tasks, so it starts once and stays up.
@@ -127,7 +139,11 @@ void tune_modem()
     volatileStore(cast(uint*)0x20002808, 0x0842001a);
 }
 
-enum ushort update_connection = 0x2013, refuse_key = 0x201b;
+enum ushort supported_commands = 0x1002, update_connection = 0x2013, refuse_key = 0x201b;
+
+// Makes a key pair, or a shared key in either of two ways.
+bool is_p256(ushort opcode)
+    => opcode == 0x2025 || opcode == 0x2026 || opcode == 0x205e;
 
 // Layouts from the pinned hci_onchip.h (RV32 ABI).
 enum Kind : ubyte
@@ -204,6 +220,7 @@ byte bt_onchiphci_send(Kind kind, ushort destination, const(Packet)* packet);
 ushort bt_onchiphci_hanlde_rx_acl(void* message, ubyte* buffer);
 ushort ble_util_buf_acl_tx_alloc();
 void ble_util_buf_acl_tx_free(ushort buffer);
+void __real_llm_cmd_stat_send(ushort opcode, ubyte status);
 
 // Runs in the controller's task and may not block. Events come without their headers.
 void receive(Kind kind, ushort id, ubyte* data, ubyte length)
@@ -221,6 +238,12 @@ void receive(Kind kind, ushort id, ubyte* data, ubyte length)
             p[3] = 1;
             p[4] = cast(ubyte)id;
             p[5] = cast(ubyte)(id >> 8);
+            if (id == supported_commands && length > 42)
+            {
+                // The P-256 commands. The status comes before the list.
+                data[1 + 34] &= ~0x06;
+                data[1 + 41] &= ~0x04;
+            }
             break;
         case Kind.command_status:
             header = 7;

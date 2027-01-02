@@ -4,6 +4,8 @@ PROVIDE(__filesystem_start = 0);
 PROVIDE(__filesystem_end = 0);
 PROVIDE(__update_start = 0);
 PROVIDE(__update_end = 0);
+PROVIDE(__update_record_start = 0);
+PROVIDE(__update_record_end = 0);
 EXTERN(_write _read _close _lseek _fstat _isatty _exit _kill _getpid)
 EXTERN(_Dmodule_ref __errno_location stdout)
 

@@ -2,7 +2,6 @@
 // The board's link defines the start and end of each as physical offsets; without them, or when they do not fit
 // the device, there is no partition.
 // The WB5E protects the lower 4 MiB. The BW05S comes unprotected, so keep the windows above the application.
-// Neither platform changes write protection.
 module urt.driver.bk7258.flash;
 
 import urt.attribute : critical;
@@ -17,17 +16,17 @@ package(urt):
 
 bool partition(size_t index, out FlashPartition partition)
 {
-    foreach (use; [FlashUse.filesystem, FlashUse.update])
+    foreach (Window which; Window.min .. cast(Window)(Window.max + 1))
     {
         NorWindow w;
-        if (!window(use, w) || index--)
+        if (!window(which, w) || index--)
             continue;
         partition.address = w.start;
         partition.size = w.end - w.start;
         partition.erase_size = sector_size;
         partition.program_size = 1;
-        partition.name = use == FlashUse.update ? "update" : "filesystem";
-        partition.use = use;
+        partition.name = window_names[which];
+        partition.use = window_uses[which];
         return true;
     }
     return false;
@@ -65,6 +64,30 @@ bool erase(uint address, uint length)
 }
 
 package(urt.driver.bk7258):
+
+version (BK7239N) {}
+else
+{
+    // A bootloader that keeps an update record protects the whole device after it installs an image. Go back to the
+    // lower 4 MiB, while the bootloader's dual reads are still in place.
+    void protection_restore()
+    {
+        enum uint gd25q64 = 0xc8_6517;
+        enum uint block_protect = 0x1f << 2, lower_half = 0x0e << 2;
+        enum uint status_field = 0xffff << 10;
+
+        command(Command.read_id, 0);
+        NorWindow record;
+        if ((reg_read(Reg.id) & 0xff_ffff) != gd25q64 || !window(Window.record, record))
+            return;
+        command(Command.read_status, 0);
+        immutable status = reg_read(Reg.state) & 0xff;
+        if ((status & block_protect) != block_protect)
+            return;
+        reg_write(Reg.config, (reg_read(Reg.config) & ~status_field) | ((status & ~block_protect) | lower_half) << 10);
+        command(Command.write_status, 0);
+    }
+}
 
 // The bootloader leaves dual reads at 48 MHz. Every GigaDevice part the vendor lists runs quad reads at 80 MHz.
 void fast_reads_enable()
@@ -110,6 +133,8 @@ enum Reg : uint
 
 enum Command : uint
 {
+    read_status = 3,
+    write_status = 4,
     read = 5,
     read_status2 = 6,
     program = 12,
@@ -124,21 +149,46 @@ enum LineMode : uint
     quad = 2 << 4,
 }
 
+enum Window : ubyte
+{
+    filesystem,
+    update,
+    record,
+}
+
+static immutable string[Window.max + 1] window_names = ["filesystem", "update", "update-record"];
+static immutable FlashUse[Window.max + 1] window_uses = [FlashUse.filesystem, FlashUse.update, FlashUse.other];
+
 extern(C) extern __gshared const ubyte __filesystem_start, __filesystem_end, __update_start, __update_end;
+extern(C) extern __gshared const ubyte __update_record_start, __update_record_end;
 
 __gshared bool _quad;
 __gshared uint _boot_clock;
 
-bool window(FlashUse use, out NorWindow w)
+bool window(Window which, out NorWindow w)
 {
-    w = use == FlashUse.update ? NorWindow(cast(uint)&__update_start, cast(uint)&__update_end)
-                               : NorWindow(cast(uint)&__filesystem_start, cast(uint)&__filesystem_end);
+    final switch (which)
+    {
+        case Window.filesystem:
+            w = NorWindow(cast(uint)&__filesystem_start, cast(uint)&__filesystem_end);
+            break;
+        case Window.update:
+            w = NorWindow(cast(uint)&__update_start, cast(uint)&__update_end);
+            break;
+        case Window.record:
+            w = NorWindow(cast(uint)&__update_record_start, cast(uint)&__update_record_end);
+            break;
+    }
     return w.start >= lowest_window && w.valid(device_size(), sector_size);
 }
 
 bool window_at(uint address, size_t length, out NorWindow w)
-    => (window(FlashUse.filesystem, w) && w.contains(address, length)) ||
-       (window(FlashUse.update, w) && w.contains(address, length));
+{
+    foreach (Window which; Window.min .. cast(Window)(Window.max + 1))
+        if (window(which, w) && w.contains(address, length))
+            return true;
+    return false;
+}
 
 // 2^n bytes from the JEDEC capacity code of the identity startup read.
 uint device_size()

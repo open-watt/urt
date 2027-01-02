@@ -57,6 +57,12 @@ ifeq ($(CONFIG),unittest)
   endif
 endif
 
+ifdef PROBE
+  BAREMETAL_LD := platforms/bl618/bl618.ld
+  DFLAGS := $(DFLAGS) -L-T$(BAREMETAL_LD) -J=probes $(if $(INJECT),-d-version=Inject)
+  URT_SOURCES := $(URT_SOURCES) $(PROBE)
+endif
+
 # Resolve build mode + target file
 ifneq ($(filter freertos baremetal,$(OS)),)
   ifdef BAREMETAL_LD

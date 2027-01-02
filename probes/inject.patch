@@ -1,0 +1,52 @@
+diff --git a/src/urt/driver/bl_common/sdmmc.d b/src/urt/driver/bl_common/sdmmc.d
+index a89d362b..4eadd9fa 100644
+--- a/src/urt/driver/bl_common/sdmmc.d
++++ b/src/urt/driver/bl_common/sdmmc.d
+@@ -138,6 +138,8 @@ Result sdmmc_hw_submit(ref SdmmcHost host, ref SdmmcOperation operation, ref con
+ }
+ 
+ 
++public __gshared uint inject;
++
+ private:
+ 
+ // The phase names the event that ends the command: its response, the end of the card's busy, or the end of its data.
+@@ -242,6 +244,8 @@ bool wait_register(uint address, uint mask, uint value)
+ 
+ bool reset(uint what)
+ {
++    if (inject && inject < 4 && what == reset_lines)
++        return false;
+     write(clock_control, read(clock_control) | what);
+     return wait_register(clock_control, what, 0);
+ }
+@@ -325,7 +329,7 @@ void issue(Phase phase, uint index, uint value, uint mode)
+ 
+ void arm_deadline(ulong grace = 0)
+ {
+-    oneshot_set(_deadline, mtime_read() + _t.timeout + grace, &deadline_passed);
++    oneshot_set(_deadline, mtime_read() + _t.timeout + (inject == 4 ? 0 : grace), &deadline_passed);
+ }
+ 
+ void sdh_isr(uint)
+@@ -375,6 +379,8 @@ void take_response()
+ // time may finish, as some cards never send data again if CMD12 cuts a single block short.
+ void deadline_passed(void*)
+ {
++    if (inject && inject < 4)
++        return failed(SdmmcError.timeout);
+     if (read(interrupt_status) & st_all)
+         return arm_deadline();
+     if (_t.phase == Phase.data)
+@@ -396,7 +402,10 @@ void failed(SdmmcError error)
+     if (!reset(reset_lines))
+     {
+         // Its DMA must not touch the buffer once the caller has it back, and without a bus clock it cannot.
+-        stop_host();
++        if (inject == 2)
++            irq_line_disable(sdh_irq);
++        else
++            stop_host();
+         _t.phase = Phase.dead;
+     }
+     else if (_t.phase == Phase.data)

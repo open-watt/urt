@@ -1,0 +1,59 @@
+name: M0P SD test images
+
+on:
+  push:
+    branches: [ "bl618/sd-images" ]
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: sdrev, probe: probe-review }
+          - { name: sdrev4k, probe: probe-review }
+          - { name: sdfault, probe: probe-review }
+          - { name: sdfull, probe: probe }
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+
+      - uses: dlang-community/setup-dlang@v2
+        with:
+          compiler: ldc-1.43.0
+
+      - uses: ./.github/actions/setup-cross
+        with:
+          toolchain: riscv64-unknown-elf
+
+      - name: Use a 4 KB DMA boundary
+        if: matrix.name == 'sdrev4k'
+        run: |
+          sed -i 's/dma_boundary = [0-9]* \* 1024, dma_boundary_field = [0-9]/dma_boundary = 4096, dma_boundary_field = 0/; s/dma_boundary = [0-9_]*, dma_boundary_field = [0-9]/dma_boundary = 4096, dma_boundary_field = 0/' src/urt/driver/bl_common/sdmmc.d
+          grep -n "dma_boundary = 4096, dma_boundary_field = 0" src/urt/driver/bl_common/sdmmc.d
+
+      - name: Inject a reset that never finishes
+        if: matrix.name == 'sdfault'
+        run: git apply -v probes/inject.patch
+
+      - name: Build
+        run: |
+          printf %s "$(git rev-parse --short=8 HEAD~1)-${{ matrix.name }}" > probes/rev.txt
+          make PLATFORM=bl618 CONFIG=release INJECT=${{ matrix.name == 'sdfault' && '1' || '' }} "PROBE=probes/${{ matrix.probe }}.d ${{ matrix.probe != 'probe' && 'src/urt/driver/bl808/watchdog.d' || '' }}"
+          cp bin/bl618_release/urt_test openwatt; cp bin/bl618_release/urt_test.bin fw.bin
+          riscv64-unknown-elf-size openwatt
+          riscv64-unknown-elf-objdump -r -d -j .ramfunc openwatt | grep -E 'call|jal' | grep -E '__riscv_(save|restore)|<.*> *$' | grep -vE '62fc' | head || true
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ${{ matrix.name }}
+          path: |
+            openwatt
+            fw.bin
+          if-no-files-found: error

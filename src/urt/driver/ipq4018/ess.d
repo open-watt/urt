@@ -33,6 +33,8 @@ bool ess_init()
         write(reserved_table + 16 * last + 4, reserved_redirect | (1 << (reserved_ports_shift + cpu_port)) | 0x0180);
         write(reserved_table + 16 * last + 8, reserved_valid);
     }
+    // Without this the switch ignores the jack a transmit descriptor names, and looks the address up instead.
+    update(cpu_header_ctrl, header_rx, header_rx_all);
     update(fw_ctrl0, 0, cpu_port_enable);
     write(fw_ctrl1, all_ports * 0x0101_0101);
     update(port_lookup, lookup_fields, front_ports | lookup_forward);
@@ -85,6 +87,8 @@ enum uint module_en = 0x30, mib_enable = 1;
 enum uint port_status = 0x7c;
 enum uint mac_speed = 3, mac_enable = 3 << 2, mac_flow = 3 << 4, mac_full_duplex = 1 << 6, mac_link_up = 1 << 8, mac_auto = 1 << 9;
 enum uint cpu_mac = EthSpeed.s1000m | mac_flow | mac_full_duplex;
+
+enum uint cpu_header_ctrl = 0x9c, header_rx = 3 << 2, header_rx_all = 2 << 2;
 
 enum uint atu_func = 0x60c, atu_busy = 1u << 31;
 enum uint atu_flush = 1, atu_flush_port = 5, atu_port_enable = 1 << 14, atu_port_shift = 8;

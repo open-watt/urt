@@ -391,20 +391,24 @@ size_t wifi_hw_ap_get_clients(ubyte port, WifiStaInfo[] buf)
 
 bool wifi_hw_scan_start(ubyte port, ref const WifiScanConfig cfg)
 {
-    if (_scan_in_progress)
+    if (_scan_in_progress || cfg.channel > 14 || (cfg.channel != 0 && cfg.band == WifiBand._5ghz))
         return false;
 
     _scan_results_count = 0;
     _scan_in_progress = true;
 
+    mac_addr bssid = mac_addr([0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
+    ushort channel = cfg.channel;
+
     bl_send_scanu_para p;
-    if (cfg.channel != 0)
+    p.bssid = &bssid;
+    p.mac = _vif_mac_sta.ptr;
+    if (channel != 0)
     {
-        _scan_channel_one[0] = channel_to_freq(cfg.channel, cfg.band);
-        p.channels = _scan_channel_one.ptr;
+        p.channels = &channel;
         p.channel_num = 1;
     }
-    p.duration_scan = cfg.dwell_ms == 0 ? 110 : cfg.dwell_ms;
+    p.duration_scan = 1000 * (cfg.dwell_ms == 0 ? 110 : cfg.dwell_ms);     // in microseconds
     p.scan_mode = cfg.passive ? 1 : 0;
 
     if (bl_send_scanu_req(&_bl_hw, &p) != 0)
@@ -417,7 +421,8 @@ bool wifi_hw_scan_start(ubyte port, ref const WifiScanConfig cfg)
 
 void wifi_hw_scan_stop(ubyte port)
 {
-    _scan_in_progress = false;
+    // The firmware cannot cancel a scan. Keep its slot until we consume the queued confirmation.
+    _scan_cancelled = _scan_in_progress;
 }
 
 size_t wifi_hw_scan_get_results(ubyte port, WifiScanResult[] buf)
@@ -788,10 +793,9 @@ __gshared ubyte     _ap_channel;
 __gshared bool      _ap_hidden;
 __gshared bool      _ap_deriving;
 
-__gshared bool _scan_in_progress;
+__gshared bool _scan_in_progress, _scan_cancelled;
 __gshared WifiScanResult[16] _scan_results;
 __gshared size_t _scan_results_count;
-__gshared ushort[1] _scan_channel_one;
 
 __gshared ubyte _current_channel;
 
@@ -1135,6 +1139,7 @@ private void install_msg_hdlrs()
 
 private void reset_queues()
 {
+    _scan_in_progress = _scan_cancelled = false;
     ++_queue_generation;
     _wifi_evt_head = 0;
     _wifi_evt_tail = 0;
@@ -1224,7 +1229,7 @@ package void queue_event(WifiEvent event, const(void)* data)
 {
     if (_wifi_evt_head - _wifi_evt_tail >= wifi_evt_cap)
     {
-        _wifi_evt_tail++;
+        consume_event();
         ++_wifi_evt_drops;
     }
     auto slot = &_wifi_evt_queue[_wifi_evt_head & (wifi_evt_cap - 1)];
@@ -1246,8 +1251,6 @@ package void queue_event(WifiEvent event, const(void)* data)
 
 private size_t dispatch_queued_callbacks(size_t budget, uint generation)
 {
-    if (_event_cb is null)
-        _wifi_evt_tail = _wifi_evt_head;
     if (_rx_cb is null)
         _wifi_rx_tail = _wifi_rx_head;
 
@@ -1271,20 +1274,25 @@ private size_t dispatch_queued_callbacks(size_t budget, uint generation)
     return dispatched;
 }
 
+private bool consume_event()
+{
+    const event = _wifi_evt_queue[_wifi_evt_tail++ & (wifi_evt_cap - 1)].event;
+    if (event != WifiEvent.scan_done && event != WifiEvent.scan_failed)
+        return true;
+    const deliver = _scan_in_progress && !_scan_cancelled;
+    _scan_in_progress = _scan_cancelled = false;
+    return deliver;
+}
+
 private bool dispatch_one_event()
 {
-    auto cb = _event_cb;
-    if (cb is null)
-    {
-        _wifi_evt_tail = _wifi_evt_head;
-        return false;
-    }
     if (_wifi_evt_head == _wifi_evt_tail)
         return false;
 
-    auto slot = &_wifi_evt_queue[_wifi_evt_tail & (wifi_evt_cap - 1)];
-    WifiQueuedEvent queued = *slot;
-    _wifi_evt_tail++;
+    WifiQueuedEvent queued = _wifi_evt_queue[_wifi_evt_tail & (wifi_evt_cap - 1)];
+    auto cb = _event_cb;
+    if (!consume_event() || cb is null)
+        return true;
     const(void)* event_data;
     if (queued.event == WifiEvent.sta_disconnected)
         event_data = &queued.disconnect;
@@ -1408,6 +1416,8 @@ extern (C) int on_scanu_result_ind(bl_hw* hw, bl_cmd* cmd, ipc_e2a_msg* msg)
     enum size_t HDR_FIXED = 24 + 12;
     ubyte* p = cast(ubyte*)body_ + scanu_result_ind_body.sizeof;
     int frame_len = body_.length;
+    if (frame_len < HDR_FIXED)
+        return 0;
 
     const(ubyte)[] ssid;
     if (frame_len > HDR_FIXED + 2)
@@ -1423,29 +1433,39 @@ extern (C) int on_scanu_result_ind(bl_hw* hw, bl_cmd* cmd, ipc_e2a_msg* msg)
         }
     }
 
-    if (_scan_results_count >= _scan_results.length)
-        return 0;   // buffer full -- silently drop
+    const channel = freq_to_channel(body_.center_freq);
+    if (ssid.length != 0 && channel != 0 && _sta_ops)
+        _sta_ops.scan_result(ssid, channel);
 
-    auto r = &_scan_results[_scan_results_count++];
-    r.bssid     = body_.sa;
+    // The firmware passes on every beacon and probe response and leaves body_.sa empty.
+    // Keep the strongest from each BSSID.
+    const ubyte[6] bssid = p[16 .. 22];
+    size_t i;
+    while (i < _scan_results_count && _scan_results[i].bssid != bssid)
+        ++i;
+    if (i == _scan_results.length || (i < _scan_results_count && _scan_results[i].rssi >= body_.rssi))
+        return 0;
+    if (i == _scan_results_count)
+        ++_scan_results_count;
+
+    auto r = &_scan_results[i];
+    r.bssid     = bssid;
     r.rssi      = body_.rssi;
-    r.channel   = freq_to_channel(body_.center_freq);
+    r.channel   = channel;
     r.band      = body_.band == 0 ? WifiBand._2_4ghz : WifiBand._5ghz;
     r.bandwidth = WifiBandwidth.bw_20mhz;
-    r.auth      = WifiAuth.open;
+    r.auth      = WifiAuth.unknown;
     r.ssid_len  = ssid.length > r.ssid_buf.length ? cast(ubyte)r.ssid_buf.length : cast(ubyte)ssid.length;
     if (r.ssid_len)
         r.ssid_buf[0 .. r.ssid_len] = cast(char[])ssid[0 .. r.ssid_len];
-    if (ssid.length != 0 && r.channel != 0 && _sta_ops)
-        _sta_ops.scan_result(ssid, r.channel);
-
     return 0;
 }
 
 extern (C) int on_scanu_start_cfm(bl_hw* hw, bl_cmd* cmd, ipc_e2a_msg* msg)
 {
-    _scan_in_progress = false;
-    queue_event(WifiEvent.scan_done, null);
+    // SCANU_START_CFM carries a one-byte status (CO_OK is zero).
+    const ok = msg.param_len != 0 && *cast(const(ubyte)*)msg.param.ptr == 0;
+    queue_event(ok ? WifiEvent.scan_done : WifiEvent.scan_failed, null);
     return 0;
 }
 
@@ -1629,13 +1649,4 @@ private void update_rx_filter()
         return;
     mm_env.host_filter = wanted;
     *cast(uint*)cast(size_t)0x24B0_0060 = wanted | mm_env.firmware_filter;
-}
-
-private ushort channel_to_freq(ubyte ch, WifiBand band) pure
-{
-    if (band == WifiBand._5ghz || ch >= 36)
-        return cast(ushort)(5180 + (ch - 36) * 5);
-    if (ch == 14)
-        return 2484;
-    return cast(ushort)(2412 + (ch - 1) * 5);
 }

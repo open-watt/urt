@@ -1,6 +1,7 @@
 module urt.driver.ipq4018.psgmii;
 
 import core.volatile : volatileLoad, volatileStore;
+import urt.driver.ipq4018.ess : ess_block_ports;
 import urt.driver.qualcomm.timer : GenericTimer;
 
 nothrow @nogc:
@@ -53,6 +54,7 @@ struct Calibration
         case Step.soc_pll:
             if (!(read(0x0009_80a0) & 1))
                 return wait_until(timer, deadline);
+            ess_block_ports();
             step = Step.release_phy;
             return 50;
         case Step.ready:

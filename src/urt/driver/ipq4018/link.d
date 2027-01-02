@@ -1,7 +1,8 @@
 module urt.driver.ipq4018.link;
 
+import urt.driver.qualcomm.scan : scan_frequencies, scan_settings;
 import urt.driver.wifi : WifiScanConfig;
-import urt.driver.wifi_radio : channels, frequency, high_channels, low_channels, station_link, WifiRegion;
+import urt.driver.wifi_radio : high_channels, low_channels, station_link, WifiRegion;
 
 nothrow @nogc:
 
@@ -24,20 +25,9 @@ uint build_scan(ref ScanWords words, uint index, ref const WifiRegion region, re
     if (scan_config.ssid.length > 32)
         return 0;
     const quiet = scan_config.passive;
-    const uint dwell = scan_config.dwell_ms;
-    // A hidden network only answers when asked by name, and one lost frame would miss it.
-    const named = scan_config.ssid.length != 0;
-    // At a lower priority the radio never leaves its own channel while more than eight access points send beacons.
-    enum uint highest_priority = 4;
-    const uint[16] common = [0xa001, 0xa001, station_link, highest_priority, 0x11f, dwell ? dwell : named ? 100 : 50, dwell ? dwell : 150, 50, 500, named ? 30 : 0, 0, 0, 20_000, 5, quiet ? 1 : index ? 8 : 12, 0];
-    words[0 .. 16] = common;
+    words[0 .. 16] = scan_settings(station_link, index != 0, 0x11f, scan_config);
     words[16] = 1;
-    uint count;
-    foreach (number; channels(index))
-    {
-        if ((!scan_config.channel || scan_config.channel == number) && region.limit(number).dbm)
-            words[header + count++] = frequency(index, number);
-    }
+    const count = scan_frequencies(words[header .. header + high_channels.length], index != 0, region, scan_config);
     words[17] = count;
     uint end = header + count;
     if (!quiet)

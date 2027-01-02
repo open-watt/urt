@@ -594,6 +594,18 @@ else ifeq ($(CONFIG)$(filter windows linux ubuntu freebsd,$(OS)),unittest$(OS))
     URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ameba/wlan_sta.d
     URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ipq4018/firmware.d
     URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ipq4018/link.d
+    URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ipq6010/commands.d
+    URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ipq6010/frames.d
+    URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ipq6010/glink.d
+    URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ipq6010/htc.d
+    URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ipq6010/htt.d
+    URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ipq6010/image.d
+    URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ipq6010/qrtr.d
+    URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ipq6010/smem.d
+    URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ipq6010/wlfw.d
+    URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/ipq6010/wmi.d
+    URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/qualcomm/peer.d
+    URT_SOURCES := $(URT_SOURCES) $(URT_SRCDIR)/urt/driver/qualcomm/scan.d
 endif
 ifneq ($(filter bk7239n bk7258,$(PLATFORM)),)
     URT_SOURCES := $(URT_SOURCES) $(call urt_d_files,$(URT_SRCDIR)/urt/driver/bk7258)

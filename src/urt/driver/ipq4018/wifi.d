@@ -6,6 +6,7 @@ import urt.driver.ipq4018.firmware : board_data_length;
 import urt.driver.ipq4018.link : build_scan, ScanWords;
 import urt.driver.ipq4018.radio : above_noise, num_radios, radio_links, RadioBoot, RadioImages, RadioSink;
 import urt.driver.irq : irq_handler_set, irq_line_disable, irq_line_enable, irq_line_set_priority;
+import urt.driver.qualcomm.peer : PeerDescription;
 import urt.driver.qualcomm.timer : GenericTimer;
 import urt.driver.wifi;
 import urt.driver.wifi_radio;
@@ -314,28 +315,18 @@ nothrow @nogc:
 
     void set_peer(uint link, ref const ubyte[6] mac, uint id, uint capability, scope const(ubyte)[] rates, ref const Ability peer, WifiBandwidth width, bool secured)
     {
+        const described = PeerDescription(link, index != 0, mac, id, capability, rates, peer, width, secured);
         uint[89] words = 0;
-        words[0] = low(mac);
-        words[1] = high(mac);
-        words[2] = link;
-        words[3] = 1;
-        words[4] = id;
-        words[5] = 1 | (peer.wmm ? 2 : 0) | (secured ? 4 : 0);
-        words[6] = capability;
-        words[7] = 10;
-        words[12] = cast(uint)rates.length;
-        bool modern;
-        foreach (i, rate; rates)
-        {
-            const cck = rate == 2 || rate == 4 || rate == 11 || rate == 22;
-            modern |= !cck;
-            (cast(ubyte*)(words.ptr + 13))[i] = cast(ubyte)(rate | (cck ? 0x80 : 0));
-        }
-        words[80] = 1;
-        words[82] = index ? 0 : modern ? 1 : 2;
+        words[0 .. 12] = described.words;
+        words[12] = described.legacy_count;
+        (cast(ubyte*)(words.ptr + 13))[0 .. 16] = described.legacy;
+        words[46] = described.ht_count;
+        (cast(ubyte*)(words.ptr + 47))[0 .. 16] = described.ht;
+        words[80] = described.stream_count;
+        words[81] = described.vht_caps;
+        words[82] = described.mode;
+        words[83 .. 87] = described.vht_rates;
         words[87] = 0xff;
-        if (peer.ht)
-            describe_peer(words, peer, peer.width < width ? peer.width : width);
         command(Command.associate_peer, words);
     }
 
@@ -410,45 +401,6 @@ private:
     {
         const uint[4] words = [link, low(mac), high(mac), value];
         command(id, words[0 .. id == Command.delete_peer ? 3 : 4]);
-    }
-
-    void describe_peer(ref uint[89] words, ref const Ability peer, WifiBandwidth width)
-    {
-        const wide = width >= WifiBandwidth.bw_40mhz, fast = peer.vht && index;
-        words[5] |= 0x1000 | (wide ? 0x2000 : 0) | (peer.ht_caps & (ht_send_stbc | ht_receive_stbc) ? 0x8000 : 0) | (peer.ht_caps & ht_ldpc ? 0x1_0000 : 0);
-        words[8] = peer.ht_caps;
-        words[9] = (1 << 13 + (peer.ampdu & 3)) - 1;
-        static immutable ubyte[8] spacing = [0, 1, 1, 1, 2, 4, 8, 16];
-        words[10] = spacing[peer.ampdu >> 2 & 7];
-        words[11] = 8 | (wide ? 2 : 0) | (peer.ht_caps & (ht_short_guard_20 | ht_short_guard_40) ? 4 : 0) | (peer.ht_caps & ht_send_stbc ? 0x20 : 0)
-            | (peer.ht_caps & ht_receive_stbc) >> 8 << 6 | (peer.ht_rates[1] ? 1 : 0);
-        auto list = cast(ubyte*)(words.ptr + 47);
-        foreach (ubyte rate; 0 .. streams * 8)
-        {
-            if (peer.ht_rates[rate / 8] & 1 << rate % 8)
-                list[words[46]++] = rate;
-        }
-        // The firmware stops on an empty list, so a client that names no rates gets the compulsory ones.
-        if (!words[46])
-        {
-            words[46] = 8;
-            foreach (ubyte rate; 0 .. 8)
-                list[rate] = rate;
-        }
-        words[80] = common_streams(peer, fast);
-        words[82] = (wide ? 6 : 4) + (index ? 0 : 1);
-        if (!fast)
-            return;
-        const longest = (1 << 13 + (peer.vht_caps >> 23 & 7)) - 1;
-        if (longest > words[9])
-            words[9] = longest;
-        words[5] |= 0x200_0000 | (width == WifiBandwidth.bw_80mhz ? 0x400_0000 : 0);
-        words[81] = peer.vht_caps;
-        words[82] = 8 + width;
-        words[83] = peer.vht_receive_rate;
-        words[84] = peer.vht_receive;
-        words[85] = peer.vht_send_rate;
-        words[86] = peer.vht_send;
     }
 
     void handle_event(uint id, const(uint)[] words)

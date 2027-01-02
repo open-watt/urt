@@ -16,6 +16,11 @@ void dma_prepare_rx(const(void)* buffer, size_t length)
 void dma_complete_rx(const(void)* buffer, size_t length)
     => maintain!(Operation.invalidate)(buffer, length);
 
+void barrier()
+{
+    asm nothrow @nogc { "dsb sy" ::: "memory"; }
+}
+
 private:
 
 enum Operation { clean, clean_invalidate, invalidate }

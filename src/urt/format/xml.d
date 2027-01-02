@@ -2,6 +2,7 @@ module urt.format.xml;
 
 import urt.array : takeFront;
 import urt.conv;
+import urt.format.chunk;
 import urt.string;
 import urt.string.uni : uni_convert;
 
@@ -27,15 +28,46 @@ struct XmlAttr
     const(char)[] value;
 }
 
-// Pull tokenizer over a complete document. Names and values are slices of the input; text and
-// attribute values are raw (still escaped) and decode with decode_xml.
-struct XmlReader
+alias XmlReader = XmlTokenizer!WholeInput;
+alias XmlStreamReader = XmlTokenizer!ChunkInput;
+
+// Pull tokenizer over a complete document, or one fed in chunks. Names and values are slices valid until
+// the next event; text and attribute values are raw (still escaped) and decode with decode_xml.
+//
+// XmlStreamReader returns none when it needs another chunk. It delivers text as it arrives: partial() says
+// that more of the same text follows, and no fragment splits a reference that is shorter than the buffer.
+struct XmlTokenizer(Input)
 {
 nothrow @nogc:
 
-    this(const(char)[] text) pure
+    static if (is(Input == WholeInput))
     {
-        _text = text;
+        this(const(char)[] text) pure
+        {
+            _in.text = text;
+        }
+    }
+    else
+    {
+        // Both must outlive the reader. A tag, or the whitespace that follows one, fails unless it is
+        // shorter than buffer. names holds the name of every open element, and a byte more for each.
+        this(char[] buffer, char[] names) pure
+        {
+            assert(buffer.length > cdata_start.length);
+            _in = ChunkInput(buffer);
+            _names = names;
+        }
+
+        // Call next() until it returns none before feeding another chunk or finishing.
+        void feed(const(char)[] chunk) pure
+        {
+            if (_event != XmlEvent.error)
+                _in.feed(chunk);
+        }
+        void finish() pure
+        {
+            _in.ended = true;
+        }
     }
 
     XmlEvent event() const pure
@@ -48,6 +80,8 @@ nothrow @nogc:
         => _content;
     bool cdata() const pure
         => _cdata;
+    bool partial() const pure
+        => _in_text || !_until.empty;
     int depth() const pure
         => _depth;
 
@@ -63,94 +97,119 @@ nothrow @nogc:
 
         while (true)
         {
-            if (_text.empty)
-                return _depth == 0 ? set(XmlEvent.eof) : fail();
-
-            if (_text[0] != '<')
+            const(char)[] t = _in.text;
+            if (!_until.empty)
             {
-                const(char)[] t = _text.takeFront(_text.findFirst('<'));
-                if (_depth == 0 || t.trimFront.empty)
+                size_t length = t.findFirst(_until);
+                bool found = length < t.length;
+                if (found)
+                {
+                    _in.text = t[length + _until.length .. $];
+                    _until = null;
+                }
+                else
+                {
+                    if (_in.ended)
+                        return fail();
+                    length -= overlap(t, _until);
+                    _in.text = t[length .. $];
+                }
+                if (_cdata && (found || length > 0))
+                {
+                    _content = t[0 .. length];
+                    return set(XmlEvent.text);
+                }
+                if (found || _in.more())
                     continue;
-                _content = t;
+                return starved();
+            }
+
+            if (t.empty)
+            {
+                if (_in.more())
+                    continue;
+                return _in.ended && _depth == 0 ? set(XmlEvent.eof) : starved();
+            }
+
+            if (_in_text || t[0] != '<')
+            {
+                size_t length = t.findFirst('<');
+                bool cut = length == t.length && !_in.ended;
+                size_t space = _in_text ? 0 : length - t[0 .. length].trimFront.length;
+                bool blank = !_in_text && space == length;
+                if (_depth > 0 && _in.too_long(space))
+                    return fail();
+                if (_depth > 0 && cut)
+                {
+                    length = whole_references(t);
+                    if (_in.too_long(t.length - length))
+                        length = t.length;
+                }
+                if (_depth > 0 && cut && (blank || length == 0))
+                {
+                    if (_in.more())
+                        continue;
+                    return starved();
+                }
+                _in.text = t[length .. $];
+                if (_depth == 0 || blank)
+                    continue;
+                _content = t[0 .. length];
                 _cdata = false;
+                _in_text = cut;
                 return set(XmlEvent.text);
             }
 
-            if (_text.startsWith("<![CDATA["))
+            _cdata = t.startsWith(cdata_start);
+            if (_cdata)
             {
-                _text = _text[9 .. $];
-                size_t i = _text.findFirst("]]>");
-                if (i == _text.length)
-                    return fail();
-                _content = _text.takeFront(i);
-                _text = _text[3 .. $];
-                _cdata = true;
-                return set(XmlEvent.text);
-            }
-            if (_text.startsWith("<!--"))
-            {
-                if (!skip_past("-->", 4))
-                    return fail();
+                skip_to("]]>", cdata_start.length);
                 continue;
             }
-            if (_text.startsWith("<?"))
+            if (t.startsWith("<!--"))
             {
-                if (!skip_past("?>", 2))
-                    return fail();
+                skip_to("-->", 4);
                 continue;
             }
-            if (_text.startsWith("<!"))
+            if (t.startsWith("<?"))
             {
-                if (!skip_past(">", 2))
-                    return fail();
+                skip_to("?>", 2);
                 continue;
             }
 
-            if (_text.length > 1 && _text[1] == '/')
+            size_t end = t.length;
+            if (!cdata_start.startsWith(t) && !"<!--".startsWith(t))
             {
-                _text = _text[2 .. $];
+                if (t[1] == '!')
+                {
+                    skip_to(">", 2);
+                    continue;
+                }
+                end = tag_end(t);
+            }
+            if (end == t.length)
+            {
+                if (_in.more())
+                    continue;
+                return starved();
+            }
+            if (_in.too_long(end + 1))
+                return fail();
+
+            _in.text = t[end + 1 .. $];
+            if (t[1] == '/')
+            {
+                const(char)[] tag = t[2 .. end];
                 const(char)[] prefix, name;
-                if (!take_name(prefix, name))
+                if (!take_name(tag, prefix, name) || !tag.trimFront.empty)
                     return fail();
-                _text = _text.trimFront;
-                if (_text.empty || _text[0] != '>')
-                    return fail();
-                _text = _text[1 .. $];
                 return end_element(name, prefix);
             }
 
-            _text = _text[1 .. $];
-            if (!take_name(_prefix, _name))
+            _empty_element = t[end - 1] == '/';
+            _attrs = t[1 .. _empty_element ? end - 1 : end];
+            if (!take_name(_attrs, _prefix, _name) || !push_name(_name))
                 return fail();
-            if (_depth == max_xml_depth)
-                return fail();
-
-            size_t i = 0;
-            bool self_closing = false;
-            while (true)
-            {
-                if (i == _text.length)
-                    return fail();
-                char c = _text[i];
-                if (c == '>')
-                    break;
-                if (c == '/' && i + 1 < _text.length && _text[i + 1] == '>')
-                {
-                    self_closing = true;
-                    break;
-                }
-                if (c == '"' || c == '\'')
-                {
-                    i += 1 + _text[i + 1 .. $].findFirst(c);
-                    if (i == _text.length)
-                        return fail();
-                }
-                ++i;
-            }
-            _attrs = _text.takeFront(i);
-            _text = _text[self_closing ? 2 : 1 .. $];
-            _stack[_depth++] = _name;
-            _empty_element = self_closing;
             return set(XmlEvent.start);
         }
     }
@@ -220,80 +279,102 @@ nothrow @nogc:
         return null;
     }
 
-    const(char)[] element_text()
+    static if (is(Input == WholeInput))
     {
-        if (_event != XmlEvent.start)
-            return null;
-        int target = _depth - 1;
-        const(char)[] result;
-        while (true)
+        const(char)[] element_text()
         {
-            XmlEvent e = next();
-            if (e == XmlEvent.text)
-            {
-                if (result.ptr)
-                {
-                    fail();
-                    return null;
-                }
-                result = _content;
-            }
-            else if (e == XmlEvent.start)
-                skip();
-            else if (e == XmlEvent.end && _depth == target)
-                return result;
-            else if (e != XmlEvent.end)
+            if (_event != XmlEvent.start)
                 return null;
+            int target = _depth - 1;
+            const(char)[] result;
+            while (true)
+            {
+                XmlEvent e = next();
+                if (e == XmlEvent.text)
+                {
+                    if (result.ptr)
+                    {
+                        fail();
+                        return null;
+                    }
+                    result = _content;
+                }
+                else if (e == XmlEvent.start)
+                    skip();
+                else if (e == XmlEvent.end && _depth == target)
+                    return result;
+                else if (e != XmlEvent.end)
+                    return null;
+            }
+        }
+
+        long element_int()
+        {
+            const(char)[] t = element_text().trim;
+            size_t taken;
+            long r = t.parse_int(&taken);
+            return taken == t.length && taken > 0 ? r : 0;
+        }
+
+        ulong element_uint(uint base = 10)
+        {
+            const(char)[] t = element_text().trim;
+            size_t taken;
+            ulong r = t.parse_uint(&taken, base);
+            return taken == t.length && taken > 0 ? r : 0;
+        }
+
+        bool element_bool()
+        {
+            const(char)[] t = element_text().trim;
+            return t == "true" || t == "1";
         }
     }
 
-    long element_int()
+    // Skip the remainder of the current element's subtree. After none, call it again to continue.
+    XmlEvent skip()
     {
-        const(char)[] t = element_text().trim;
-        size_t taken;
-        long r = t.parse_int(&taken);
-        return taken == t.length && taken > 0 ? r : 0;
-    }
-
-    ulong element_uint(uint base = 10)
-    {
-        const(char)[] t = element_text().trim;
-        size_t taken;
-        ulong r = t.parse_uint(&taken, base);
-        return taken == t.length && taken > 0 ? r : 0;
-    }
-
-    bool element_bool()
-    {
-        const(char)[] t = element_text().trim;
-        return t == "true" || t == "1";
-    }
-
-    // Skip the remainder of the current element's subtree.
-    void skip()
-    {
-        if (_event != XmlEvent.start)
-            return;
-        int target = _depth - 1;
+        if (_skip == 0)
+        {
+            if (_event != XmlEvent.start)
+                return _event;
+            _skip = cast(ubyte)_depth;
+        }
         while (true)
         {
             XmlEvent e = next();
-            if (e == XmlEvent.eof || e == XmlEvent.error || (e == XmlEvent.end && _depth == target))
-                return;
+            if (e == XmlEvent.none)
+                return e;
+            if (e == XmlEvent.error || _depth < _skip)
+            {
+                _skip = 0;
+                return e;
+            }
         }
     }
 
 private:
-    const(char)[] _text;
+    enum string cdata_start = "<![CDATA[";
+
+    Input _in;
     const(char)[] _attrs;
     const(char)[] _prefix;
     const(char)[] _name;
     const(char)[] _content;
-    const(char)[][max_xml_depth] _stack;
+    string _until;                  // reading CDATA, or discarding markup, up to this
+    static if (is(Input == WholeInput))
+        const(char)[][max_xml_depth] _names;
+    else
+    {
+        char[] _names;              // each ends with a zero, which no name contains
+        size_t _names_length;
+    }
     int _depth;
     XmlEvent _event;
+    ubyte _skip;                    // skipping until the depth is less than this
     bool _empty_element;
     bool _cdata;
+    bool _in_text;
 
     XmlEvent set(XmlEvent e) pure
     {
@@ -303,37 +384,115 @@ private:
 
     XmlEvent fail() pure
     {
-        _text = null;
+        _until = null;
+        _in_text = false;
+        _in.clear();
         return set(XmlEvent.error);
     }
 
+    XmlEvent starved() pure
+        => _in.ended ? fail() : set(XmlEvent.none);
+
     XmlEvent end_element(const(char)[] name, const(char)[] prefix) pure
     {
-        if (_depth == 0 || _stack[_depth - 1] != name)
+        if (_depth == 0 || !pop_name(name))
             return fail();
-        --_depth;
         _name = name;
         _prefix = prefix;
         return set(XmlEvent.end);
     }
 
-    bool skip_past(const(char)[] terminator, size_t from) pure
+    void skip_to(string terminator, size_t from) pure
     {
-        size_t i = from + _text[from .. $].findFirst(terminator);
-        if (i == _text.length)
+        _in.text = _in.text[from .. $];
+        _until = terminator;
+    }
+
+    bool push_name(const(char)[] name) pure
+    {
+        if (_depth == max_xml_depth)
             return false;
-        _text = _text[i + terminator.length .. $];
+        static if (is(Input == WholeInput))
+            _names[_depth] = name;
+        else
+        {
+            size_t end = _names_length + name.length;
+            if (end >= _names.length)
+                return false;
+            _names[_names_length .. end] = name[];
+            _names[end] = 0;
+            _names_length = end + 1;
+        }
+        ++_depth;
         return true;
     }
 
-    bool take_name(out const(char)[] prefix, out const(char)[] name) pure
+    bool pop_name(const(char)[] name) pure
+    {
+        static if (is(Input == WholeInput))
+        {
+            if (_names[_depth - 1] != name)
+                return false;
+        }
+        else
+        {
+            if (_names_length <= name.length)
+                return false;
+            size_t start = _names_length - 1 - name.length;
+            if (_names[start .. _names_length - 1] != name || (start > 0 && _names[start - 1] != 0))
+                return false;
+            _names_length = start;
+        }
+        --_depth;
+        return true;
+    }
+
+    // how much of the terminator text ends with
+    static size_t overlap(const(char)[] text, const(char)[] terminator) pure
+    {
+        size_t n = terminator.length - 1;
+        if (n > text.length)
+            n = text.length;
+        while (n > 0 && text[$ - n .. $] != terminator[0 .. n])
+            --n;
+        return n;
+    }
+
+    // the length of text up to a reference that it ends inside
+    static size_t whole_references(const(char)[] text) pure
+    {
+        for (size_t i = text.length; i > 0; --i)
+        {
+            if (text[i - 1] == ';')
+                break;
+            if (text[i - 1] == '&')
+                return i - 1;
+        }
+        return text.length;
+    }
+
+    // the index of the '>' that closes a tag, or text.length
+    static size_t tag_end(const(char)[] text) pure
+    {
+        for (size_t i = 0; i < text.length; ++i)
+        {
+            char c = text[i];
+            if (c == '>')
+                return i;
+            if (c == '"' || c == '\'')
+                i += 1 + text[i + 1 .. $].findFirst(c);
+        }
+        return text.length;
+    }
+
+    static bool take_name(ref const(char)[] text, out const(char)[] prefix, out const(char)[] name) pure
     {
         size_t i = 0;
-        while (i < _text.length && is_name_char(_text[i]))
+        while (i < text.length && is_name_char(text[i]))
             ++i;
         if (i == 0)
             return false;
-        split_name(_text.takeFront(i), prefix, name);
+        split_name(text.takeFront(i), prefix, name);
         return true;
     }
 
@@ -648,6 +807,71 @@ unittest
     assert(r.next() == XmlEvent.eof);
     assert(r.next() == XmlEvent.eof);
 
+    // however the document is cut, it reads the same
+    foreach (cut_doc; [doc, "<a> x &amp;&#x41; <![CDATA[]]]]>]<!-->-- --->y<!DOCTYPE z>\n</a>", "<a><b c='>/'/></a >", "<a>]]<![CDATA[x]]</a>", "<a><b></a>", "<a>\n", "<ab><b></ab></b>", "<a> &", "<a>  &amp; & b"])
+    {
+        uint whole = digest(cut_doc, cut_doc.length, cut_doc.length);
+        foreach (i; 0 .. cut_doc.length + 1)
+        {
+            assert(digest(cut_doc, i, cut_doc.length) == whole);
+            assert(digest(cut_doc, i, 1) == whole);
+        }
+    }
+
+    // a skipped subtree resumes too, and what the buffers cannot hold fails wherever it is cut
+    {
+        char[32] carry = void;
+        char[16] names = void;
+        auto s = XmlStreamReader(carry, names);
+        s.feed("<a><b><c>text");
+        assert(s.next() == XmlEvent.start && s.next() == XmlEvent.start && s.skip() == XmlEvent.none);
+        s.feed("</c></b");
+        assert(s.skip() == XmlEvent.none);
+        s.feed("><d/></a>");
+        assert(s.skip() == XmlEvent.end && s.name == "b" && s.depth == 1);
+        assert(s.next() == XmlEvent.start && s.name == "d");
+
+        static struct Limit
+        {
+            string doc;
+            bool fits;
+        }
+        enum space = "                                        ";
+        static immutable Limit[17] limits = [
+            Limit("<a b='01234567890123456789012'/>", false),
+            Limit("<a b='0123456789012345678901'/>", true),
+            Limit("<a>" ~ space[0 .. 32] ~ "x</a>", false),
+            Limit("<a>" ~ space ~ "x</a>", false),
+            Limit("<a>" ~ space[0 .. 31] ~ "x</a>", true),
+            Limit("<a>" ~ space[0 .. 31] ~ "&amp;</a>", true),
+            Limit("<a>" ~ space[0 .. 32] ~ "</a>", false),
+            Limit("<a>" ~ space ~ "</a>", false),
+            Limit("<a>" ~ space[0 .. 31] ~ "</a>", true),
+            Limit("<a>x" ~ space ~ "</a>", true),
+            Limit("<a>&#x0000000000000000000000000000000041; &amp</a>", true),
+            Limit(space ~ "<a/>" ~ space, true),
+            Limit("<abcdefghijklmno/>", true),
+            Limit("<abcdefghijklmnop/>", false),
+            Limit("<abcdefg><abcdefg/></abcdefg>", true),
+            Limit("<abcdefg><abcdefgh/></abcdefg>", false),
+            Limit("<a><b/><b/><b/><b/><b/><b/><b/><b/></a>", true),
+        ];
+        foreach (ref limit; limits)
+        {
+            uint uncut = digest(limit.doc, limit.doc.length, 1, carry, names);
+            assert((uncut == digest(limit.doc, limit.doc.length, 1)) == limit.fits, limit.doc);
+            foreach (i; 0 .. limit.doc.length)
+            {
+                assert(digest(limit.doc, i, limit.doc.length, carry, names) == uncut, limit.doc);
+                assert(digest(limit.doc, i, 1, carry, names) == uncut, limit.doc);
+            }
+        }
+    }
+
+    // two names with the same 32-bit FNV-1a hash
+    assert(XmlReader("<costarring></liquid>").skip_all() == XmlEvent.error);
+    assert(digest("<costarring></liquid>", 4, 1) == digest("<costarring></l>", 4, 1));
+
     // malformed documents fail rather than crash
     assert(XmlReader("<a><b></a>").skip_all() == XmlEvent.error);
     assert(XmlReader("<a>").skip_all() == XmlEvent.error);
@@ -734,5 +958,62 @@ version (unittest)
             e = r.next();
         while (e != XmlEvent.eof && e != XmlEvent.error);
         return e;
+    }
+
+    // a hash of the events of a document fed as its first 'cut' bytes and then in steps, with the
+    // fragments of each text joined
+    uint digest(const(char)[] doc, size_t cut, size_t step)
+    {
+        char[128] carry = void;
+        char[64] names = void;
+        return digest(doc, cut, step, carry, names);
+    }
+
+    uint digest(const(char)[] doc, size_t cut, size_t step, char[] carry, char[] names)
+    {
+        import urt.hash : fnv1a;
+
+        auto r = XmlStreamReader(carry, names);
+        uint h = fnv1a(null);
+        void add(const(char)[] s)
+        {
+            h = fnv1a(cast(const(ubyte)[])s, h);
+        }
+        bool joining;
+        while (true)
+        {
+            XmlEvent e = r.next();
+            if (e == XmlEvent.none)
+            {
+                if (doc.empty)
+                    r.finish();
+                else
+                {
+                    size_t n = cut ? cut : step;
+                    cut = 0;
+                    r.feed(doc.takeFront(n < doc.length ? n : doc.length));
+                }
+                continue;
+            }
+            if (e == XmlEvent.error || e == XmlEvent.eof)
+                return h * 31 + e;
+            if (!joining)
+                h = h * 31 + e;
+            joining = r.partial;
+            if (e == XmlEvent.text)
+            {
+                add(r.text);
+                if (!joining)
+                    add(r.cdata ? "c" : "t");
+                continue;
+            }
+            add(r.prefix);
+            add(r.name);
+            foreach (ref a; r.attributes)
+            {
+                add(a.name);
+                add(a.value);
+            }
+        }
     }
 }

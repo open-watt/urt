@@ -10,7 +10,8 @@ import urt.time : msecs;
 nothrow @nogc:
 
 // GE1 fronts the MT7530: frames to and from the CPU port carry the MediaTek special tag, which this
-// driver adds and strips in software so callers see plain frames plus a front-port number. GE2 is one port on an
+// driver adds and strips in software so callers see plain frames plus a front-port number. Opened as one port, the
+// MT7530 bridges its front ports and the CPU like any other station, with no tag. GE2 is one port on an
 // RGMII PHY, the AR8033 whose fibre side faces the SFP cage on the hEX S; that side is 1000BASE-X only.
 enum uint num_ethernet = 2;
 enum bool has_eth_timestamp = false;
@@ -21,7 +22,10 @@ enum bool has_eth_tx_checksum = false;
 enum uint num_front_ports = 5;
 
 const(char)[] eth_hw_name(uint mac)
-    => mac == 0 ? "switch0" : "ge2";
+    => mac == 0 ? "ge1" : "ge2";
+
+const(char)[] eth_hw_switch_name(uint mac)
+    => mac == 0 ? "switch0" : null;
 
 uint eth_hw_ports(uint mac)
     => mac == 0 ? num_front_ports : 1;
@@ -38,11 +42,10 @@ void eth_hw_init()
 
     mmio_write(fe_base + gmac0_mcr, mcr_fixed_1g);
     mmio_write(fe_base + gmac1_mcr, mcr_fixed_1g & ~mcr_force_link);
-    mmio_write(fe_base + gdma1_fwd_cfg, (mmio_read(fe_base + gdma1_fwd_cfg) & 0xFFFF_0000) | gdma_special_tag | gdma_strip_crc);
+    mmio_write(fe_base + gdma1_fwd_cfg, (mmio_read(fe_base + gdma1_fwd_cfg) & 0xFFFF_0000) | gdma_strip_crc);
     mmio_write(fe_base + gdma2_fwd_cfg, (mmio_read(fe_base + gdma2_fwd_cfg) & 0xFFFF_0000) | gdma_strip_crc);
     mmio_write(sysctl_base + sysc_syscfg1, mmio_read(sysctl_base + sysc_syscfg1) & ~syscfg1_ge2_mode);
     mmio_write(sysctl_base + sysc_gpio_mode, mmio_read(sysctl_base + sysc_gpio_mode) & ~gpio_mode_rgmii2);
-    mmio_write(fe_base + cdmq_ig_ctrl, mmio_read(fe_base + cdmq_ig_ctrl) | cdm_stag_en);
     // The receive side neither parses nor untags the special tag: both are one switch for every GDMA,
     // and would take GE2's real 802.1Q headers with GE1's tag. Linux does the same with a MAC off the switch.
     mmio_write(fe_base + cdmp_ig_ctrl, mmio_read(fe_base + cdmp_ig_ctrl) & ~cdm_stag_en);
@@ -124,6 +127,8 @@ bool eth_hw_open(uint mac, uint port, ref const EthernetConfig cfg, EthRxCallbac
     if (!_ready)
         return false;
     immutable slot = mac == 0 ? port : ge2_slot;
+    if (slot < cpu_slot && !_regroup)
+        return false;
     if (mac == 1)
     {
         if (cfg.phy_address < 0 || cfg.phy_address > 31)
@@ -178,7 +183,7 @@ bool eth_hw_close(uint mac, uint port)
 }
 
 bool eth_hw_tx(uint mac, uint port, const(ubyte)[] frame, bool insert_checksum)
-    => mac == 0 ? fe_tx_tagged(frame, 1u << port) : fe_tx(frame);
+    => mac == 0 ? switch_tx(frame, 1u << port) : fe_tx(frame, txd4_fport_gdm2);
 
 bool eth_hw_checksum_insertable(uint mac, uint port, const(ubyte)[] frame)
     => false;
@@ -202,7 +207,7 @@ bool eth_hw_get_link(uint mac, uint port, ref EthLinkInfo info)
         return phy_link(info.full_duplex);
     }
     uint pmsr;
-    if (!sw_read(mt7530_pmsr(port), pmsr) || !(pmsr & pmsr_link))
+    if (!port_status(port, pmsr) || !(pmsr & pmsr_link))
         return false;
     info.speed = (pmsr & pmsr_speed_1000) ? EthSpeed.s1000m : (pmsr & pmsr_speed_100) ? EthSpeed.s100m : EthSpeed.s10m;
     info.full_duplex = (pmsr & pmsr_duplex) != 0;
@@ -216,6 +221,8 @@ bool eth_hw_set_port_groups(uint mac, scope const(ubyte)[] groups)
 {
     if (!_ready)
         return false;
+    // Only reached from here, so a program that never groups ports links none of it.
+    _regroup = &switch_apply;
     _groups[] = groups[];
     return switch_apply();
 }
@@ -276,8 +283,10 @@ uint eth_hw_take_rx_drops(uint mac, uint port)
     return dropped;
 }
 
-bool fe_tx_tagged(const(ubyte)[] frame, uint port_mask)
+bool switch_tx(const(ubyte)[] frame, uint port_mask)
 {
+    if (joined)
+        return fe_tx(frame, txd4_fport_gdm1);
     ubyte* f = tx_slot(frame.length + 4);
     if (f is null)
         return false;
@@ -306,7 +315,7 @@ bool fe_tx_tagged(const(ubyte)[] frame, uint port_mask)
     return tx_submit(len, txd4_fport_gdm1);
 }
 
-bool fe_tx(const(ubyte)[] frame)
+bool fe_tx(const(ubyte)[] frame, uint fport)
 {
     ubyte* f = tx_slot(frame.length);
     if (f is null)
@@ -315,7 +324,7 @@ bool fe_tx(const(ubyte)[] frame)
     uint len = cast(uint)frame.length;
     for (; len < 60; ++len)
         f[len] = 0;
-    return tx_submit(len, txd4_fport_gdm2);
+    return tx_submit(len, fport);
 }
 
 bool mdio_read(uint phy, uint reg, out ushort value)
@@ -481,6 +490,7 @@ enum uint pcr_fallback     = 1;
 enum uint psc_sa_dis       = 1 << 4;
 // RouterBOOT enables the MAC of the port it boots through and leaves the others off.
 enum uint pmcr_front       = (1 << 18) | (1 << 16) | (1 << 14) | (1 << 13) | (1 << 9) | (1 << 8) | (1 << 5) | (1 << 4);
+enum uint pvc_tpid_8100    = 0x8100_0000;
 enum uint pvc_spec_tag     = 1 << 5;
 enum uint pvc_eg_tag_mask  = 7 << 8;
 enum uint pvc_eg_consistent = 1 << 8;
@@ -502,8 +512,9 @@ enum uint phy_iac_start  = 1 << 16;
 enum uint phy_iac_write  = 1 << 18;
 enum uint phy_iac_read   = 2 << 18;
 
-// The front ports of GE1 take slots 0..4 and GE2 the slot after them.
-enum uint ge2_slot = num_front_ports;
+// The front ports of GE1 take slots 0..4, then the CPU's own port of the switch and GE2.
+enum uint cpu_slot = num_front_ports;
+enum uint ge2_slot = cpu_slot + 1;
 
 struct Port
 {
@@ -551,10 +562,14 @@ __gshared ulong _ge2_polled;
 __gshared uint _link_samples;
 __gshared ubyte[num_front_ports] _groups;
 __gshared ubyte[num_front_ports] _applied;
+__gshared bool function() nothrow @nogc _regroup;
 __gshared bool _switch_irq_pending;
-__gshared Port[num_front_ports + 1] _ports;
+__gshared Port[num_front_ports + 2] _ports;
 __gshared ubyte _ge2_phy;
 __gshared EthReadyCallback _ready_callback;
+
+bool joined()
+    => (_enabled & (1u << cpu_slot)) != 0;
 
 uint phys(uint kseg0)
     => kseg0 & 0x1FFF_FFFF;
@@ -593,9 +608,9 @@ uint mt7530_pmsr(uint p)
 // its TPID would be: an indicator byte, the source port, then the TCI when the frame was tagged.
 ubyte[] rx_frame(ubyte* f, uint len, uint gdma, out uint slot)
 {
-    if (gdma == 2)
+    if (gdma == 2 || (gdma == 1 && joined))
     {
-        slot = ge2_slot;
+        slot = gdma == 2 ? ge2_slot : cpu_slot;
         return len < 14 ? null : f[0 .. len];
     }
     if (gdma != 1 || len < 18 || f[12] > tag_tpid_88a8 || (f[13] & 7) >= num_front_ports)
@@ -641,15 +656,35 @@ bool port_enable(uint slot, bool enable)
     immutable bit = 1u << slot;
     immutable was = _enabled;
     _enabled = enable ? _enabled | bit : _enabled & ~bit;
-    if (slot == ge2_slot ? !(enable ? phy_open() : phy_close()) : !switch_apply())
+    if (!(slot == ge2_slot ? (enable ? phy_open() : phy_close()) : slot == cpu_slot ? switch_join(enable) : _regroup()))
     {
         _enabled = was;
-        if (slot != ge2_slot)
-            switch_apply();
+        if (slot < cpu_slot)
+            _regroup();
+        else if (slot == cpu_slot)
+            switch_join(!enable);
         return false;
     }
     if (!enable && (_link_up & bit))
         set_link(slot, false, true);
+    return true;
+}
+
+// Joined, the front ports reach each other and the CPU, which learns and looks up addresses like them. Apart, they
+// neither forward nor learn.
+bool switch_join(bool join)
+{
+    _applied[] = applied_unknown;
+    foreach (p; 0 .. num_front_ports)
+    {
+        if (!sw_forward(p, join ? (switch_ports & ~(1u << p)) | (1 << cpu_port) : 0, join))
+            return false;
+    }
+    if (!sw_modify(mt7530_psc(cpu_port), psc_sa_dis, join ? 0 : psc_sa_dis) ||
+        !sw_write(mt7530_pvc(cpu_port), pvc_eg_consistent | (join ? pvc_tpid_8100 | pvc_transparent : pvc_spec_tag)))
+        return false;
+    mmio_write(fe_base + gdma1_fwd_cfg, (mmio_read(fe_base + gdma1_fwd_cfg) & ~gdma_special_tag) | (join ? 0 : gdma_special_tag));
+    mmio_write(fe_base + cdmq_ig_ctrl, (mmio_read(fe_base + cdmq_ig_ctrl) & ~cdm_stag_en) | (join ? 0 : cdm_stag_en));
     return true;
 }
 
@@ -741,23 +776,20 @@ bool phy_link(out bool full_duplex)
     return true;
 }
 
-// Front ports start isolated: no forwarding and no learning until a port is opened.
 bool switch_init()
 {
-    if (!sw_write(mt7530_pvc(cpu_port), pvc_spec_tag | pvc_eg_consistent) ||
+    if (!switch_join(false) ||
         !sw_modify(mt7530_mfc, mfc_cpu_mask, mfc_flood_cpu | mfc_flood_front | mfc_cpu_trap) ||
         !sw_modify(mt7530_bpc, trap_high_mask | trap_bpdu_mask, trap_high | trap_cpu_only) ||
         !sw_modify(mt7530_rgac1, trap_high_mask | trap_low_mask, trap_high | trap_low) ||
         !sw_modify(mt7530_rgac2, trap_high_mask | trap_low_mask, trap_high | trap_low) ||
         !sw_write(mt7530_pcr(cpu_port), pcr_matrix(switch_ports) | pcr_fallback) ||
-        !sw_modify(mt7530_psc(cpu_port), 0, psc_sa_dis) ||
         !sw_modify(mt7530_ppbv1(cpu_port), ppbv_vid_mask, 0) ||
         !sw_modify(mt7530_ssp(cpu_port), 0, ssp_forwarding))
         return false;
     foreach (p; 0 .. num_front_ports)
     {
-        if (!sw_forward(p, 0, false) ||
-            !sw_modify(mt7530_ppbv1(p), ppbv_vid_mask, 0) || !sw_modify(mt7530_ssp(p), 0, ssp_forwarding) ||
+        if (!sw_modify(mt7530_ppbv1(p), ppbv_vid_mask, 0) || !sw_modify(mt7530_ssp(p), 0, ssp_forwarding) ||
             !sw_modify(mt7530_pvc(p), pvc_eg_tag_mask | pvc_attr_mask | pvc_accept_mask, pvc_eg_consistent | pvc_transparent) ||
             !sw_write(mt7530_pmcr(p), pmcr_front))
             return false;
@@ -780,6 +812,13 @@ bool switch_init()
            sw_write(mt7530_sys_int_en, switch_ports);
 }
 
+// The CPU's own link to the switch is fixed.
+bool port_status(uint port, out uint pmsr)
+{
+    pmsr = pmsr_link | pmsr_duplex | pmsr_speed_1000;
+    return port == cpu_slot || sw_read(mt7530_pmsr(port), pmsr);
+}
+
 void service_links()
 {
     if (_switch_irq_pending)
@@ -792,13 +831,13 @@ void service_links()
             irq_line_enable(switch_irq);
         }
     }
-    foreach (p; 0 .. num_front_ports)
+    foreach (p; 0 .. cpu_slot + 1)
     {
         immutable bit = 1u << p;
         if (!(_link_samples & bit))
             continue;
         uint pmsr;
-        if (!sw_read(mt7530_pmsr(p), pmsr))
+        if (!port_status(p, pmsr))
             continue;
         _link_samples &= ~bit;
         immutable up = (pmsr & pmsr_link) != 0;

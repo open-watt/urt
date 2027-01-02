@@ -42,13 +42,20 @@ bool ess_init()
     update(cpu_header_ctrl, header_rx, header_rx_all);
     update(fw_ctrl0, 0, cpu_port_enable);
     write(fw_ctrl1, all_ports * 0x0101_0101);
-    update(port_lookup, lookup_fields, front_ports | lookup_forward);
+    ess_join_ports(false);
     foreach (port; 0 .. num_front_ports)
-    {
-        ess_set_peers(port, 0, false);
         update(port_status + 4 * ess_port(port), 0, mac_auto | mac_enable);
-    }
     return true;
+}
+
+// Joined, every port forwards to all the others and learns. Apart, each front port and the CPU only reach each other.
+void ess_join_ports(bool join)
+{
+    foreach (port; 0 .. num_ports)
+    {
+        immutable members = join || port == cpu_port ? all_ports & ~(1 << port) : 1 << cpu_port;
+        update(port_lookup + lookup_stride * port, lookup_fields, members | lookup_forward | (join ? lookup_learn : 0));
+    }
 }
 
 void ess_set_peers(uint port, uint peers, bool learn)

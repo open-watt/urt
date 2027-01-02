@@ -8,7 +8,7 @@ import urt.driver.qualcomm.ethernet : num_front_ports, SwitchStart;
 import urt.driver.qualcomm.timer : GenericTimer;
 
 public import urt.driver.ipq6010.datapath : poll_rx, set_rx_ready, transmit, tx_stalled;
-public import urt.driver.ipq6010.ppe : flush_addresses = ppe_flush_addresses, front_port = ppe_port, set_port_domain = ppe_set_domain, set_port_mac = ppe_set_mac, set_port_peers = ppe_set_peers, switch_port = ppe_port;
+public import urt.driver.ipq6010.ppe : flush_addresses = ppe_flush_addresses, front_port = ppe_port, join_ports = ppe_join_ports, set_port_domain = ppe_set_domain, set_port_mac = ppe_set_mac, set_port_peers = ppe_set_peers, switch_port = ppe_port;
 
 nothrow @nogc:
 

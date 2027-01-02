@@ -16,6 +16,18 @@ void ess_block_ports()
         update(port_lookup + lookup_stride * port, lookup_state, 0);
 }
 
+// Looped, a front port only hears itself, at the full speed its PHY's own loopback runs at.
+void ess_loop_ports(bool loop)
+{
+    foreach (port; 1 .. num_ports)
+    {
+        update(port_status + 4 * port, mac_auto | mac_speed | mac_enable | mac_full_duplex,
+               loop ? EthSpeed.s1000m | mac_enable | mac_full_duplex : mac_auto);
+        update(port_lookup + lookup_stride * port, lookup_members | lookup_state | lookup_loop,
+               loop ? 1 << port | lookup_forward | lookup_loop : 0);
+    }
+}
+
 @optStrategy("optsize")
 bool ess_init()
 {
@@ -115,7 +127,7 @@ enum uint fw_ctrl0 = 0x620, cpu_port_enable = 1 << 10;
 enum uint fw_ctrl1 = 0x624;
 
 enum uint port_lookup = 0x660, lookup_stride = 12;
-enum uint lookup_members = 0x7f, lookup_vlan_mode = 3 << 8, lookup_state = 7 << 16, lookup_forward = 4 << 16, lookup_learn = 1 << 20;
+enum uint lookup_members = 0x7f, lookup_vlan_mode = 3 << 8, lookup_state = 7 << 16, lookup_forward = 4 << 16, lookup_learn = 1 << 20, lookup_loop = 1 << 21;
 enum uint lookup_fields = lookup_members | lookup_vlan_mode | lookup_state | lookup_learn;
 
 enum uint hol_ctrl0 = 0x970, hol_ctrl1 = 0x974;

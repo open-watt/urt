@@ -35,8 +35,6 @@ bool port_link(const ref GenericTimer, uint port, out EthLinkInfo info, out bool
 
 private:
 
-enum uint psgmii_phy = 5;
-
 enum Stage : ubyte
 {
     idle,
@@ -62,7 +60,7 @@ SwitchStart calibrate(uint delay_ms)
 void step(void*)
 {
     const timer = GenericTimer.from_cpu();
-    immutable delay_ms = _calibration.advance(timer, psgmii_phy);
+    immutable delay_ms = _calibration.advance(timer);
     if (delay_ms && oneshot_set(_step, mtime_read() + delay_ms * 1_000_000UL, &step))
         return;
     _stage = delay_ms ? Stage.idle : Stage.calibrated;

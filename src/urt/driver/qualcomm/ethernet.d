@@ -1,5 +1,6 @@
 module urt.driver.qualcomm.ethernet;
 
+import urt.attribute : optStrategy; // code that only opens, closes or regroups ports is built for size
 import urt.driver.ethernet : EthernetConfig, EthLinkCallback, EthLinkEvent, EthLinkInfo, EthReadyCallback, EthRxCallback, EthRxInfo, EthSpeed, eth_max_frame;
 import urt.driver.qualcomm.timer : GenericTimer;
 
@@ -25,7 +26,7 @@ enum SwitchStart : ubyte
     running,
 }
 
-const(char)[] eth_hw_name(uint mac)
+const(char)[] eth_hw_switch_name(uint mac)
     => "switch0";
 
 uint eth_hw_ports(uint mac)
@@ -33,21 +34,32 @@ uint eth_hw_ports(uint mac)
 
 bool eth_hw_open(uint mac, uint port, ref const EthernetConfig cfg, EthRxCallback rx, EthLinkCallback link, void* context)
 {
-    if (!rx || (!ensure_started() && _start == SwitchStart.failed))
+    if (!rx || (port < cpu_slot && !_regroup) || (!ensure_started() && _start == SwitchStart.failed))
         return false;
     _ports[port] = Port(rx, link, context);
     _ports[port].promiscuous = cfg.promiscuous;
-    apply_groups();
+    connect_ports();
     return true;
 }
 
+pragma(inline, false)
+@optStrategy("optsize")
 bool eth_hw_close(uint mac, uint port)
 {
-    _link_up &= ~(1u << port);
-    version (IPQ6010)
-        set_port_mac(port, false, _ports[port].link_info);
     _ports[port] = Port.init;
-    apply_groups();
+    if (port == cpu_slot)
+    {
+        if (_start == SwitchStart.running)
+            join_ports(false);
+        _flush_pending = all_switch_ports;
+    }
+    else
+        _regroup();
+    foreach (p; 0 .. cpu_slot + 1)
+    {
+        if (!_ports[p].rx && (_link_up & (1u << p)))
+            set_link(p, false);
+    }
     return true;
 }
 
@@ -83,6 +95,8 @@ bool eth_hw_set_link_mode(uint mac, uint port, bool autonegotiate, EthSpeed spee
 
 bool eth_hw_set_port_groups(uint mac, scope const(ubyte)[] groups)
 {
+    // Only reached from here, so a program that never groups ports links none of it.
+    _regroup = &apply_groups;
     _groups[] = groups[];
     return apply_groups();
 }
@@ -101,7 +115,7 @@ bool eth_hw_service(uint mac, size_t budget)
     }
     if (!ensure_started())
     {
-        foreach (port; 0 .. num_front_ports)
+        foreach (port; 0 .. cpu_slot + 1)
         {
             if (_link_up & (1u << port))
                 set_link(port, false);
@@ -126,7 +140,7 @@ bool eth_hw_service(uint mac, size_t budget)
         immutable port = front_port(source);
         if (port >= num_front_ports)
             continue;
-        Port* p = &_ports[port];
+        Port* p = &_ports[_ports[cpu_slot].rx ? cpu_slot : port];
         if (!length || !p.rx)
             ++p.drops;
         else if (p.promiscuous || (_frame[0] & 1) || _frame[0 .. 6] == p.address[])
@@ -144,6 +158,10 @@ uint eth_hw_take_rx_drops(uint mac, uint port)
 
 private:
 
+// The CPU's own port of the switch follows the front ports; switch_port() maps it to the switch's port 0.
+enum uint cpu_slot = num_front_ports;
+enum uint all_switch_ports = (1 << (num_front_ports + 1)) - 1;
+
 struct Port
 {
     EthRxCallback rx;
@@ -155,7 +173,7 @@ struct Port
     bool promiscuous;
 }
 
-__gshared Port[num_front_ports] _ports;
+__gshared Port[num_front_ports + 1] _ports;
 __gshared GenericTimer _timer;
 __gshared ulong _links_polled;
 align(8) __gshared ubyte[eth_max_frame] _frame;
@@ -163,6 +181,7 @@ __gshared ubyte[num_front_ports] _groups, _applied;
 __gshared uint _flush_pending;
 __gshared ubyte _link_up;
 __gshared SwitchStart _start;
+__gshared bool function() nothrow @nogc _regroup;
 
 bool ensure_started()
 {
@@ -171,11 +190,24 @@ bool ensure_started()
         _timer = GenericTimer.from_cpu();
         _start = switch_start(_timer);
         if (_start == SwitchStart.running)
-            apply_groups();
+            connect_ports();
     }
     return _start == SwitchStart.running;
 }
 
+pragma(inline, false)
+void connect_ports()
+{
+    if (!_ports[cpu_slot].rx)
+    {
+        if (_regroup)
+            _regroup();
+    }
+    else if (_start == SwitchStart.running)
+        join_ports(true);
+}
+
+@optStrategy("optsize")
 bool apply_groups()
 {
     // The other open ports of each port's group, as a mask of switch ports.
@@ -220,11 +252,24 @@ void service_links()
     if (now - _links_polled < _timer.ticks_at(100_000_000))
         return;
     _links_polled = now;
-    if (_flush_pending)
-        apply_groups();
+    immutable joined = _ports[cpu_slot].rx !is null;
+    if (_flush_pending && !joined)
+        _regroup();
+    if (joined && !(_link_up & (1u << cpu_slot)))
+    {
+        // The CPU's own link to the switch is fixed.
+        _ports[cpu_slot].link_info = EthLinkInfo(EthSpeed.s1000m, true);
+        set_link(cpu_slot, true);
+    }
+    // The IPQ6010's front MACs don't follow their PHYs by themselves.
+    version (IPQ6010)
+        enum follow = true;
+    else
+        enum follow = false;
     foreach (port; 0 .. num_front_ports)
     {
-        if (!_ports[port].rx)
+        // Read again for each port, as a link callback may have closed the CPU's.
+        if (!_ports[port].rx && !(follow && _ports[cpu_slot].rx))
             continue;
         EthLinkInfo info;
         bool lost;
@@ -244,12 +289,16 @@ void service_links()
     }
 }
 
+pragma(inline, false)
 void set_link(uint port, bool up)
 {
     immutable bit = 1u << port;
     _link_up = cast(ubyte)(up ? _link_up | bit : _link_up & ~bit);
     version (IPQ6010)
-        set_port_mac(port, up, _ports[port].link_info);
+    {
+        if (port < cpu_slot)
+            set_port_mac(port, up, _ports[port].link_info);
+    }
     if (_ports[port].link)
         _ports[port].link(_ports[port].context, up ? EthLinkEvent.up : EthLinkEvent.down);
 }
